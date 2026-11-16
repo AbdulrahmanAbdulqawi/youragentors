@@ -1,0 +1,53 @@
+# DevCrew services. Everything is configured through environment variables,
+# so the same services can run on Coolify later.
+#
+#   docker compose up -d                          start Postgres
+#   docker compose run --rm orchestrator config   run an orchestrator command
+#
+# Langfuse is NOT in this file (stubbed for the MVP). Self-hosted Langfuse is
+# six services of its own (web, worker, ClickHouse, Redis, MinIO, Postgres).
+# Run it as a separate stack and point LANGFUSE_HOST and the two keys at it.
+
+name: devcrew
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-devcrew}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devcrew}
+      POSTGRES_DB: ${POSTGRES_DB:-devcrew}
+    ports:
+      # Local only, on 5434 because 5432 and 5433 are often taken by other
+      # Postgres installs. If you change DEVCREW_DB_PORT, change DATABASE_URL too.
+      - 127.0.0.1:${DEVCREW_DB_PORT:-5434}:5432
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  orchestrator:
+    build: .
+    # A command line tool, not a server: it is not started by `up`.
+    # Run it with `docker compose run --rm orchestrator <command>`.
+    profiles: ["cli"]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Inside the compose network the database is reached by service name.
+      DATABASE_URL: postgres://${POSTGRES_USER:-devcrew}:${POSTGRES_PASSWORD:-devcrew}@db:5432/${POSTGRES_DB:-devcrew}
+    volumes:
+      # The repository to index, mounted read-only: agents are suggest-only.
+      - ${DEVCREW_REPO:-.}:/repo:ro
+
+volumes:
+  db-data:

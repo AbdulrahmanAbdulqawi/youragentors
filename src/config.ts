@@ -28,7 +28,7 @@ const schema = z.object({
     .string()
     .trim()
     .regex(/^postgres(ql)?:\/\//, "DATABASE_URL must start with postgres://")
-    .default("postgres://devcrew:devcrew@localhost:5432/devcrew"),
+    .default("postgres://devcrew:devcrew@localhost:5434/devcrew"),
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,

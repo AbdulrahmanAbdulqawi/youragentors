@@ -53,11 +53,21 @@ Fill in `.env` (API key, model, budget caps) and check it. This prints the confi
 npm run config
 ```
 
-Then start the services:
+Then start Postgres with pgvector. It listens on `127.0.0.1:5434` (not 5432, which other Postgres installs usually hold):
 
 ```bash
 docker compose up -d
 ```
+
+The orchestrator is a command line tool, so `up` does not start it. Run it on the host with `npm run devcrew -- <command>`, or in its container:
+
+```bash
+docker compose run --rm orchestrator config
+```
+
+In the container, the repository to index is mounted read-only at `/repo`. Set `DEVCREW_REPO` to its path on the host (default: this repository).
+
+Langfuse is not part of `docker-compose.yml` yet. Self-hosted Langfuse is six services of its own, so run it as a separate stack (its official compose file, or the Coolify service) and set `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env`.
 
 Index a local git repository:
 
