@@ -91,21 +91,30 @@ export const callClaude: CallModel = async (request) => {
       0,
     );
     const outputTokens = usage.reduce((sum, u) => sum + u.outputTokens, 0);
+    // The cost of the tokens this call used. Not `total_cost_usd`: that has
+    // been seen to arrive as $5.27 on a call that used no tokens at all, and
+    // the log must only count what a run really consumed.
+    const costUsd = usage.reduce((sum, u) => sum + u.costUSD, 0);
 
     if (message.subtype !== "success" || message.is_error) {
+      const noTokens = inputTokens + outputTokens === 0;
       const reason =
         message.subtype === "error_max_budget_usd"
-          ? `the run hit its budget cap of $${request.maxUsd.toFixed(4)}`
+          ? noTokens
+            ? `the SDK stopped the run for exceeding its $${request.maxUsd.toFixed(4)} cap, but no tokens were ` +
+              `used (the SDK reported $${message.total_cost_usd.toFixed(4)}, which is not this run's cost). ` +
+              "Nothing was spent. Run the command again."
+            : `the run hit its budget cap of $${request.maxUsd.toFixed(4)}`
           : message.subtype === "success"
             ? message.result
             : `${message.subtype}${"errors" in message ? `: ${message.errors.join("; ")}` : ""}`;
-      throw new ModelError(`Model call failed: ${reason}`, message.total_cost_usd);
+      throw new ModelError(`Model call failed: ${reason}`, costUsd);
     }
     return {
       text: message.result.trim(),
       inputTokens,
       outputTokens,
-      costUsd: message.total_cost_usd,
+      costUsd,
       apiDurationMs: message.duration_api_ms,
       credentialSource,
     };
