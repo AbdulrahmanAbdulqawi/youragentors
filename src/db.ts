@@ -37,6 +37,12 @@ export async function migrate(db: Db): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS chunks_repo_idx ON chunks (repo);
 
+    -- Added for incremental indexing. A NULL file_hash or index_version marks
+    -- rows written before it, which the next index run replaces.
+    ALTER TABLE chunks ADD COLUMN IF NOT EXISTS file_hash text;
+    ALTER TABLE repos ADD COLUMN IF NOT EXISTS index_version integer;
+    CREATE INDEX IF NOT EXISTS chunks_repo_path_idx ON chunks (repo, path);
+
     -- One row per command run: the audit log and the basis of the monthly cap.
     CREATE TABLE IF NOT EXISTS runs (
       id            bigserial PRIMARY KEY,

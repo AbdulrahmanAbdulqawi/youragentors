@@ -1,19 +1,42 @@
 // The index command: chunk a local git repository and store the chunks with
-// their embeddings in pgvector. A re-index replaces the repository's chunks
-// in one transaction, so readers never see a half-indexed repository.
+// their embeddings in pgvector.
+//
+// Indexing is incremental. Each file's content hash is stored with its chunks;
+// on the next run only files whose hash changed are chunked and embedded
+// again, and chunks of files that are gone are removed. Embedding is the slow
+// part (about 22 chunks per second), so this turns a 25-minute run on a large
+// repository into seconds when little has changed. The changes are applied in
+// one transaction, so readers never see a half-updated repository.
 
+import { createHash } from "node:crypto";
 import { chunkText } from "./chunk.ts";
 import type { Config } from "./config.ts";
 import { type Db, logRun, toVector } from "./db.ts";
 import type { Embedder } from "./embed.ts";
 import { readRepo, readTextFile, type SkipReason } from "./repo.ts";
 
+/**
+ * Bump when chunking or the embedded text changes shape, so that every
+ * repository is re-indexed in full on its next run.
+ */
+export const INDEX_VERSION = 2;
+
 export interface IndexResult {
   repo: string;
   commit: string | undefined;
+  /** Text files now in the index. */
   files: number;
   skipped: Partial<Record<SkipReason, number>>;
+  /** Chunks now in the index. */
   chunks: number;
+  /** Files chunked and embedded in this run: new or changed. */
+  filesIndexed: number;
+  filesUnchanged: number;
+  /** Files whose chunks were dropped: deleted from the repository, or now skipped. */
+  filesRemoved: number;
+  chunksEmbedded: number;
+  /** Why everything was re-indexed, when it was. */
+  fullReason?: string;
   durationMs: number;
 }
 
@@ -22,7 +45,16 @@ interface Row {
   startLine: number;
   endLine: number;
   content: string;
+  fileHash: string;
 }
+
+export interface IndexOptions {
+  /** Re-index every file even if nothing changed. */
+  full?: boolean;
+  log?: (line: string) => void;
+}
+
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 export async function indexRepo(
   db: Db,
@@ -30,25 +62,67 @@ export async function indexRepo(
   config: Config,
   root: string,
   name: string,
-  log: (line: string) => void = console.log,
+  options: IndexOptions = {},
 ): Promise<IndexResult> {
+  const log = options.log ?? console.log;
   const started = Date.now();
   const repo = await readRepo(root);
   log(`repo ${name}: ${repo.files.length} tracked files at ${repo.commit?.slice(0, 7) ?? "no commit"}`);
 
+  // What is already indexed, and whether it can be reused at all.
+  const previous = await db.query(
+    "SELECT embedding_model, index_version FROM repos WHERE name = $1",
+    [name],
+  );
+  const before = previous.rows[0] as { embedding_model: string; index_version: number | null } | undefined;
+  const fullReason = options.full
+    ? "--full was given"
+    : !before
+      ? "first index of this repository"
+      : before.embedding_model !== config.embedding.model
+        ? `embedding model changed from ${before.embedding_model}`
+        : before.index_version !== INDEX_VERSION
+          ? "the index format changed"
+          : undefined;
+
+  const known = new Map<string, string | null>();
+  if (!fullReason) {
+    const { rows } = await db.query(
+      "SELECT DISTINCT path, file_hash FROM chunks WHERE repo = $1",
+      [name],
+    );
+    for (const row of rows) known.set(row.path, row.file_hash);
+  }
+
   const rows: Row[] = [];
+  const current = new Set<string>();
+  const changed: string[] = [];
   const skipped: IndexResult["skipped"] = {};
-  let files = 0;
+  let filesUnchanged = 0;
   for (const file of repo.files) {
     const read = await readTextFile(repo.root, file);
     if ("skipped" in read) {
       skipped[read.skipped] = (skipped[read.skipped] ?? 0) + 1;
       continue;
     }
-    files++;
-    for (const chunk of chunkText(read.text)) rows.push({ path: file, ...chunk });
+    const chunks = chunkText(read.text);
+    if (chunks.length === 0) continue; // an empty file has nothing to index
+    current.add(file);
+    const fileHash = sha256(read.text);
+    if (known.get(file) === fileHash) {
+      filesUnchanged++;
+      continue;
+    }
+    changed.push(file);
+    for (const chunk of chunks) rows.push({ path: file, fileHash, ...chunk });
   }
-  log(`chunked ${files} files into ${rows.length} chunks; skipped ${JSON.stringify(skipped)}`);
+  // Indexed before, not indexable now: deleted, renamed away, or newly skipped.
+  const removed = [...known.keys()].filter((path) => !current.has(path));
+  log(
+    `${fullReason ? `full index (${fullReason})` : "incremental index"}: ` +
+      `${changed.length} files to index (${rows.length} chunks), ${filesUnchanged} unchanged, ` +
+      `${removed.length} removed; skipped ${JSON.stringify(skipped)}`,
+  );
 
   // The path is embedded with the content: "where is X" questions often match
   // the file name better than the text.
@@ -61,36 +135,55 @@ export async function indexRepo(
   );
 
   const client = await db.connect();
+  let files: number;
+  let chunks: number;
   try {
     await client.query("BEGIN");
     await client.query(
-      `INSERT INTO repos (name, root, commit_sha, embedding_model, file_count, chunk_count, indexed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, now())
+      `INSERT INTO repos (name, root, commit_sha, embedding_model, index_version, file_count, chunk_count, indexed_at)
+       VALUES ($1, $2, $3, $4, $5, 0, 0, now())
        ON CONFLICT (name) DO UPDATE SET
          root = EXCLUDED.root, commit_sha = EXCLUDED.commit_sha,
-         embedding_model = EXCLUDED.embedding_model, file_count = EXCLUDED.file_count,
-         chunk_count = EXCLUDED.chunk_count, indexed_at = now()`,
-      [name, repo.root, repo.commit ?? null, config.embedding.model, files, rows.length],
+         embedding_model = EXCLUDED.embedding_model, index_version = EXCLUDED.index_version,
+         indexed_at = now()`,
+      [name, repo.root, repo.commit ?? null, config.embedding.model, INDEX_VERSION],
     );
-    await client.query("DELETE FROM chunks WHERE repo = $1", [name]);
+    if (fullReason) {
+      await client.query("DELETE FROM chunks WHERE repo = $1", [name]);
+    } else {
+      await client.query("DELETE FROM chunks WHERE repo = $1 AND path = ANY($2::text[])", [
+        name,
+        [...changed, ...removed],
+      ]);
+    }
     const BATCH = 200;
     for (let i = 0; i < rows.length; i += BATCH) {
       const batch = rows.slice(i, i + BATCH);
       await client.query(
-        `INSERT INTO chunks (repo, path, start_line, end_line, content, embedding)
-         SELECT $1, t.path, t.start_line, t.end_line, t.content, t.embedding::vector
-         FROM unnest($2::text[], $3::int[], $4::int[], $5::text[], $6::text[])
-           AS t(path, start_line, end_line, content, embedding)`,
+        `INSERT INTO chunks (repo, path, start_line, end_line, content, file_hash, embedding)
+         SELECT $1, t.path, t.start_line, t.end_line, t.content, t.file_hash, t.embedding::vector
+         FROM unnest($2::text[], $3::int[], $4::int[], $5::text[], $6::text[], $7::text[])
+           AS t(path, start_line, end_line, content, file_hash, embedding)`,
         [
           name,
           batch.map((r) => r.path),
           batch.map((r) => r.startLine),
           batch.map((r) => r.endLine),
           batch.map((r) => r.content),
+          batch.map((r) => r.fileHash),
           batch.map((_, j) => toVector(vectors[i + j]!)),
         ],
       );
     }
+    const counts = await client.query(
+      `UPDATE repos SET
+         file_count = (SELECT count(DISTINCT path) FROM chunks WHERE repo = $1),
+         chunk_count = (SELECT count(*) FROM chunks WHERE repo = $1)
+       WHERE name = $1 RETURNING file_count, chunk_count`,
+      [name],
+    );
+    files = counts.rows[0].file_count;
+    chunks = counts.rows[0].chunk_count;
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -104,7 +197,12 @@ export async function indexRepo(
     commit: repo.commit,
     files,
     skipped,
-    chunks: rows.length,
+    chunks,
+    filesIndexed: changed.length,
+    filesUnchanged,
+    filesRemoved: removed.length,
+    chunksEmbedded: rows.length,
+    fullReason,
     durationMs: Date.now() - started,
   };
   // Local embeddings: no tokens billed, cost is 0.
