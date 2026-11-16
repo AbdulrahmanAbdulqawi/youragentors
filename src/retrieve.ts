@@ -75,7 +75,11 @@ export async function retrieve(
      )
      SELECT c.path, c.start_line, c.end_line, c.content,
             1 - (c.embedding <=> $2::vector) AS similarity,
-            k.id IS NOT NULL AS keyword_match
+            -- Does this chunk itself contain a keyword? Not "is it among the
+            -- top keyword candidates": in a large repository thousands of
+            -- chunks match and the best ones by embedding are rarely in that list.
+            COALESCE(to_tsvector('simple', c.path || ' ' || c.content) @@ (SELECT q FROM keyword), false)
+              AS keyword_match
      FROM chunks c
      LEFT JOIN by_vector v ON v.id = c.id
      LEFT JOIN by_keyword k ON k.id = c.id

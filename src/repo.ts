@@ -22,6 +22,13 @@ const SKIPPED_EXTENSIONS = new Set([
 ]);
 const SKIPPED_NAMES = new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock"]);
 
+/**
+ * Machine-written source that only repeats what hand-written files say. In one
+ * .NET repository, Entity Framework's *.Designer.cs snapshots were 43% of all
+ * chunks and crowded real code out of the search results.
+ */
+const GENERATED = /(\.designer\.cs|modelsnapshot\.cs|\.g\.cs|\.g\.dart|\.freezed\.dart|\.generated\.[a-z]+)$/;
+
 async function git(root: string, args: string[]): Promise<string> {
   // safe.directory: inside the container the repo is a read-only mount owned
   // by another user, which git refuses to read by default. No shell is used,
@@ -55,7 +62,7 @@ export async function readRepo(root: string): Promise<RepoInfo> {
   return { root: absolute, commit, files };
 }
 
-export type SkipReason = "extension" | "too large" | "binary" | "unreadable";
+export type SkipReason = "extension" | "generated" | "too large" | "binary" | "unreadable";
 
 /** The file's text, or the reason it is not indexed. */
 export async function readTextFile(
@@ -67,6 +74,7 @@ export async function readTextFile(
   if (SKIPPED_NAMES.has(name) || [...SKIPPED_EXTENSIONS].some((ext) => lower.endsWith(ext))) {
     return { skipped: "extension" };
   }
+  if (GENERATED.test(lower)) return { skipped: "generated" };
   const full = path.join(root, file);
   try {
     if ((await stat(full)).size > MAX_FILE_BYTES) return { skipped: "too large" };
