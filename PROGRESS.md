@@ -1,5 +1,14 @@
 # DevCrew MVP progress
 
+**Status:** Nothing running. Last result (2026-11-16 19:57): item 2 committed, typecheck clean, 9/9 tests pass. Next: item 3 (docker-compose).
+
+## Loop rules
+
+- Long-running commands (docker compose up, image builds, indexing, the golden-set run) run in the background. Wait on a concrete condition with the Monitor tool (Postgres healthy in `docker compose ps`, the command exiting, an ERROR line in the logs), never by sleeping or polling. Every wait has a timeout.
+- On a timeout or failure: put the last 50 log lines under the item below and treat the item as blocked.
+- The Status line above always says what is running right now, since when, and the last result.
+- Containers started for a check are stopped at the end of the iteration unless the next item needs them.
+
 Branch: `mvp-librarian` (never pushed by the agent; Abdulrahman reviews and pushes).
 
 Each loop iteration does the next unchecked item fully, verifies it, commits it, and ticks it here with a one-line note.
