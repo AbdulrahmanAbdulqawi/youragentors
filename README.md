@@ -67,13 +67,13 @@ docker compose run --rm orchestrator config
 
 In the container, the repository to index is mounted read-only at `/repo`. Set `DEVCREW_REPO` to its path on the host (default: this repository).
 
-Langfuse is not part of `docker-compose.yml` yet. Self-hosted Langfuse is six services of its own, so run it as a separate stack (its official compose file, or the Coolify service) and set `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env`.
-
-Index a local git repository. This chunks every tracked text file and stores the chunks with their embeddings in pgvector; running it again replaces the previous index of that repository:
+Index a local git repository. This chunks every tracked text file and stores the chunks with their embeddings in pgvector:
 
 ```bash
 npm run devcrew -- index ../AaMa --name aama
 ```
+
+Indexing is incremental. Each file's content hash is stored with its chunks, so running the command again re-reads only files that changed, and drops the chunks of files that are gone. Embedding is the slow part (about 22 chunks per second on a laptop CPU, 25 minutes for a 2,900-file repository), so a second run after a small change takes seconds. Add `--full` to re-read everything. The index is a snapshot of the working tree at the time of the run; it does not follow later edits by itself.
 
 Check what retrieval finds for a question (no model call, free):
 
@@ -81,7 +81,7 @@ Check what retrieval finds for a question (no model call, free):
 npm run devcrew -- search aama "Which port does the preview server listen on?"
 ```
 
-Embeddings are computed locally with `Xenova/multilingual-e5-small` (384 dimensions, through transformers.js). Anthropic has no embeddings API, and a local model needs no second API key, costs nothing per run and keeps client code on this machine. The first run downloads the model (about 120 MB) from Hugging Face into `.cache/models`. Images, fonts, SVGs, lock files, binaries and files over 300 KB are not indexed.
+Embeddings are computed locally with `Xenova/multilingual-e5-small` (384 dimensions, through transformers.js). Anthropic has no embeddings API, and a local model needs no second API key, costs nothing per run and keeps client code on this machine. The first run downloads the model (about 120 MB) from Hugging Face into `.cache/models`. Images, fonts, SVGs, lock files, binaries, files over 300 KB and generated source (`*.Designer.cs`, `*ModelSnapshot.cs`, `*.g.cs`, `*.g.dart`, `*.freezed.dart`, `*.generated.*`) are not indexed.
 
 Ask a question about it. This calls Claude, so it needs credentials, set in `.env`:
 
@@ -108,6 +108,34 @@ Run the golden set: 10 questions about the AaMa repository in [golden/aama.json]
 ```bash
 npm run golden
 ```
+
+There is a second set for a large repository, [golden/reelhub.json](golden/reelhub.json) (ReelHub, about 2,900 files). Several of its questions use words the code does not, so they need the model's own searches:
+
+```bash
+npm run devcrew -- golden golden/reelhub.json
+```
+
+### Tracing with Langfuse
+
+Tracing is optional. When `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set, every `ask` run (and so every golden-set case) is sent to Langfuse as one trace: the question, the answer, the model, tokens, estimated cost, duration, outcome and the searches the model ran. It goes over Langfuse's OpenTelemetry endpoint with one HTTP request per run; there is no SDK. A Langfuse that is down or refuses the trace produces a warning and never fails the run.
+
+Traces contain the question and the answer, and answers quote the indexed code. Send them only to a Langfuse you host yourself.
+
+Self-hosted Langfuse is six services of its own, so it has its own Compose file and is not started by `docker compose up`:
+
+```bash
+docker compose -f docker-compose.langfuse.yml up -d
+```
+
+The first start takes two to three minutes. It creates a `DevCrew` project with local development keys, so these three lines in `.env` are all it needs:
+
+```
+LANGFUSE_HOST=http://localhost:3100
+LANGFUSE_PUBLIC_KEY=pk-lf-devcrew-local
+LANGFUSE_SECRET_KEY=sk-lf-devcrew-local
+```
+
+The web UI is at http://localhost:3100; the sign-in is in the Compose file. Every credential in that file is a local default, and the port is bound to this machine only. Change each value marked `CHANGEME` before running it anywhere reachable from a network. Langfuse recommends 4 cores and 16 GB of memory for the stack.
 
 ## Conventions
 

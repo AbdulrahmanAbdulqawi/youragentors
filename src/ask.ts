@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { type CallModel, MAX_OUTPUT_TOKENS, ModelError } from "./agent.ts";
 import { allowanceForRun, BudgetError, planRun, spentThisMonth } from "./budget.ts";
 import { priceFor, utf8Bytes } from "./pricing.ts";
+import type { Tracer } from "./trace.ts";
 import { type Config, requireCredentials } from "./config.ts";
 import { type Db, logRun } from "./db.ts";
 import type { Embedder } from "./embed.ts";
@@ -17,7 +18,7 @@ import {
   parseCitations,
   saysDontKnow,
 } from "./prompt.ts";
-import { type Hit, keywordQuery, retrieve } from "./retrieve.ts";
+import { type Hit, IDENTIFIER_KEYWORD_WEIGHT, keywordQuery, retrieve } from "./retrieve.ts";
 
 /** New chunks returned to the model per search, at most. */
 const SEARCH_RESULTS = 6;
@@ -75,12 +76,15 @@ export interface AskDeps {
   callModel: CallModel;
   /** Injected in tests; defaults to the real pgvector search. */
   search?: typeof retrieve;
+  /** Sends each run to Langfuse; absent when tracing is not configured. */
+  tracer?: Tracer;
 }
 
 export async function ask(deps: AskDeps, repo: string, question: string): Promise<AskResult> {
   const { db, embed, config, callModel } = deps;
   const started = Date.now();
   const base = { kind: "ask", repo, detail: { question, model: config.model, auth: config.auth.mode } };
+  const traceBase = { name: "ask", repo, model: config.model, startedAt: started, input: question };
 
   const finish = async (
     partial: Omit<AskResult, "question" | "durationMs">,
@@ -103,6 +107,24 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
         budget: result.budget,
         chunksShown: result.hits.length,
         answer: result.answer,
+      },
+    });
+    await deps.tracer?.({
+      ...traceBase,
+      endedAt: Date.now(),
+      output: result.answer,
+      ok: true,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      costUsd: result.costUsd,
+      metadata: {
+        auth: config.auth.mode,
+        outcome: result.outcome,
+        searches: result.searches.length,
+        search_queries: result.searches.join(" | ") || undefined,
+        chunks_shown: result.hits.length,
+        citations: result.citations.length,
+        worst_case_usd: result.budget?.worstCaseUsd,
       },
     });
     return result;
@@ -164,8 +186,15 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
       return "Search limit reached. Answer from the chunks you have, or say you don't know.";
     }
     searches.push(query);
-    const found = await (deps.search ?? retrieve)(db, embed, repo, query, config.retrieval.topK);
-    const seen = new Set(hits.map((hit) => `${hit.path}:${hit.startLine}`));
+    const found = await (deps.search ?? retrieve)(
+      db,
+      embed,
+      repo,
+      query,
+      config.retrieval.topK,
+      IDENTIFIER_KEYWORD_WEIGHT,
+    );
+    const seen =new Set(hits.map((hit) => `${hit.path}:${hit.startLine}`));
     // Take new chunks while they fit in SEARCH_BYTES: the budget plan counted
     // on no search result being larger than that.
     const fresh: Hit[] = [];
@@ -198,6 +227,16 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
       costUsd: error instanceof ModelError ? error.costUsd : 0,
       ok: false,
       detail: { ...base.detail, error: (error as Error).message, searches, budget },
+    });
+    await deps.tracer?.({
+      ...traceBase,
+      endedAt: Date.now(),
+      output: (error as Error).message,
+      ok: false,
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: error instanceof ModelError ? error.costUsd : 0,
+      metadata: { auth: config.auth.mode, outcome: "error", searches: searches.length },
     });
     throw error;
   }

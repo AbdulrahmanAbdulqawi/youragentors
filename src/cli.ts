@@ -12,13 +12,16 @@ import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
+import { createTracer } from "./trace.ts";
 
 const usage = `Usage: npm run devcrew -- <command>
 
 Commands:
   config                          Validate the configuration and print it with secrets masked
-  index <path> [--name <name>]    Chunk a local git repository and embed it into pgvector.
-                                  <name> defaults to the directory name.
+  index <path> [--name <name>] [--full]
+                                  Chunk a local git repository and embed it into pgvector.
+                                  <name> defaults to the directory name. Only files that changed
+                                  since the last run are re-read; --full re-reads everything.
   search <name> <query> [--limit <n>]
                                   Show the chunks nearest to a query (retrieval only, no model call)
   ask <name> <question>           Answer a question from the indexed repository, with file:line
@@ -35,6 +38,7 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       name: { type: "string" },
+      full: { type: "boolean", default: false },
       limit: { type: "string", default: "8" },
       help: { type: "boolean", short: "h" },
     },
@@ -62,9 +66,11 @@ async function main(argv: string[]): Promise<number> {
         const [root] = rest;
         if (!root) throw new UsageError("index needs the path of a git repository");
         const name = values.name ?? path.basename(path.resolve(root)).toLowerCase();
-        const result = await indexRepo(db, embed, config, root, name);
+        const result = await indexRepo(db, embed, config, root, name, { full: values.full });
         console.log(
           `INDEX_OK repo=${result.repo} files=${result.files} chunks=${result.chunks} ` +
+            `indexed=${result.filesIndexed} unchanged=${result.filesUnchanged} removed=${result.filesRemoved} ` +
+            `embedded=${result.chunksEmbedded} mode=${result.fullReason ? "full" : "incremental"} ` +
             `duration=${(result.durationMs / 1000).toFixed(1)}s cost=$0.00 (local embeddings)`,
         );
         return 0;
@@ -74,7 +80,7 @@ async function main(argv: string[]): Promise<number> {
         const file = rest[0] ?? "golden/aama.json";
         const golden = await loadGoldenSet(file);
         const started = new Date();
-        const report = await runGoldenSet({ db, embed, config, callModel: callClaude }, golden);
+        const report = await runGoldenSet({ db, embed, config, callModel: callClaude, tracer: createTracer(config.langfuse) }, golden);
 
         const out = path.join("golden", "results", `${golden.repo}-${started.toISOString().replace(/[:.]/g, "-")}.json`);
         await mkdir(path.dirname(out), { recursive: true });
@@ -95,7 +101,7 @@ async function main(argv: string[]): Promise<number> {
       if (!name || !query) throw new UsageError(`${command} needs a repository name and a question`);
 
       if (command === "ask") {
-        const result = await ask({ db, embed, config, callModel: callClaude }, name, query);
+        const result = await ask({ db, embed, config, callModel: callClaude, tracer: createTracer(config.langfuse) }, name, query);
         console.log(result.answer);
         if (result.citations.length > 0) {
           console.log("\nSources:");
