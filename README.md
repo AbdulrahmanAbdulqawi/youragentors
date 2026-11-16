@@ -83,11 +83,21 @@ npm run devcrew -- search aama "Which port does the preview server listen on?"
 
 Embeddings are computed locally with `Xenova/multilingual-e5-small` (384 dimensions, through transformers.js). Anthropic has no embeddings API, and a local model needs no second API key, costs nothing per run and keeps client code on this machine. The first run downloads the model (about 120 MB) from Hugging Face into `.cache/models`. Images, fonts, SVGs, lock files, binaries and files over 300 KB are not indexed.
 
-Ask a question about it (not built yet):
+Ask a question about it (needs `ANTHROPIC_API_KEY`):
 
 ```bash
 npm run devcrew -- ask aama "Where is the contact form handled?"
 ```
+
+How an answer is produced:
+
+1. **Retrieve.** The 8 best chunks are found by embedding similarity and by keyword match, merged.
+2. **Stop early if retrieval is weak.** If none of those chunks contains a keyword of the question, the answer is "I don't know." and no model call is made.
+3. **Check the budget.** The month's spend is read from the `runs` table. If the monthly cap is reached the run stops; otherwise the call is capped at the per-run limit or what is left of the month, whichever is less.
+4. **Ask Claude through the Agent SDK, with no tools.** The model sees only the question and the chunks, each line numbered. The chunks are marked as untrusted data.
+5. **Check the citations.** Every `[path:line]` in the answer must fall inside a retrieved chunk. An answer with no valid citation is withheld and replaced by "I don't know."
+
+Every run prints its outcome, tokens, cost and duration, and is stored in the `runs` table.
 
 Run the golden set (score and average cost per question; not built yet):
 

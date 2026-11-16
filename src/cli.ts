@@ -3,6 +3,8 @@
 
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { callClaude, ModelError } from "./agent.ts";
+import { ask, BudgetError } from "./ask.ts";
 import { ConfigError, loadConfig, redactConfig } from "./config.ts";
 import { connect, migrate } from "./db.ts";
 import { createEmbedder } from "./embed.ts";
@@ -17,6 +19,8 @@ Commands:
                                   <name> defaults to the directory name.
   search <name> <query> [--limit <n>]
                                   Show the chunks nearest to a query (retrieval only, no model call)
+  ask <name> <question>           Answer a question from the indexed repository, with file:line
+                                  citations. Says "I don't know" when the index does not hold the answer.
 `;
 
 class UsageError extends Error {}
@@ -43,7 +47,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  if (command === "index" || command === "search") {
+  if (command === "index" || command === "search" || command === "ask") {
     const config = loadConfig();
     const db = connect(config.databaseUrl);
     try {
@@ -64,12 +68,31 @@ async function main(argv: string[]): Promise<number> {
 
       const [name, ...words] = rest;
       const query = words.join(" ");
-      if (!name || !query) throw new UsageError("search needs a repository name and a query");
+      if (!name || !query) throw new UsageError(`${command} needs a repository name and a question`);
+
+      if (command === "ask") {
+        const result = await ask({ db, embed, config, callModel: callClaude }, name, query);
+        console.log(result.answer);
+        if (result.citations.length > 0) {
+          console.log("\nSources:");
+          for (const c of result.citations) {
+            console.log(`  ${c.path}:${c.startLine}${c.endLine > c.startLine ? `-${c.endLine}` : ""}`);
+          }
+        }
+        // One line of accounting for every run, on stderr so stdout is the answer.
+        console.error(
+          `\n[ask] outcome=${result.outcome} top_similarity=${result.topSimilarity.toFixed(3)} ` +
+            `tokens_in=${result.inputTokens} tokens_out=${result.outputTokens} ` +
+            `cost=$${result.costUsd.toFixed(4)} duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model}`,
+        );
+        return 0;
+      }
+
       const limit = Number(values.limit);
       if (!Number.isInteger(limit) || limit < 1) throw new UsageError("--limit must be a positive integer");
       for (const hit of await retrieve(db, embed, name, query, limit)) {
         const firstLine = hit.content.trim().split("\n")[0]!.slice(0, 90);
-        console.log(`${hit.similarity.toFixed(3)}  ${hit.path}:${hit.startLine}-${hit.endLine}  ${firstLine}`);
+        console.log(`${hit.similarity.toFixed(3)} ${hit.keywordMatch ? "kw" : "  "}  ${hit.path}:${hit.startLine}-${hit.endLine}  ${firstLine}`);
       }
       return 0;
     } finally {
@@ -88,7 +111,9 @@ try {
     process.exitCode = 2;
   } else {
     // One line starting with ERROR, so a log monitor can catch any failure.
-    const message = error instanceof ConfigError ? error.message : ((error as Error).stack ?? String(error));
+    const expected =
+      error instanceof ConfigError || error instanceof BudgetError || error instanceof ModelError;
+    const message = expected ? error.message : ((error as Error).stack ?? String(error));
     console.error(`ERROR ${message}`);
     process.exitCode = 1;
   }

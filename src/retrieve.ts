@@ -1,4 +1,8 @@
-// Nearest-chunk search for a question, by cosine similarity.
+// Hybrid search for a question: nearest chunks by embedding, plus chunks that
+// contain the question's words, merged with reciprocal rank fusion.
+//
+// The keyword half matters for code: embeddings rank prose (a README) above
+// the source file that actually holds an identifier.
 
 import { type Db, toVector } from "./db.ts";
 import type { Embedder } from "./embed.ts";
@@ -8,8 +12,30 @@ export interface Hit {
   startLine: number;
   endLine: number;
   content: string;
-  /** Cosine similarity, 1 = identical direction. */
+  /** Cosine similarity to the question, 1 = identical direction. */
   similarity: number;
+  /** True when the chunk contains at least one of the question's keywords. */
+  keywordMatch: boolean;
+}
+
+/** Candidates taken from each half before merging. */
+const CANDIDATES = 30;
+
+const STOPWORDS = new Set(
+  ("the and for are but not you all any can had her was one our out has have how its may new now " +
+    "see two way who did get use this that with from they will what when where which does into " +
+    "than then them were your there their about would could should been being also each other " +
+    "some such only over more most very just like many much used using").split(" "),
+);
+
+/**
+ * The question's meaningful words as an OR query for Postgres full-text
+ * search. Only letters, digits and underscores survive, so the result is
+ * always a valid tsquery, whatever the question contains.
+ */
+export function keywordQuery(question: string): string {
+  const words = question.toLowerCase().match(/[\p{L}\p{N}_]{3,}/gu) ?? [];
+  return [...new Set(words.filter((word) => !STOPWORDS.has(word)))].slice(0, 24).join(" | ");
 }
 
 export async function retrieve(
@@ -25,11 +51,31 @@ export async function retrieve(
   }
   const [vector] = await embed([question], "query");
   const { rows } = await db.query(
-    `SELECT path, start_line, end_line, content, 1 - (embedding <=> $2::vector) AS similarity
-     FROM chunks WHERE repo = $1
-     ORDER BY embedding <=> $2::vector
-     LIMIT $3`,
-    [repo, toVector(vector!), limit],
+    `WITH by_vector AS (
+       SELECT id, row_number() OVER (ORDER BY embedding <=> $2::vector) AS rank
+       FROM chunks WHERE repo = $1
+       ORDER BY embedding <=> $2::vector LIMIT $5
+     ),
+     keyword AS (
+       SELECT CASE WHEN $3 = '' THEN NULL ELSE to_tsquery('simple', $3) END AS q
+     ),
+     by_keyword AS (
+       SELECT id, row_number() OVER (ORDER BY ts_rank_cd(doc, q) DESC, id) AS rank
+       FROM (SELECT id, to_tsvector('simple', path || ' ' || content) AS doc
+             FROM chunks WHERE repo = $1) AS docs, keyword
+       WHERE doc @@ q
+       ORDER BY ts_rank_cd(doc, q) DESC, id LIMIT $5
+     )
+     SELECT c.path, c.start_line, c.end_line, c.content,
+            1 - (c.embedding <=> $2::vector) AS similarity,
+            k.id IS NOT NULL AS keyword_match
+     FROM chunks c
+     LEFT JOIN by_vector v ON v.id = c.id
+     LEFT JOIN by_keyword k ON k.id = c.id
+     WHERE v.id IS NOT NULL OR k.id IS NOT NULL
+     ORDER BY COALESCE(1.0 / (60 + v.rank), 0) + COALESCE(1.0 / (60 + k.rank), 0) DESC, c.id
+     LIMIT $4`,
+    [repo, toVector(vector!), keywordQuery(question), limit, CANDIDATES],
   );
   return rows.map((row) => ({
     path: row.path,
@@ -37,5 +83,6 @@ export async function retrieve(
     endLine: row.end_line,
     content: row.content,
     similarity: Number(row.similarity),
+    keywordMatch: row.keyword_match,
   }));
 }

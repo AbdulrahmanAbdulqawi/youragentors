@@ -10,6 +10,7 @@ test("applies defaults when only the API key is set", () => {
   assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20 });
   assert.equal(config.databaseUrl, "postgres://devcrew:devcrew@localhost:5434/devcrew");
   assert.equal(config.langfuse, undefined);
+  assert.deepEqual(config.retrieval, { topK: 8, minSimilarity: 0.8 });
   assert.deepEqual(config.embedding, {
     model: "Xenova/multilingual-e5-small",
     cacheDir: ".cache/models",

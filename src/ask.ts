@@ -1,0 +1,143 @@
+// The ask command: retrieve chunks, answer only from them with file:line
+// citations, say "I don't know" when retrieval is weak, and log every run.
+
+import { randomBytes } from "node:crypto";
+import { type CallModel, ModelError } from "./agent.ts";
+import { allowanceForRun, BudgetError, spentThisMonth } from "./budget.ts";
+import { type Config, requireApiKey } from "./config.ts";
+import { type Db, logRun } from "./db.ts";
+import type { Embedder } from "./embed.ts";
+import {
+  buildPrompt,
+  type Citation,
+  DONT_KNOW,
+  isGrounded,
+  parseCitations,
+  saysDontKnow,
+} from "./prompt.ts";
+import { type Hit, keywordQuery, retrieve } from "./retrieve.ts";
+
+export type Outcome =
+  /** Answered, and every citation points into a retrieved chunk. */
+  | "answered"
+  /** The model said the chunks do not contain the answer. */
+  | "dont_know"
+  /** Retrieval was too weak to ask the model at all. No model call, no cost. */
+  | "weak_retrieval"
+  /** The model answered without valid citations, so the answer was withheld. */
+  | "ungrounded";
+
+export interface AskResult {
+  question: string;
+  answer: string;
+  outcome: Outcome;
+  citations: Citation[];
+  /** Citations the model wrote that do not match any retrieved chunk. */
+  invalidCitations: Citation[];
+  hits: Hit[];
+  topSimilarity: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  durationMs: number;
+}
+
+export interface AskDeps {
+  db: Db;
+  embed: Embedder;
+  config: Config;
+  callModel: CallModel;
+  /** Injected in tests; defaults to the real pgvector search. */
+  search?: typeof retrieve;
+}
+
+export async function ask(deps: AskDeps, repo: string, question: string): Promise<AskResult> {
+  const { db, embed, config, callModel } = deps;
+  const started = Date.now();
+  const base = { kind: "ask", repo, detail: { question, model: config.model } };
+
+  const finish = async (
+    partial: Omit<AskResult, "question" | "durationMs">,
+  ): Promise<AskResult> => {
+    const result = { question, ...partial, durationMs: Date.now() - started };
+    await logRun(db, {
+      ...base,
+      durationMs: result.durationMs,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      costUsd: result.costUsd,
+      ok: true,
+      detail: {
+        ...base.detail,
+        outcome: result.outcome,
+        topSimilarity: Number(result.topSimilarity.toFixed(4)),
+        citations: result.citations,
+        invalidCitations: result.invalidCitations,
+        answer: result.answer,
+      },
+    });
+    return result;
+  };
+
+  // Fail before any work if the key is missing or the month is used up.
+  const apiKey = requireApiKey(config);
+  const maxUsd = allowanceForRun(config.budget, await spentThisMonth(db));
+
+  const hits = await (deps.search ?? retrieve)(db, embed, repo, question, config.retrieval.topK);
+  const topSimilarity = Math.max(0, ...hits.map((hit) => hit.similarity));
+  const nothing = { citations: [], invalidCitations: [], hits, topSimilarity, inputTokens: 0, outputTokens: 0, costUsd: 0 };
+
+  // Two signs of weak retrieval. The similarity floor only catches gibberish:
+  // this embedding model scores unrelated text almost as high as related text.
+  // The useful sign is lexical: none of the best chunks contains a single
+  // keyword of the question, so the repository very likely does not cover it.
+  const noKeywordOverlap =
+    keywordQuery(question) !== "" && !hits.some((hit) => hit.keywordMatch);
+  if (hits.length === 0 || topSimilarity < config.retrieval.minSimilarity || noKeywordOverlap) {
+    return finish({ ...nothing, outcome: "weak_retrieval", answer: DONT_KNOW });
+  }
+
+  const prompt = buildPrompt(question, hits, randomBytes(6).toString("hex"));
+  let response;
+  try {
+    response = await callModel({ apiKey, model: config.model, ...prompt, maxUsd });
+  } catch (error) {
+    // A failed call can still have cost money; it counts against the month.
+    await logRun(db, {
+      ...base,
+      durationMs: Date.now() - started,
+      costUsd: error instanceof ModelError ? error.costUsd : 0,
+      ok: false,
+      detail: { ...base.detail, error: (error as Error).message },
+    });
+    throw error;
+  }
+
+  const usage = {
+    hits,
+    topSimilarity,
+    inputTokens: response.inputTokens,
+    outputTokens: response.outputTokens,
+    costUsd: response.costUsd,
+  };
+  const all = parseCitations(response.text);
+  const citations = all.filter((citation) => isGrounded(citation, hits));
+  const invalidCitations = all.filter((citation) => !isGrounded(citation, hits));
+
+  if (saysDontKnow(response.text)) {
+    return finish({ ...usage, outcome: "dont_know", answer: response.text, citations: [], invalidCitations });
+  }
+  if (citations.length === 0) {
+    // An answer nobody can check is not an answer. Withhold it.
+    return finish({
+      ...usage,
+      outcome: "ungrounded",
+      answer: `${DONT_KNOW} (The model's answer had no citation that matches the retrieved chunks, so it was withheld.)`,
+      citations,
+      invalidCitations,
+    });
+  }
+  return finish({ ...usage, outcome: "answered", answer: response.text, citations, invalidCitations });
+}
+
+export { BudgetError };

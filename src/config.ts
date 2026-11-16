@@ -28,6 +28,17 @@ const schema = z.object({
     .default("postgres://devcrew:devcrew@localhost:5434/devcrew"),
   DEVCREW_EMBEDDING_MODEL: z.string().trim().min(1).default("Xenova/multilingual-e5-small"),
   DEVCREW_MODEL_CACHE: z.string().trim().min(1).default(".cache/models"),
+  DEVCREW_TOP_K: z.coerce
+    .number({ error: "DEVCREW_TOP_K must be a number" })
+    .int("DEVCREW_TOP_K must be a whole number")
+    .min(1, "DEVCREW_TOP_K must be between 1 and 30")
+    .max(30, "DEVCREW_TOP_K must be between 1 and 30")
+    .default(8),
+  DEVCREW_MIN_SIMILARITY: z.coerce
+    .number({ error: "DEVCREW_MIN_SIMILARITY must be a number" })
+    .min(0, "DEVCREW_MIN_SIMILARITY must be between 0 and 1")
+    .max(1, "DEVCREW_MIN_SIMILARITY must be between 0 and 1")
+    .default(0.8),
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
@@ -49,6 +60,15 @@ export interface Config {
     readonly model: string;
     /** Directory where the downloaded model is cached. */
     readonly cacheDir: string;
+  };
+  readonly retrieval: {
+    /** Chunks given to the model per question. */
+    readonly topK: number;
+    /**
+     * Below this best cosine similarity the question is answered with
+     * "I don't know" without calling the model.
+     */
+    readonly minSimilarity: number;
   };
   /** Undefined when tracing is not configured. */
   readonly langfuse?: {
@@ -103,6 +123,10 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     embedding: Object.freeze({
       model: e.DEVCREW_EMBEDDING_MODEL,
       cacheDir: e.DEVCREW_MODEL_CACHE,
+    }),
+    retrieval: Object.freeze({
+      topK: e.DEVCREW_TOP_K,
+      minSimilarity: e.DEVCREW_MIN_SIMILARITY,
     }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY
