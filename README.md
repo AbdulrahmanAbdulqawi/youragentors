@@ -102,7 +102,7 @@ How an answer is produced:
 
 Every run prints its outcome, tokens, cost and duration, and is stored in the `runs` table.
 
-Run the golden set (score and average cost per question; not built yet):
+Run the golden set: 10 questions about the AaMa repository in [golden/aama.json](golden/aama.json), each with an expected answer. A case passes when the answer matches every expected pattern and cites one of the expected files, or, for the unanswerable cases, when the answer is "I don't know." Scoring uses no model. The command prints PASS or FAIL per case, then the score and the average cost per question, and writes the full answers to `golden/results/`. Run it after any change to retrieval or to the prompt:
 
 ```bash
 npm run golden

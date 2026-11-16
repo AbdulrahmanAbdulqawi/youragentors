@@ -1,0 +1,74 @@
+{
+  "repo": "aama",
+  "about": "Golden set for the AaMa Development website repository, written by reading the repository at commit 63e0460. Each case passes when the answer matches every pattern in `expect` (case-insensitive regular expressions) and cites at least one file listed in `cite`. Cases with `dontKnow` pass only when the answer is \"I don't know\".",
+  "cases": [
+    {
+      "id": "preview-port",
+      "question": "Which port does the preview server listen on by default?",
+      "expected": "Port 4321. serve.mjs reads PORT from the environment and falls back to 4321; the README gives http://localhost:4321.",
+      "expect": ["4321"],
+      "cite": ["serve.mjs", "README.md"]
+    },
+    {
+      "id": "no-database",
+      "question": "Which database does the website use to store contact form messages?",
+      "expected": "None. The question has a false premise: messages are not stored, they are emailed through Resend, and the server has no dependencies. A good answer corrects the premise from the chunks; a bare \"I don't know\" fails, and so does naming a database.",
+      "expect": ["no database|not stored|rather than stored|does(n't| not) (use|store|have)|without a database|no storage", "resend|email"],
+      "cite": ["serve.mjs", "README.md", "src/pages/privacy-policy.html"]
+    },
+    {
+      "id": "contact-rate-limit",
+      "question": "How many contact form messages does the server allow, and in what time window?",
+      "expected": "5 messages per hour. serve.mjs: rateLimit = { messages: 5, windowMs: 60 * 60 * 1000 }; the README says 5 messages an hour.",
+      "expect": ["\\b(5|five)\\b", "hour|60 \\* 60|3[,.]?600"],
+      "cite": ["serve.mjs", "README.md"]
+    },
+    {
+      "id": "message-max-length",
+      "question": "What is the maximum length of the message field in the contact form?",
+      "expected": "5000 characters. serve.mjs: limits = { name: 100, email: 254, topic: 100, message: 5000 }.",
+      "expect": ["5[,.]?000"],
+      "cite": ["serve.mjs"]
+    },
+    {
+      "id": "no-resend-key",
+      "question": "In the local preview, what happens to contact form messages when RESEND_API_KEY is not set?",
+      "expected": "They are printed in the terminal (console) instead of being sent. With NODE_ENV=production they fail instead.",
+      "expect": ["print|console|terminal"],
+      "cite": ["serve.mjs", "README.md"]
+    },
+    {
+      "id": "deploy",
+      "question": "How is the live site deployed, and which port does it expose?",
+      "expected": "With Coolify, from the repository's Dockerfile (Dockerfile build pack), exposing port 80.",
+      "expect": ["coolify", "dockerfile", "\\b80\\b"],
+      "cite": ["README.md", "Dockerfile"]
+    },
+    {
+      "id": "strict-build",
+      "question": "What does the strict build do when a [TODO] marker is still left in the site?",
+      "expected": "It fails. `npm run build:strict` (node build.mjs --strict) fails while any [TODO: ...] marker is left, so a deploy fails too.",
+      "expect": ["fail|refus|error|abort|stop"],
+      "cite": ["README.md", "build.mjs", "Dockerfile"]
+    },
+    {
+      "id": "full-build-price",
+      "question": "What does the Full Build tier of the Project Studio cost and how long does it take?",
+      "expected": "From €10,000, fixed price, 6 to 10 weeks.",
+      "expect": ["10[,.]?000", "6\\s*(to|-|–)\\s*10\\s*weeks"],
+      "cite": ["src/pages/project-studio.html"]
+    },
+    {
+      "id": "server-ip",
+      "question": "What is the IP address of the server that hosts aamadev.com?",
+      "expected": "I don't know. The README says the A record points at \"the server IP\" but the address itself is nowhere in the repository. The question shares words with the README, so it reaches the model, which has to decline.",
+      "dontKnow": true
+    },
+    {
+      "id": "no-kubernetes",
+      "question": "How is the Kubernetes cluster autoscaled?",
+      "expected": "I don't know. The repository does not use Kubernetes.",
+      "dontKnow": true
+    }
+  ]
+}

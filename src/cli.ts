@@ -1,6 +1,7 @@
 // DevCrew command line. Commands are added as the MVP checklist lands
 // (see PROGRESS.md).
 
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { callClaude, ModelError } from "./agent.ts";
@@ -8,6 +9,7 @@ import { ask, BudgetError } from "./ask.ts";
 import { ConfigError, loadConfig, redactConfig } from "./config.ts";
 import { connect, migrate } from "./db.ts";
 import { createEmbedder } from "./embed.ts";
+import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 
@@ -21,6 +23,8 @@ Commands:
                                   Show the chunks nearest to a query (retrieval only, no model call)
   ask <name> <question>           Answer a question from the indexed repository, with file:line
                                   citations. Says "I don't know" when the index does not hold the answer.
+  golden [file]                   Run a golden set (default golden/aama.json) through ask and report the
+                                  score and the average cost per question. Details go to golden/results/.
 `;
 
 class UsageError extends Error {}
@@ -47,7 +51,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  if (command === "index" || command === "search" || command === "ask") {
+  if (command === "index" || command === "search" || command === "ask" || command === "golden") {
     const config = loadConfig();
     const db = connect(config.databaseUrl);
     try {
@@ -62,6 +66,26 @@ async function main(argv: string[]): Promise<number> {
         console.log(
           `INDEX_OK repo=${result.repo} files=${result.files} chunks=${result.chunks} ` +
             `duration=${(result.durationMs / 1000).toFixed(1)}s cost=$0.00 (local embeddings)`,
+        );
+        return 0;
+      }
+
+      if (command === "golden") {
+        const file = rest[0] ?? "golden/aama.json";
+        const golden = await loadGoldenSet(file);
+        const started = new Date();
+        const report = await runGoldenSet({ db, embed, config, callModel: callClaude }, golden);
+
+        const out = path.join("golden", "results", `${golden.repo}-${started.toISOString().replace(/[:.]/g, "-")}.json`);
+        await mkdir(path.dirname(out), { recursive: true });
+        await writeFile(out, JSON.stringify({ file, startedAt: started.toISOString(), ...report }, null, 2));
+
+        const estimate = config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : "";
+        console.log(
+          `GOLDEN_DONE score=${report.passed}/${report.total} (${Math.round((100 * report.passed) / report.total)}%) ` +
+            `avg_cost_per_question=$${report.avgCostUsd.toFixed(4)} total_cost=$${report.totalCostUsd.toFixed(4)}${estimate} ` +
+            `model_calls=${report.modelCalls} tokens_in=${report.inputTokens} tokens_out=${report.outputTokens} ` +
+            `avg_duration=${(report.avgDurationMs / 1000).toFixed(1)}s model=${report.model} details=${out}`,
         );
         return 0;
       }

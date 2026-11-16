@@ -5,5 +5,8 @@ dist/
 !.env.example
 *.log
 
+# Golden-set run details (answers, per-question cost)
+golden/results/
+
 # Downloaded embedding model
 .cache/

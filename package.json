@@ -10,6 +10,7 @@
   "scripts": {
     "devcrew": "node src/cli.ts",
     "config": "node src/cli.ts config",
+    "golden": "node src/cli.ts golden golden/aama.json",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"src/**/*.test.ts\""
   },
