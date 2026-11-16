@@ -1,0 +1,24 @@
+{
+  "name": "devcrew",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Internal multi-agent system behind AaMa Development. MVP: Librarian, a cited-answer knowledge agent over a codebase.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "devcrew": "node src/cli.ts",
+    "config": "node src/cli.ts config",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"src/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.325",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^7.0.2"
+  }
+}
