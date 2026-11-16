@@ -137,6 +137,74 @@ test("subscription mode passes subscription credentials and no API key", async (
   assert.deepEqual(calls[0]!.credentials, { mode: "subscription", oauthToken: undefined });
 });
 
+test("a chunk the model found by searching can be cited; one it never saw cannot", async () => {
+  const captcha: Hit = {
+    path: "AuthService.cs",
+    startLine: 40,
+    endLine: 60,
+    content: "await _captcha.VerifyAsync(token);",
+    similarity: 0.84,
+    keywordMatch: true,
+  };
+  const { db, runs } = fakeDb();
+  const shown: string[] = [];
+  const callModel: CallModel = async (request) => {
+    assert.ok(request.search, "the search tool is offered");
+    assert.equal(request.search.max, 3);
+    shown.push(await request.search.run("captcha"));
+    shown.push(await request.search.run("captcha")); // same results again: nothing new
+    return {
+      text: "Login is protected by a captcha check [AuthService.cs:45] and a lockout [Lockout.cs:3].",
+      inputTokens: 9000,
+      outputTokens: 120,
+      costUsd: 0.09,
+      apiDurationMs: 2000,
+    };
+  };
+  const result = await ask(
+    {
+      db,
+      embed: async () => [],
+      config: parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" }),
+      callModel,
+      search: async (_db, _embed, _repo, query) => (query === "captcha" ? [captcha, hits[0]!] : hits),
+    },
+    "reelhub",
+    "How is login protected against brute force?",
+  );
+
+  assert.match(shown[0]!, /file="AuthService\.cs" lines="40-60">\n40: await _captcha/);
+  assert.ok(!shown[0]!.includes("serve.mjs"), "chunks already shown are not repeated");
+  assert.match(shown[1]!, /No new chunks/);
+  assert.equal(result.outcome, "answered");
+  assert.deepEqual(result.searches, ["captcha", "captcha"]);
+  assert.deepEqual(result.citations, [{ path: "AuthService.cs", startLine: 45, endLine: 45 }]);
+  assert.deepEqual(result.invalidCitations, [{ path: "Lockout.cs", startLine: 3, endLine: 3 }]);
+  assert.equal(result.hits.length, 3);
+  assert.equal(runs.length, 1);
+});
+
+test("the search tool stops at the limit and can be turned off", async () => {
+  const replies: string[] = [];
+  const limited = deps("Port 4321 [serve.mjs:24].", {
+    callModel: async (request) => {
+      for (let i = 0; i < 5; i++) replies.push(await request.search!.run(`query ${i}`));
+      return { text: "Port 4321 [serve.mjs:24].", inputTokens: 1, outputTokens: 1, costUsd: 0.01, apiDurationMs: 1 };
+    },
+  });
+  const result = await ask(limited.all, "aama", "Which port?");
+  assert.equal(result.searches.length, 3);
+  assert.match(replies[3]!, /Search limit reached/);
+  assert.match(replies[4]!, /Search limit reached/);
+
+  const off = deps("Port 4321 [serve.mjs:24].", {
+    config: parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_MAX_SEARCHES: "0" }),
+  });
+  await ask(off.all, "aama", "Which port?");
+  assert.equal(off.calls[0]!.search, undefined);
+  assert.ok(!off.calls[0]!.system.includes("search"));
+});
+
 test("a missing API key fails before retrieval or any model call", async () => {
   const { all, calls } = deps("unused", { config: parseConfig({}) });
   await assert.rejects(ask(all, "aama", "Which port?"), ConfigError);

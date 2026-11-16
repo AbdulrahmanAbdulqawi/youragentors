@@ -1,10 +1,13 @@
 // The one place that calls Claude, through the Claude Agent SDK.
 //
-// The Librarian gets no tools at all: it cannot read files, run commands or
-// reach the network. It sees only the prompt we build. That is how
-// "suggest-only" and "repo content is data" are enforced, not just requested.
+// The Librarian gets none of the SDK's built-in tools: it cannot read files,
+// run commands or reach the network. The only tool it may have is `search`,
+// which we define here and which can do one thing: look up more chunks in the
+// index. That is how "suggest-only" and "repo content is data" are enforced,
+// not just requested.
 
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
 import type { Credentials } from "./config.ts";
 
 export interface ModelRequest {
@@ -14,7 +17,16 @@ export interface ModelRequest {
   user: string;
   /** Hard cap for this call, in USD. */
   maxUsd: number;
+  /** When set, the model may call a read-only search tool up to `max` times. */
+  search?: {
+    max: number;
+    /** Runs one search and returns the text shown to the model. */
+    run: (query: string) => Promise<string>;
+  };
 }
+
+const SEARCH_SERVER = "librarian";
+const SEARCH_TOOL = `mcp__${SEARCH_SERVER}__search`;
 
 export interface ModelResponse {
   text: string;
@@ -50,8 +62,13 @@ const MAX_OUTPUT_TOKENS = "4000";
  */
 function subprocessEnv(credentials: Credentials): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
-  for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) {
-    delete env[name];
+  // Every CLAUDE* and ANTHROPIC* variable goes, not only the credentials. When
+  // DevCrew is started from inside another Claude Code session (an editor, the
+  // desktop app), that session's variables otherwise reach this subprocess and
+  // change how it runs: measured at about 9,000 extra tokens on every tool
+  // round, nine times the cost of the same call from a plain terminal.
+  for (const name of Object.keys(env)) {
+    if (/^(claude|anthropic)/i.test(name)) delete env[name];
   }
   if (credentials.mode === "api_key") env.ANTHROPIC_API_KEY = credentials.apiKey;
   // Subscription without a token: the SDK falls back to this machine's Claude Code login.
@@ -62,17 +79,43 @@ function subprocessEnv(credentials: Credentials): Record<string, string | undefi
 }
 
 export const callClaude: CallModel = async (request) => {
+  const { search } = request;
+  const searchServer = search
+    ? createSdkMcpServer({
+        name: SEARCH_SERVER,
+        tools: [
+          tool(
+            "search",
+            "Search the indexed repository for more chunks. Give a short query: a few words, or an identifier, class, function or file name. Returns numbered chunks you can cite.",
+            { query: z.string().min(1).max(300) },
+            async (args) => ({ content: [{ type: "text", text: await search.run(args.query) }] }),
+          ),
+        ],
+      })
+    : undefined;
+
   const run = query({
     prompt: request.user,
     options: {
       model: request.model,
       systemPrompt: request.system,
       tools: [], // no built-in tools
-      mcpServers: {},
-      maxTurns: 1,
+      mcpServers: searchServer ? { [SEARCH_SERVER]: searchServer } : {},
+      allowedTools: searchServer ? [SEARCH_TOOL] : [],
+      // One turn to answer, plus one per search and one spare to wrap up.
+      maxTurns: search ? search.max + 2 : 1,
       maxBudgetUsd: request.maxUsd,
       permissionMode: "dontAsk", // anything not pre-approved is denied
       settingSources: [], // ignore CLAUDE.md and settings files on this machine
+      // Nothing from the account or the machine may reach the Librarian. On a
+      // subscription login the SDK otherwise attaches the account's claude.ai
+      // connectors (mail, documents, payments...) after the first turn: about
+      // 160,000 tokens of tool definitions per round, and tools that have no
+      // business near untrusted repository content, callable or not.
+      strictMcpConfig: true, // only the MCP server passed above
+      settings: { disableClaudeAiConnectors: true },
+      skills: [],
+      plugins: [],
       persistSession: false,
       env: subprocessEnv(request.credentials),
     },
@@ -104,7 +147,8 @@ export const callClaude: CallModel = async (request) => {
             ? `the SDK stopped the run for exceeding its $${request.maxUsd.toFixed(4)} cap, but no tokens were ` +
               `used (the SDK reported $${message.total_cost_usd.toFixed(4)}, which is not this run's cost). ` +
               "Nothing was spent. Run the command again."
-            : `the run hit its budget cap of $${request.maxUsd.toFixed(4)}`
+            : `the run hit its budget cap of $${request.maxUsd.toFixed(4)} after ${inputTokens} input and ` +
+              `${outputTokens} output tokens (estimated $${costUsd.toFixed(4)})`
           : message.subtype === "success"
             ? message.result
             : `${message.subtype}${"errors" in message ? `: ${message.errors.join("; ")}` : ""}`;

@@ -106,6 +106,7 @@ async function main(argv: string[]): Promise<number> {
         // One line of accounting for every run, on stderr so stdout is the answer.
         console.error(
           `\n[ask] outcome=${result.outcome} top_similarity=${result.topSimilarity.toFixed(3)} ` +
+            `searches=${result.searches.length}${result.searches.length > 0 ? ` (${result.searches.map((s) => JSON.stringify(s)).join(", ")})` : ""} ` +
             `tokens_in=${result.inputTokens} tokens_out=${result.outputTokens} ` +
             `cost=$${result.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
             `duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model} ` +

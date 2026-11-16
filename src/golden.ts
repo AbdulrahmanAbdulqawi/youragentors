@@ -93,6 +93,7 @@ export interface GoldenReport {
     pass: boolean;
     reasons: string[];
     outcome: AskResult["outcome"];
+    searches: string[];
     costUsd: number;
     durationMs: number;
     answer: string;
@@ -121,6 +122,7 @@ export async function runGoldenSet(
       id: c.id,
       ...verdict,
       outcome: result.outcome,
+      searches: result.searches,
       costUsd: result.costUsd,
       durationMs: result.durationMs,
       answer: result.answer,
@@ -130,7 +132,7 @@ export async function runGoldenSet(
     });
     log(
       `${verdict.pass ? "PASS" : "FAIL"} ${i + 1}/${golden.cases.length} ${c.id} ` +
-        `outcome=${result.outcome} cost=$${result.costUsd.toFixed(4)} ` +
+        `outcome=${result.outcome} searches=${result.searches.length} cost=$${result.costUsd.toFixed(4)} ` +
         `duration=${(result.durationMs / 1000).toFixed(1)}s` +
         (verdict.pass ? "" : ` :: ${verdict.reasons.join("; ")}`),
     );

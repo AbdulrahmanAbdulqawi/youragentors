@@ -9,6 +9,7 @@ import { type Db, logRun } from "./db.ts";
 import type { Embedder } from "./embed.ts";
 import {
   buildPrompt,
+  formatChunks,
   type Citation,
   DONT_KNOW,
   isGrounded,
@@ -16,6 +17,9 @@ import {
   saysDontKnow,
 } from "./prompt.ts";
 import { type Hit, keywordQuery, retrieve } from "./retrieve.ts";
+
+/** New chunks returned to the model per search. */
+const SEARCH_RESULTS = 6;
 
 export type Outcome =
   /** Answered, and every citation points into a retrieved chunk. */
@@ -34,7 +38,10 @@ export interface AskResult {
   citations: Citation[];
   /** Citations the model wrote that do not match any retrieved chunk. */
   invalidCitations: Citation[];
+  /** Every chunk the model was shown: the first retrieval plus its own searches. */
   hits: Hit[];
+  /** The extra searches the model ran, in order. */
+  searches: string[];
   topSimilarity: number;
   inputTokens: number;
   outputTokens: number;
@@ -79,6 +86,8 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
         topSimilarity: Number(result.topSimilarity.toFixed(4)),
         citations: result.citations,
         invalidCitations: result.invalidCitations,
+        searches: result.searches,
+        chunksShown: result.hits.length,
         answer: result.answer,
       },
     });
@@ -91,7 +100,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
 
   const hits = await (deps.search ?? retrieve)(db, embed, repo, question, config.retrieval.topK);
   const topSimilarity = Math.max(0, ...hits.map((hit) => hit.similarity));
-  const nothing = { citations: [], invalidCitations: [], hits, topSimilarity, inputTokens: 0, outputTokens: 0, costUsd: 0 };
+  const nothing = { citations: [], invalidCitations: [], hits, searches: [], topSimilarity, inputTokens: 0, outputTokens: 0, costUsd: 0 };
 
   // Two signs of weak retrieval. The similarity floor only catches gibberish:
   // this embedding model scores unrelated text almost as high as related text.
@@ -103,10 +112,37 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
     return finish({ ...nothing, outcome: "weak_retrieval", answer: DONT_KNOW });
   }
 
-  const prompt = buildPrompt(question, hits, randomBytes(6).toString("hex"));
+  const boundary = randomBytes(6).toString("hex");
+  const { maxSearches } = config.retrieval;
+  const prompt = buildPrompt(question, hits, boundary, maxSearches);
+
+  // The model's one tool: search the same index again with its own words.
+  // Read-only. Every chunk it returns joins `hits`, so the citation check
+  // below covers exactly what the model was shown and nothing else.
+  const searches: string[] = [];
+  const runSearch = async (query: string): Promise<string> => {
+    if (searches.length >= maxSearches) {
+      return "Search limit reached. Answer from the chunks you have, or say you don't know.";
+    }
+    searches.push(query);
+    const found = await (deps.search ?? retrieve)(db, embed, repo, query, config.retrieval.topK);
+    const seen = new Set(hits.map((hit) => `${hit.path}:${hit.startLine}`));
+    const fresh = found.filter((hit) => !seen.has(`${hit.path}:${hit.startLine}`)).slice(0, SEARCH_RESULTS);
+    hits.push(...fresh);
+    return fresh.length > 0
+      ? formatChunks(fresh, boundary)
+      : "No new chunks for that query. Try different words, or answer from what you have.";
+  };
+
   let response;
   try {
-    response = await callModel({ credentials, model: config.model, ...prompt, maxUsd });
+    response = await callModel({
+      credentials,
+      model: config.model,
+      ...prompt,
+      maxUsd,
+      search: maxSearches > 0 ? { max: maxSearches, run: runSearch } : undefined,
+    });
   } catch (error) {
     // A failed call can still have cost money; it counts against the month.
     await logRun(db, {
@@ -121,6 +157,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
 
   const usage = {
     hits,
+    searches,
     topSimilarity,
     inputTokens: response.inputTokens,
     outputTokens: response.outputTokens,

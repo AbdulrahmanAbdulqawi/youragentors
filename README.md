@@ -97,8 +97,8 @@ How an answer is produced:
 1. **Retrieve.** The 10 best chunks are found by embedding similarity and by keyword match, merged.
 2. **Stop early if retrieval is weak.** If none of those chunks contains a keyword of the question, the answer is "I don't know." and no model call is made.
 3. **Check the budget.** The month's spend is read from the `runs` table. If the monthly cap is reached the run stops; otherwise the call is capped at the per-run limit or what is left of the month, whichever is less.
-4. **Ask Claude through the Agent SDK, with no tools.** The model sees only the question and the chunks, each line numbered. The chunks are marked as untrusted data.
-5. **Check the citations.** Every `[path:line]` in the answer must fall inside a retrieved chunk. An answer with no valid citation is withheld and replaced by "I don't know."
+4. **Ask Claude through the Agent SDK.** The model sees the question and the chunks, each line numbered and marked as untrusted data. It has none of the SDK's built-in tools, and no account connectors, skills or plugins. Its one tool is `search`: when the first chunks do not hold the answer, it can search the same index again with its own words, up to `DEVCREW_MAX_SEARCHES` times (default 3, 0 turns it off). Code often names things differently from the question ("brute force" against "lockout"), and this is how it finds them. Each search is another round with Claude, so such questions cost about three times as much.
+5. **Check the citations.** Every `[path:line]` in the answer must fall inside a chunk the model was shown, from the first retrieval or from its own searches. An answer with no valid citation is withheld and replaced by "I don't know."
 
 Every run prints its outcome, tokens, cost and duration, and is stored in the `runs` table.
 

@@ -43,6 +43,12 @@ const schema = z.object({
     .min(0, "DEVCREW_MIN_SIMILARITY must be between 0 and 1")
     .max(1, "DEVCREW_MIN_SIMILARITY must be between 0 and 1")
     .default(0.8),
+  DEVCREW_MAX_SEARCHES: z.coerce
+    .number({ error: "DEVCREW_MAX_SEARCHES must be a number" })
+    .int("DEVCREW_MAX_SEARCHES must be a whole number")
+    .min(0, "DEVCREW_MAX_SEARCHES must be between 0 and 6")
+    .max(6, "DEVCREW_MAX_SEARCHES must be between 0 and 6")
+    .default(3),
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
@@ -82,6 +88,11 @@ export interface Config {
      * "I don't know" without calling the model.
      */
     readonly minSimilarity: number;
+    /**
+     * How many extra searches the model may run itself per question, with its
+     * own words. 0 turns the search tool off.
+     */
+    readonly maxSearches: number;
   };
   /** Undefined when tracing is not configured. */
   readonly langfuse?: {
@@ -143,6 +154,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     retrieval: Object.freeze({
       topK: e.DEVCREW_TOP_K,
       minSimilarity: e.DEVCREW_MIN_SIMILARITY,
+      maxSearches: e.DEVCREW_MAX_SEARCHES,
     }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY
