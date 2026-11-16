@@ -5,9 +5,10 @@
 // "suggest-only" and "repo content is data" are enforced, not just requested.
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import type { Credentials } from "./config.ts";
 
 export interface ModelRequest {
-  apiKey: string;
+  credentials: Credentials;
   model: string;
   system: string;
   user: string;
@@ -19,8 +20,11 @@ export interface ModelResponse {
   text: string;
   inputTokens: number;
   outputTokens: number;
+  /** Billed cost with an API key; an API-equivalent estimate on a subscription. */
   costUsd: number;
   apiDurationMs: number;
+  /** The credential the SDK says it used, e.g. "ANTHROPIC_API_KEY" or "oauth". */
+  credentialSource?: string;
 }
 
 export class ModelError extends Error {
@@ -38,6 +42,25 @@ export type CallModel = (request: ModelRequest) => Promise<ModelResponse>;
 /** Thinking counts as output, so this bounds what a single answer can cost. */
 const MAX_OUTPUT_TOKENS = "4000";
 
+/**
+ * The subprocess environment: the host's (PATH and so on), with every
+ * Anthropic credential removed and then exactly one put back. Without the
+ * removal a stray ANTHROPIC_API_KEY in the shell would silently win over the
+ * subscription, or the other way round.
+ */
+function subprocessEnv(credentials: Credentials): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+    delete env[name];
+  }
+  if (credentials.mode === "api_key") env.ANTHROPIC_API_KEY = credentials.apiKey;
+  // Subscription without a token: the SDK falls back to this machine's Claude Code login.
+  else if (credentials.oauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = credentials.oauthToken;
+  env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = MAX_OUTPUT_TOKENS;
+  env.CLAUDE_AGENT_SDK_CLIENT_APP = "devcrew/0.1.0";
+  return env;
+}
+
 export const callClaude: CallModel = async (request) => {
   const run = query({
     prompt: request.user,
@@ -51,19 +74,15 @@ export const callClaude: CallModel = async (request) => {
       permissionMode: "dontAsk", // anything not pre-approved is denied
       settingSources: [], // ignore CLAUDE.md and settings files on this machine
       persistSession: false,
-      env: {
-        // The subprocess gets the host environment (PATH and so on) plus the
-        // key from our config; the config module stays the only place that
-        // interprets environment variables.
-        ...process.env,
-        ANTHROPIC_API_KEY: request.apiKey,
-        CLAUDE_CODE_MAX_OUTPUT_TOKENS: MAX_OUTPUT_TOKENS,
-        CLAUDE_AGENT_SDK_CLIENT_APP: "devcrew/0.1.0",
-      },
+      env: subprocessEnv(request.credentials),
     },
   });
 
+  let credentialSource: string | undefined;
   for await (const message of run) {
+    if (message.type === "system" && message.subtype === "init") {
+      credentialSource = message.apiKeySource;
+    }
     if (message.type !== "result") continue;
 
     const usage = Object.values(message.modelUsage);
@@ -88,6 +107,7 @@ export const callClaude: CallModel = async (request) => {
       outputTokens,
       costUsd: message.total_cost_usd,
       apiDurationMs: message.duration_api_ms,
+      credentialSource,
     };
   }
   throw new ModelError("Model call ended without a result");

@@ -1,18 +1,19 @@
 # DevCrew MVP progress
 
-**Status:** BLOCKED on item 5 since 2026-11-16 20:19. Nothing is running: the loop is stopped and the `devcrew-db-1` container is stopped (its data volume, with the `aama` index, is kept). Last result (20:19): the ask command is written and committed, 30/30 tests pass, but it has never made a real model call.
+**Status:** BLOCKED on item 5 since 2026-11-16 20:19. Nothing is running: the loop is stopped and the `devcrew-db-1` container is stopped (its data volume, with the `aama` index, is kept). Last result (20:26): added `DEVCREW_AUTH=subscription`; 32/32 tests pass; one real question in that mode reached Anthropic and was refused because this machine's Claude Code login has expired. Still no successful model call.
 
 ## Blocker (needs Abdulrahman)
 
-**Item 5 needs an Anthropic API key, and there is none on this machine** (no `.env`, no `ANTHROPIC_API_KEY` in the shell). Without it the ask command cannot be verified against Claude, and items 6 and 7 cannot run.
+**Item 5 needs working Claude credentials, and this machine has none.** There is no `.env` and no API key, and the Claude Code login here has expired. Without credentials the ask command cannot be verified against Claude, and items 6 and 7 cannot run.
 
-To unblock:
+To unblock, `cp .env.example .env` (git-ignored) and pick one:
 
-1. `cp .env.example .env` and put the key in `ANTHROPIC_API_KEY`. `.env` is git-ignored.
-2. Optional: set `DEVCREW_MODEL`. The default is `claude-opus-5-5` ($4 / $20 per million tokens). A question sends about 8 chunks, so expect a few cents per question on Opus; `claude-sonnet-5-5` or `claude-haiku-5-5` are cheaper. The caps are $0.50 per run and $20 per month.
-3. `docker compose up -d`, then restart the loop with the same `/loop` prompt. It will pick up at item 5: verify ask on real questions, then tick it.
+- **Subscription, no API spend (local runs only).** Set `DEVCREW_AUTH=subscription` in `.env`, then either run `claude auth login` to renew this machine's login, or run `claude setup-token` and put the token in `CLAUDE_CODE_OAUTH_TOKEN`. Usage counts against your plan's limits; the per-run cost shown is an estimate, not a charge.
+- **API key, about $1 for the rest of the MVP (estimate).** Put the key in `ANTHROPIC_API_KEY`. Optionally set `DEVCREW_MODEL=claude-haiku-5-5` and `DEVCREW_MAX_USD_PER_MONTH=2`. This is the mode DevCrew needs on a server.
 
-What is already verified without a key: retrieval against the real AaMa index, the missing-key error (exit 1, no call), and a fake key, which reaches Anthropic through the Agent SDK and fails cleanly with "Invalid API key" at $0, logged as a failed run.
+Then `docker compose up -d` and restart the loop. It picks up at item 5: verify ask on real questions, then tick it.
+
+What is already verified without credentials: retrieval against the real AaMa index, the missing-key error (exit 1, no call), a fake API key ("Invalid API key", $0, logged as a failed run), and subscription mode with the expired login ("this login reached its time limit", $0).
 
 Note on earlier Status lines: the clock times I wrote in them before this one were estimates and ran up to about 15 minutes ahead. Times from here on are read from the system clock.
 

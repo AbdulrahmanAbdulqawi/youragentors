@@ -83,7 +83,9 @@ async function main(argv: string[]): Promise<number> {
         console.error(
           `\n[ask] outcome=${result.outcome} top_similarity=${result.topSimilarity.toFixed(3)} ` +
             `tokens_in=${result.inputTokens} tokens_out=${result.outputTokens} ` +
-            `cost=$${result.costUsd.toFixed(4)} duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model}`,
+            `cost=$${result.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
+            `duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model} ` +
+            `auth=${config.auth.mode}${result.credentialSource ? `/${result.credentialSource}` : ""}`,
         );
         return 0;
       }

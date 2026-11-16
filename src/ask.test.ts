@@ -65,6 +65,7 @@ test("a cited answer is returned and logged with tokens, cost and duration", asy
   assert.equal(result.costUsd, 0.0123);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.maxUsd, 0.5);
+  assert.deepEqual(calls[0]!.credentials, { mode: "api_key", apiKey: "sk-ant-test-000000001234" });
 
   assert.equal(runs.length, 1);
   const [kind, repo, durationMs, inputTokens, outputTokens, costUsd, ok] = runs[0]!;
@@ -126,6 +127,14 @@ test("allowanceForRun enforces both caps", () => {
   assert.equal(allowanceForRun(budget, 19.75), 0.25);
   assert.throws(() => allowanceForRun(budget, 20), BudgetError);
   assert.throws(() => allowanceForRun(budget, 25), /Monthly budget cap reached/);
+});
+
+test("subscription mode passes subscription credentials and no API key", async () => {
+  const config = parseConfig({ DEVCREW_AUTH: "subscription", ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
+  const { all, calls } = deps("Port 4321 [serve.mjs:24].", { config });
+  const result = await ask(all, "aama", "Which port?");
+  assert.equal(result.outcome, "answered");
+  assert.deepEqual(calls[0]!.credentials, { mode: "subscription", oauthToken: undefined });
 });
 
 test("a missing API key fails before retrieval or any model call", async () => {

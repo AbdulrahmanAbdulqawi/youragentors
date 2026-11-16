@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { type CallModel, ModelError } from "./agent.ts";
 import { allowanceForRun, BudgetError, spentThisMonth } from "./budget.ts";
-import { type Config, requireApiKey } from "./config.ts";
+import { type Config, requireCredentials } from "./config.ts";
 import { type Db, logRun } from "./db.ts";
 import type { Embedder } from "./embed.ts";
 import {
@@ -38,7 +38,13 @@ export interface AskResult {
   topSimilarity: number;
   inputTokens: number;
   outputTokens: number;
+  /**
+   * With an API key this is what the call cost. On a subscription nothing is
+   * billed per call: it is the SDK's estimate of the API-equivalent price.
+   */
   costUsd: number;
+  /** Which credential the SDK reports it used; undefined when no call was made. */
+  credentialSource?: string;
   durationMs: number;
 }
 
@@ -54,7 +60,7 @@ export interface AskDeps {
 export async function ask(deps: AskDeps, repo: string, question: string): Promise<AskResult> {
   const { db, embed, config, callModel } = deps;
   const started = Date.now();
-  const base = { kind: "ask", repo, detail: { question, model: config.model } };
+  const base = { kind: "ask", repo, detail: { question, model: config.model, auth: config.auth.mode } };
 
   const finish = async (
     partial: Omit<AskResult, "question" | "durationMs">,
@@ -79,8 +85,8 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
     return result;
   };
 
-  // Fail before any work if the key is missing or the month is used up.
-  const apiKey = requireApiKey(config);
+  // Fail before any work if the credentials are missing or the month is used up.
+  const credentials = requireCredentials(config);
   const maxUsd = allowanceForRun(config.budget, await spentThisMonth(db));
 
   const hits = await (deps.search ?? retrieve)(db, embed, repo, question, config.retrieval.topK);
@@ -100,7 +106,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
   const prompt = buildPrompt(question, hits, randomBytes(6).toString("hex"));
   let response;
   try {
-    response = await callModel({ apiKey, model: config.model, ...prompt, maxUsd });
+    response = await callModel({ credentials, model: config.model, ...prompt, maxUsd });
   } catch (error) {
     // A failed call can still have cost money; it counts against the month.
     await logRun(db, {
@@ -119,6 +125,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
     inputTokens: response.inputTokens,
     outputTokens: response.outputTokens,
     costUsd: response.costUsd,
+    credentialSource: response.credentialSource,
   };
   const all = parseCitations(response.text);
   const citations = all.filter((citation) => isGrounded(citation, hits));

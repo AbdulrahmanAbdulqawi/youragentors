@@ -83,7 +83,10 @@ npm run devcrew -- search aama "Which port does the preview server listen on?"
 
 Embeddings are computed locally with `Xenova/multilingual-e5-small` (384 dimensions, through transformers.js). Anthropic has no embeddings API, and a local model needs no second API key, costs nothing per run and keeps client code on this machine. The first run downloads the model (about 120 MB) from Hugging Face into `.cache/models`. Images, fonts, SVGs, lock files, binaries and files over 300 KB are not indexed.
 
-Ask a question about it (needs `ANTHROPIC_API_KEY`):
+Ask a question about it. This calls Claude, so it needs credentials, set in `.env`:
+
+- `DEVCREW_AUTH=api_key` (the default) with `ANTHROPIC_API_KEY`: billed per token. Use this on servers and for anything run for someone else; Anthropic's terms require API keys for products built on the Agent SDK.
+- `DEVCREW_AUTH=subscription`: your own Claude plan, for local runs on your own machine only. It uses `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) when set, otherwise this machine's Claude Code login (`claude auth login`). Usage counts against your plan's limits, and the cost shown per run is the SDK's estimate of the API price, not a charge. The dollar caps count those estimates.
 
 ```bash
 npm run devcrew -- ask aama "Where is the contact form handled?"

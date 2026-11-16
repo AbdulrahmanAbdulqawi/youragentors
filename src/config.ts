@@ -17,7 +17,11 @@ const optional = z
   .optional();
 
 const schema = z.object({
+  DEVCREW_AUTH: z
+    .enum(["api_key", "subscription"], { error: 'DEVCREW_AUTH must be "api_key" or "subscription"' })
+    .default("api_key"),
   ANTHROPIC_API_KEY: optional,
+  CLAUDE_CODE_OAUTH_TOKEN: optional,
   DEVCREW_MODEL: z.string().trim().min(1).default("claude-opus-5-5"),
   DEVCREW_MAX_USD_PER_RUN: usd("DEVCREW_MAX_USD_PER_RUN", 0.5),
   DEVCREW_MAX_USD_PER_MONTH: usd("DEVCREW_MAX_USD_PER_MONTH", 20),
@@ -45,8 +49,17 @@ const schema = z.object({
 });
 
 export interface Config {
-  /** Needed by commands that call Claude (ask, golden); not by index. */
-  readonly anthropicApiKey?: string;
+  /**
+   * How commands that call Claude (ask, golden) authenticate.
+   * - "api_key": an Anthropic API key, billed per token. The default, and the
+   *   only mode for servers and for anything run on behalf of someone else.
+   * - "subscription": your own Claude plan, for local runs on your own
+   *   machine. Uses `oauthToken` (from `claude setup-token`) when set,
+   *   otherwise this machine's Claude Code login.
+   */
+  readonly auth:
+    | { readonly mode: "api_key"; readonly apiKey?: string }
+    | { readonly mode: "subscription"; readonly oauthToken?: string };
   readonly model: string;
   readonly budget: {
     /** Hard cap for a single run, in USD. */
@@ -113,7 +126,10 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
   if (!e || problems.length > 0) throw new ConfigError(problems);
 
   return Object.freeze({
-    anthropicApiKey: e.ANTHROPIC_API_KEY,
+    auth:
+      e.DEVCREW_AUTH === "subscription"
+        ? Object.freeze({ mode: "subscription" as const, oauthToken: e.CLAUDE_CODE_OAUTH_TOKEN })
+        : Object.freeze({ mode: "api_key" as const, apiKey: e.ANTHROPIC_API_KEY }),
     model: e.DEVCREW_MODEL,
     budget: Object.freeze({
       maxUsdPerRun: e.DEVCREW_MAX_USD_PER_RUN,
@@ -145,10 +161,20 @@ export function loadConfig(envFile = ".env"): Config {
   return parseConfig(process.env);
 }
 
-/** The API key, or a clear error for commands that cannot run without it. */
-export function requireApiKey(config: Config): string {
-  if (!config.anthropicApiKey) throw new ConfigError(["ANTHROPIC_API_KEY is required"]);
-  return config.anthropicApiKey;
+/** What a model call authenticates with. */
+export type Credentials =
+  | { readonly mode: "api_key"; readonly apiKey: string }
+  | { readonly mode: "subscription"; readonly oauthToken?: string };
+
+/** The credentials, or a clear error for commands that cannot run without them. */
+export function requireCredentials(config: Config): Credentials {
+  if (config.auth.mode === "subscription") return config.auth;
+  if (!config.auth.apiKey) {
+    throw new ConfigError([
+      "ANTHROPIC_API_KEY is required (or set DEVCREW_AUTH=subscription to use your Claude plan for local runs)",
+    ]);
+  }
+  return { mode: "api_key", apiKey: config.auth.apiKey };
 }
 
 const mask = (secret: string) => (secret.length > 8 ? `…${secret.slice(-4)}` : "****");
@@ -157,9 +183,20 @@ const mask = (secret: string) => (secret.length > 8 ? `…${secret.slice(-4)}` :
 export function redactConfig(config: Config): unknown {
   return {
     ...config,
-    anthropicApiKey: config.anthropicApiKey
-      ? mask(config.anthropicApiKey)
-      : "not set (needed for ask and golden)",
+    auth:
+      config.auth.mode === "subscription"
+        ? {
+            mode: "subscription",
+            oauthToken: config.auth.oauthToken
+              ? mask(config.auth.oauthToken)
+              : "not set (uses this machine's Claude Code login)",
+          }
+        : {
+            mode: "api_key",
+            apiKey: config.auth.apiKey
+              ? mask(config.auth.apiKey)
+              : "not set (needed for ask and golden)",
+          },
     databaseUrl: config.databaseUrl.replace(/\/\/([^:/@]+):[^@]*@/, "//$1:****@"),
     langfuse: config.langfuse
       ? { ...config.langfuse, secretKey: mask(config.langfuse.secretKey) }
