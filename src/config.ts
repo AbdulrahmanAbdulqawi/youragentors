@@ -37,7 +37,7 @@ const schema = z.object({
     .int("DEVCREW_TOP_K must be a whole number")
     .min(1, "DEVCREW_TOP_K must be between 1 and 30")
     .max(30, "DEVCREW_TOP_K must be between 1 and 30")
-    .default(8),
+    .default(10),
   DEVCREW_MIN_SIMILARITY: z.coerce
     .number({ error: "DEVCREW_MIN_SIMILARITY must be a number" })
     .min(0, "DEVCREW_MIN_SIMILARITY must be between 0 and 1")

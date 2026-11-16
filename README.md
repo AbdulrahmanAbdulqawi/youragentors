@@ -94,7 +94,7 @@ npm run devcrew -- ask aama "Where is the contact form handled?"
 
 How an answer is produced:
 
-1. **Retrieve.** The 8 best chunks are found by embedding similarity and by keyword match, merged.
+1. **Retrieve.** The 10 best chunks are found by embedding similarity and by keyword match, merged.
 2. **Stop early if retrieval is weak.** If none of those chunks contains a keyword of the question, the answer is "I don't know." and no model call is made.
 3. **Check the budget.** The month's spend is read from the `runs` table. If the monthly cap is reached the run stops; otherwise the call is capped at the per-run limit or what is left of the month, whichever is less.
 4. **Ask Claude through the Agent SDK, with no tools.** The model sees only the question and the chunks, each line numbered. The chunks are marked as untrusted data.

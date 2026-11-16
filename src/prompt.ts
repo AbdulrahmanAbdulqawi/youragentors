@@ -68,14 +68,18 @@ export function parseCitations(answer: string): Citation[] {
   return citations;
 }
 
-/** A citation is grounded when a retrieved chunk of that file covers its lines. */
+/**
+ * A citation is grounded when every line it cites was shown to the model:
+ * each one lies in some retrieved chunk of that file. A range may span two
+ * neighbouring chunks.
+ */
 export function isGrounded(citation: Citation, hits: Hit[]): boolean {
-  return hits.some(
-    (hit) =>
-      hit.path === citation.path &&
-      citation.startLine >= hit.startLine &&
-      citation.endLine <= hit.endLine,
-  );
+  const chunks = hits.filter((hit) => hit.path === citation.path);
+  if (citation.endLine - citation.startLine > 2000) return false;
+  for (let line = citation.startLine; line <= citation.endLine; line++) {
+    if (!chunks.some((hit) => line >= hit.startLine && line <= hit.endLine)) return false;
+  }
+  return chunks.length > 0;
 }
 
 export const saysDontKnow = (answer: string): boolean =>

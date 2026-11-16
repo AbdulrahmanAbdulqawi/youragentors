@@ -21,6 +21,13 @@ export interface Hit {
 /** Candidates taken from each half before merging. */
 const CANDIDATES = 30;
 
+/**
+ * How much a keyword rank counts next to an embedding rank. Below 1 because
+ * keyword rank favours files that repeat a word (a stylesheet full of
+ * ".price" rules) over the passage that answers the question.
+ */
+const KEYWORD_WEIGHT = 0.4;
+
 const STOPWORDS = new Set(
   ("the and for are but not you all any can had her was one our out has have how its may new now " +
     "see two way who did get use this that with from they will what when where which does into " +
@@ -73,9 +80,9 @@ export async function retrieve(
      LEFT JOIN by_vector v ON v.id = c.id
      LEFT JOIN by_keyword k ON k.id = c.id
      WHERE v.id IS NOT NULL OR k.id IS NOT NULL
-     ORDER BY COALESCE(1.0 / (60 + v.rank), 0) + COALESCE(1.0 / (60 + k.rank), 0) DESC, c.id
+     ORDER BY COALESCE(1.0 / (60 + v.rank), 0) + $6 * COALESCE(1.0 / (60 + k.rank), 0) DESC, c.id
      LIMIT $4`,
-    [repo, toVector(vector!), keywordQuery(question), limit, CANDIDATES],
+    [repo, toVector(vector!), keywordQuery(question), limit, CANDIDATES, KEYWORD_WEIGHT],
   );
   return rows.map((row) => ({
     path: row.path,

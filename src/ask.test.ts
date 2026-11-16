@@ -187,6 +187,14 @@ test("citations are parsed in both forms and checked against the chunks", () => 
   assert.ok(isGrounded(citations[1]!, hits));
   assert.ok(!isGrounded({ path: "README.md", startLine: 80, endLine: 97 }, hits));
   assert.ok(!isGrounded({ path: "serve.mjs", startLine: 1, endLine: 5 }, hits));
+
+  // A range across two neighbouring chunks is grounded; one with a gap is not.
+  const chunk = (startLine: number, endLine: number): Hit => ({
+    path: "page.html", startLine, endLine, content: "", similarity: 0.8, keywordMatch: true,
+  });
+  const neighbours = [chunk(93, 111), chunk(110, 129), chunk(140, 150)];
+  assert.ok(isGrounded({ path: "page.html", startLine: 108, endLine: 118 }, neighbours));
+  assert.ok(!isGrounded({ path: "page.html", startLine: 125, endLine: 142 }, neighbours));
 });
 
 test("I don't know is recognised only at the start of the answer", () => {

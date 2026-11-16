@@ -85,7 +85,7 @@ async function main(argv: string[]): Promise<number> {
             `tokens_in=${result.inputTokens} tokens_out=${result.outputTokens} ` +
             `cost=$${result.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
             `duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model} ` +
-            `auth=${config.auth.mode}${result.credentialSource ? `/${result.credentialSource}` : ""}`,
+            `auth=${config.auth.mode}${result.credentialSource && result.credentialSource !== "none" ? `/${result.credentialSource}` : ""}`,
         );
         return 0;
       }
