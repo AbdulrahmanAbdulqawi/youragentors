@@ -37,13 +37,23 @@ Kept minimal on purpose: no framework the MVP does not need.
 
 > The commands below are the target for the MVP. They are being built item by item; check [PROGRESS.md](PROGRESS.md) for what exists today. This section is updated as each item lands.
 
-Requirements: Docker Desktop, Node.js 20 or newer, an Anthropic API key.
+Requirements: Docker Desktop, Node.js 24 or newer (the orchestrator runs TypeScript directly, with no build step), an Anthropic API key.
+
+```bash
+npm install
+```
 
 ```bash
 cp .env.example .env
 ```
 
-Fill in `.env` (API key, model, budget caps), then start the services:
+Fill in `.env` (API key, model, budget caps) and check it. This prints the configuration with secrets masked, or says what is wrong:
+
+```bash
+npm run config
+```
+
+Then start the services:
 
 ```bash
 docker compose up -d

@@ -11,7 +11,7 @@ DevCrew is the internal multi-agent system behind AaMa Development. Read [README
 
 ## Stack
 
-- TypeScript (strict, ESM), Node.js 20+.
+- TypeScript (strict, ESM), Node.js 24+. Node runs the `.ts` files directly (type stripping), so there is no build step: import with the `.ts` extension and use only erasable syntax (no enums, no parameter properties).
 - Claude Agent SDK for agents. Check its current docs before using an API; do not rely on memory.
 - Postgres + pgvector. Plain SQL through `pg`; no ORM.
 - Self-hosted Langfuse for tracing.
@@ -33,7 +33,7 @@ DevCrew is the internal multi-agent system behind AaMa Development. Read [README
 ## Verification
 
 - A change is done when it has been run, not when it compiles. Say what was run and what the result was.
-- `npm run typecheck` must pass before a commit.
+- `npm run typecheck` and `npm test` (Node's built-in test runner, `src/**/*.test.ts`) must pass before a commit.
 - Changes to retrieval or the answer prompt must be checked against the golden set; record the score and cost.
 
 ## Git
