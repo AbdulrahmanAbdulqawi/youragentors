@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigError, parseConfig, redactConfig } from "./config.ts";
+import { ConfigError, parseConfig, redactConfig, requireApiKey } from "./config.ts";
 
 const key = "sk-ant-test-0000000000001234";
 
@@ -10,6 +10,10 @@ test("applies defaults when only the API key is set", () => {
   assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20 });
   assert.equal(config.databaseUrl, "postgres://devcrew:devcrew@localhost:5434/devcrew");
   assert.equal(config.langfuse, undefined);
+  assert.deepEqual(config.embedding, {
+    model: "Xenova/multilingual-e5-small",
+    cacheDir: ".cache/models",
+  });
 });
 
 test("reads overrides and treats empty values as unset", () => {
@@ -26,12 +30,15 @@ test("reads overrides and treats empty values as unset", () => {
   assert.equal(config.langfuse, undefined);
 });
 
-test("fails without an API key", () => {
-  assert.throws(() => parseConfig({}), (e: unknown) => {
+test("the API key is optional to load but required to call Claude", () => {
+  const config = parseConfig({});
+  assert.equal(config.anthropicApiKey, undefined);
+  assert.throws(() => requireApiKey(config), (e: unknown) => {
     assert.ok(e instanceof ConfigError);
     assert.match(e.message, /ANTHROPIC_API_KEY is required/);
     return true;
   });
+  assert.equal(requireApiKey(parseConfig({ ANTHROPIC_API_KEY: key })), key);
 });
 
 test("rejects budget caps that are not positive numbers", () => {
@@ -68,7 +75,6 @@ test("reports every problem at once", () => {
     () => parseConfig({ DEVCREW_MAX_USD_PER_RUN: "abc", DATABASE_URL: "mysql://x" }),
     (e: unknown) => {
       assert.ok(e instanceof ConfigError);
-      assert.match(e.message, /ANTHROPIC_API_KEY/);
       assert.match(e.message, /DEVCREW_MAX_USD_PER_RUN/);
       assert.match(e.message, /DATABASE_URL/);
       return true;

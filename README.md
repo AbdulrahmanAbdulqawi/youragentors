@@ -69,19 +69,27 @@ In the container, the repository to index is mounted read-only at `/repo`. Set `
 
 Langfuse is not part of `docker-compose.yml` yet. Self-hosted Langfuse is six services of its own, so run it as a separate stack (its official compose file, or the Coolify service) and set `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in `.env`.
 
-Index a local git repository:
+Index a local git repository. This chunks every tracked text file and stores the chunks with their embeddings in pgvector; running it again replaces the previous index of that repository:
 
 ```bash
-npm run index -- <path-to-repo>
+npm run devcrew -- index ../AaMa --name aama
 ```
 
-Ask a question about it:
+Check what retrieval finds for a question (no model call, free):
 
 ```bash
-npm run ask -- "Where is the contact form handled?"
+npm run devcrew -- search aama "Which port does the preview server listen on?"
 ```
 
-Run the golden set (score and average cost per question):
+Embeddings are computed locally with `Xenova/multilingual-e5-small` (384 dimensions, through transformers.js). Anthropic has no embeddings API, and a local model needs no second API key, costs nothing per run and keeps client code on this machine. The first run downloads the model (about 120 MB) from Hugging Face into `.cache/models`. Images, fonts, SVGs, lock files, binaries and files over 300 KB are not indexed.
+
+Ask a question about it (not built yet):
+
+```bash
+npm run devcrew -- ask aama "Where is the contact form handled?"
+```
+
+Run the golden set (score and average cost per question; not built yet):
 
 ```bash
 npm run golden

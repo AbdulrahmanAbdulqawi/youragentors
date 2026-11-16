@@ -1,0 +1,85 @@
+// Postgres + pgvector access. Plain SQL through `pg`; no ORM.
+
+import pg from "pg";
+import { EMBEDDING_DIMS } from "./embed.ts";
+
+export type Db = pg.Pool;
+
+export function connect(databaseUrl: string): Db {
+  return new pg.Pool({ connectionString: databaseUrl, max: 4 });
+}
+
+/** Creates the tables if they are missing. Safe to run on every start. */
+export async function migrate(db: Db): Promise<void> {
+  await db.query(`
+    CREATE EXTENSION IF NOT EXISTS vector;
+
+    CREATE TABLE IF NOT EXISTS repos (
+      name            text PRIMARY KEY,
+      root            text NOT NULL,
+      commit_sha      text,
+      embedding_model text NOT NULL,
+      file_count      integer NOT NULL,
+      chunk_count     integer NOT NULL,
+      indexed_at      timestamptz NOT NULL DEFAULT now()
+    );
+
+    -- No vector index on purpose: a repository is a few thousand chunks, an
+    -- exact scan is fast at that size and always returns the true nearest.
+    CREATE TABLE IF NOT EXISTS chunks (
+      id         bigserial PRIMARY KEY,
+      repo       text NOT NULL REFERENCES repos(name) ON DELETE CASCADE,
+      path       text NOT NULL,
+      start_line integer NOT NULL,
+      end_line   integer NOT NULL,
+      content    text NOT NULL,
+      embedding  vector(${EMBEDDING_DIMS}) NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS chunks_repo_idx ON chunks (repo);
+
+    -- One row per command run: the audit log and the basis of the monthly cap.
+    CREATE TABLE IF NOT EXISTS runs (
+      id            bigserial PRIMARY KEY,
+      kind          text NOT NULL,
+      repo          text,
+      started_at    timestamptz NOT NULL DEFAULT now(),
+      duration_ms   integer NOT NULL,
+      input_tokens  integer NOT NULL DEFAULT 0,
+      output_tokens integer NOT NULL DEFAULT 0,
+      cost_usd      numeric(12, 6) NOT NULL DEFAULT 0,
+      ok            boolean NOT NULL,
+      detail        jsonb NOT NULL DEFAULT '{}'
+    );
+  `);
+}
+
+export interface RunRecord {
+  kind: string;
+  repo?: string;
+  durationMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  ok: boolean;
+  detail?: Record<string, unknown>;
+}
+
+export async function logRun(db: Db, run: RunRecord): Promise<void> {
+  await db.query(
+    `INSERT INTO runs (kind, repo, duration_ms, input_tokens, output_tokens, cost_usd, ok, detail)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      run.kind,
+      run.repo ?? null,
+      Math.round(run.durationMs),
+      run.inputTokens ?? 0,
+      run.outputTokens ?? 0,
+      run.costUsd ?? 0,
+      run.ok,
+      JSON.stringify(run.detail ?? {}),
+    ],
+  );
+}
+
+/** pgvector's text format for a vector. */
+export const toVector = (values: number[]): string => `[${values.join(",")}]`;

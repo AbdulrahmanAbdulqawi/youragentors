@@ -13,6 +13,10 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY tsconfig.json ./
 COPY src ./src
 
+# The embedding model is downloaded here on first use. It is a volume in
+# docker-compose.yml, so the download happens once.
+RUN mkdir -p /app/.cache && chown node:node /app/.cache
+
 # Never run agents as root.
 USER node
 

@@ -17,10 +17,7 @@ const optional = z
   .optional();
 
 const schema = z.object({
-  ANTHROPIC_API_KEY: z
-    .string({ error: "ANTHROPIC_API_KEY is required" })
-    .trim()
-    .min(1, "ANTHROPIC_API_KEY is required"),
+  ANTHROPIC_API_KEY: optional,
   DEVCREW_MODEL: z.string().trim().min(1).default("claude-opus-5-5"),
   DEVCREW_MAX_USD_PER_RUN: usd("DEVCREW_MAX_USD_PER_RUN", 0.5),
   DEVCREW_MAX_USD_PER_MONTH: usd("DEVCREW_MAX_USD_PER_MONTH", 20),
@@ -29,13 +26,16 @@ const schema = z.object({
     .trim()
     .regex(/^postgres(ql)?:\/\//, "DATABASE_URL must start with postgres://")
     .default("postgres://devcrew:devcrew@localhost:5434/devcrew"),
+  DEVCREW_EMBEDDING_MODEL: z.string().trim().min(1).default("Xenova/multilingual-e5-small"),
+  DEVCREW_MODEL_CACHE: z.string().trim().min(1).default(".cache/models"),
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
 });
 
 export interface Config {
-  readonly anthropicApiKey: string;
+  /** Needed by commands that call Claude (ask, golden); not by index. */
+  readonly anthropicApiKey?: string;
   readonly model: string;
   readonly budget: {
     /** Hard cap for a single run, in USD. */
@@ -44,6 +44,12 @@ export interface Config {
     readonly maxUsdPerMonth: number;
   };
   readonly databaseUrl: string;
+  readonly embedding: {
+    /** Hugging Face model id, run locally. Must produce 384-dimension vectors. */
+    readonly model: string;
+    /** Directory where the downloaded model is cached. */
+    readonly cacheDir: string;
+  };
   /** Undefined when tracing is not configured. */
   readonly langfuse?: {
     readonly host: string;
@@ -94,6 +100,10 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerMonth: e.DEVCREW_MAX_USD_PER_MONTH,
     }),
     databaseUrl: e.DATABASE_URL,
+    embedding: Object.freeze({
+      model: e.DEVCREW_EMBEDDING_MODEL,
+      cacheDir: e.DEVCREW_MODEL_CACHE,
+    }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY
         ? Object.freeze({
@@ -111,13 +121,21 @@ export function loadConfig(envFile = ".env"): Config {
   return parseConfig(process.env);
 }
 
+/** The API key, or a clear error for commands that cannot run without it. */
+export function requireApiKey(config: Config): string {
+  if (!config.anthropicApiKey) throw new ConfigError(["ANTHROPIC_API_KEY is required"]);
+  return config.anthropicApiKey;
+}
+
 const mask = (secret: string) => (secret.length > 8 ? `…${secret.slice(-4)}` : "****");
 
 /** A copy that is safe to print: secrets are masked. */
 export function redactConfig(config: Config): unknown {
   return {
     ...config,
-    anthropicApiKey: mask(config.anthropicApiKey),
+    anthropicApiKey: config.anthropicApiKey
+      ? mask(config.anthropicApiKey)
+      : "not set (needed for ask and golden)",
     databaseUrl: config.databaseUrl.replace(/\/\/([^:/@]+):[^@]*@/, "//$1:****@"),
     langfuse: config.langfuse
       ? { ...config.langfuse, secretKey: mask(config.langfuse.secretKey) }

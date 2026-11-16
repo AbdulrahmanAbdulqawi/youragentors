@@ -48,6 +48,9 @@ services:
     volumes:
       # The repository to index, mounted read-only: agents are suggest-only.
       - ${DEVCREW_REPO:-.}:/repo:ro
+      # The downloaded embedding model (about 120 MB), kept between runs.
+      - model-cache:/app/.cache
 
 volumes:
   db-data:
+  model-cache:
