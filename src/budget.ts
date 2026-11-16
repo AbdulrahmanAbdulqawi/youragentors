@@ -3,6 +3,7 @@
 
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
+import { costOf, maxTokens, type Price } from "./pricing.ts";
 
 export class BudgetError extends Error {
   constructor(message: string) {
@@ -33,4 +34,59 @@ export function allowanceForRun(budget: Config["budget"], spent: number): number
     );
   }
   return Math.min(budget.maxUsdPerRun, left);
+}
+
+export interface RunShape {
+  /** The most this run may cost, from allowanceForRun. */
+  allowanceUsd: number;
+  price: Price;
+  /** UTF-8 bytes of the system prompt plus the first user message. */
+  promptBytes: number;
+  /** The most bytes one search result may hold. */
+  searchBytes: number;
+  /** The model's output limit per turn, thinking included. */
+  maxOutputTokens: number;
+  /** How many searches the configuration asks for. */
+  maxSearches: number;
+}
+
+/**
+ * The worst a run can cost if the model uses every search and its whole output
+ * limit on every turn, with nothing read from the prompt cache. It is a bound
+ * on what DevCrew itself sends; anything the SDK adds on top is caught while
+ * the run is in flight (see agent.ts).
+ */
+export function worstCaseUsd(
+  shape: Omit<RunShape, "allowanceUsd" | "maxSearches">,
+  searches: number,
+): number {
+  const { price, maxOutputTokens } = shape;
+  let context = 0; // tokens already sent on an earlier turn
+  let fresh = maxTokens(shape.promptBytes); // tokens sent for the first time this turn
+  let cost = 0;
+  // One turn per search, plus the turn that answers.
+  for (let turn = 0; turn <= searches; turn++) {
+    cost += costOf({ input: context, cacheWrite: fresh, cacheRead: 0, output: maxOutputTokens }, price);
+    context += fresh;
+    // The next turn re-sends everything, plus this turn's output and a search result.
+    fresh = maxOutputTokens + maxTokens(shape.searchBytes);
+  }
+  return cost;
+}
+
+/**
+ * How many searches this run may have: as many as configured, fewer if the
+ * worst case would not fit the allowance. Throws when not even a run with no
+ * searches fits, so the decision is made before any model call.
+ */
+export function planRun(shape: RunShape): { searches: number; worstCaseUsd: number } {
+  for (let searches = shape.maxSearches; searches >= 0; searches--) {
+    const worst = worstCaseUsd(shape, searches);
+    if (worst <= shape.allowanceUsd) return { searches, worstCaseUsd: worst };
+  }
+  throw new BudgetError(
+    `This question cannot be guaranteed to stay under $${shape.allowanceUsd.toFixed(4)}: even with no ` +
+      `searches its worst case is $${worstCaseUsd(shape, 0).toFixed(4)}. No model call was made. ` +
+      "Raise DEVCREW_MAX_USD_PER_RUN, lower DEVCREW_TOP_K, or use a cheaper DEVCREW_MODEL.",
+  );
 }

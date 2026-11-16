@@ -23,6 +23,9 @@ const hits: Hit[] = [
   { path: "README.md", startLine: 80, endLine: 96, content: "The preview serves it at http://localhost:4321", similarity: 0.83, keywordMatch: false },
 ];
 
+/** A per-run cap with room for all three configured searches. */
+const roomy = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_MAX_USD_PER_RUN: "2" });
+
 /** A database that records the runs it is asked to log. */
 function fakeDb(spent = 0) {
   const runs: unknown[][] = [];
@@ -165,7 +168,7 @@ test("a chunk the model found by searching can be cited; one it never saw cannot
     {
       db,
       embed: async () => [],
-      config: parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" }),
+      config: roomy,
       callModel,
       search: async (_db, _embed, _repo, query) => (query === "captcha" ? [captcha, hits[0]!] : hits),
     },
@@ -184,9 +187,27 @@ test("a chunk the model found by searching can be cited; one it never saw cannot
   assert.equal(runs.length, 1);
 });
 
+test("a tight per-run cap gives the run fewer searches, decided before the call", async () => {
+  // Default cap: $0.50 on claude-opus-5-5. Three searches cannot be guaranteed under it.
+  const tight = deps("Port 4321 [serve.mjs:24].");
+  const result = await ask(tight.all, "aama", "Which port?");
+  assert.equal(tight.calls[0]!.search!.max, 2);
+  assert.match(tight.calls[0]!.system, /up to 2 times/);
+  assert.equal(result.budget!.searchesAllowed, 2);
+  assert.ok(result.budget!.worstCaseUsd <= 0.5);
+
+  // A cap too small for even the bare question: refused, and no model call.
+  const none = deps("unused", {
+    config: parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_MAX_USD_PER_RUN: "0.01" }),
+  });
+  await assert.rejects(ask(none.all, "aama", "Which port?"), /cannot be guaranteed to stay under/);
+  assert.equal(none.calls.length, 0);
+});
+
 test("the search tool stops at the limit and can be turned off", async () => {
   const replies: string[] = [];
   const limited = deps("Port 4321 [serve.mjs:24].", {
+    config: roomy,
     callModel: async (request) => {
       for (let i = 0; i < 5; i++) replies.push(await request.search!.run(`query ${i}`));
       return { text: "Port 4321 [serve.mjs:24].", inputTokens: 1, outputTokens: 1, costUsd: 0.01, apiDurationMs: 1 };
@@ -196,6 +217,11 @@ test("the search tool stops at the limit and can be turned off", async () => {
   assert.equal(result.searches.length, 3);
   assert.match(replies[3]!, /Search limit reached/);
   assert.match(replies[4]!, /Search limit reached/);
+  assert.deepEqual(
+    [result.budget!.searchesAllowed, result.budget!.searchesConfigured, result.budget!.priceKnown],
+    [3, 3, true],
+  );
+  assert.ok(result.budget!.worstCaseUsd <= 2);
 
   const off = deps("Port 4321 [serve.mjs:24].", {
     config: parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_MAX_SEARCHES: "0" }),

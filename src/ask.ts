@@ -2,8 +2,9 @@
 // citations, say "I don't know" when retrieval is weak, and log every run.
 
 import { randomBytes } from "node:crypto";
-import { type CallModel, ModelError } from "./agent.ts";
-import { allowanceForRun, BudgetError, spentThisMonth } from "./budget.ts";
+import { type CallModel, MAX_OUTPUT_TOKENS, ModelError } from "./agent.ts";
+import { allowanceForRun, BudgetError, planRun, spentThisMonth } from "./budget.ts";
+import { priceFor, utf8Bytes } from "./pricing.ts";
 import { type Config, requireCredentials } from "./config.ts";
 import { type Db, logRun } from "./db.ts";
 import type { Embedder } from "./embed.ts";
@@ -18,8 +19,10 @@ import {
 } from "./prompt.ts";
 import { type Hit, keywordQuery, retrieve } from "./retrieve.ts";
 
-/** New chunks returned to the model per search. */
+/** New chunks returned to the model per search, at most. */
 const SEARCH_RESULTS = 6;
+/** The most bytes one search result may hold; the budget plan relies on it. */
+const SEARCH_BYTES = 9000;
 
 export type Outcome =
   /** Answered, and every citation points into a retrieved chunk. */
@@ -42,6 +45,16 @@ export interface AskResult {
   hits: Hit[];
   /** The extra searches the model ran, in order. */
   searches: string[];
+  /** The budget plan made before the model call; undefined when none was made. */
+  budget?: {
+    /** The most this run could cost with every search and full output on every turn. */
+    worstCaseUsd: number;
+    /** Searches this run was allowed; fewer than configured when the cap is tight. */
+    searchesAllowed: number;
+    searchesConfigured: number;
+    /** False when the model has no list price here and the dearest one was assumed. */
+    priceKnown: boolean;
+  };
   topSimilarity: number;
   inputTokens: number;
   outputTokens: number;
@@ -87,6 +100,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
         citations: result.citations,
         invalidCitations: result.invalidCitations,
         searches: result.searches,
+        budget: result.budget,
         chunksShown: result.hits.length,
         answer: result.answer,
       },
@@ -113,8 +127,33 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
   }
 
   const boundary = randomBytes(6).toString("hex");
-  const { maxSearches } = config.retrieval;
-  const prompt = buildPrompt(question, hits, boundary, maxSearches);
+
+  // Decide before any model call how many searches this run can afford. The
+  // worst case is worked out from what we are about to send; if all the
+  // configured searches would not fit under the cap, the run gets fewer, and
+  // if not even the bare question fits, planRun refuses it.
+  const { price, known } = priceFor(config.model);
+  const shape = {
+    allowanceUsd: maxUsd,
+    price,
+    searchBytes: SEARCH_BYTES,
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
+    maxSearches: config.retrieval.maxSearches,
+  };
+  const sized = (searches: number) => {
+    const p = buildPrompt(question, hits, boundary, searches);
+    return { prompt: p, promptBytes: utf8Bytes(p.system) + utf8Bytes(p.user) };
+  };
+  // The prompt mentions the search limit, so its size is settled in two steps.
+  const plan = planRun({ ...shape, promptBytes: sized(shape.maxSearches).promptBytes });
+  const maxSearches = plan.searches;
+  const { prompt } = sized(maxSearches);
+  const budget = {
+    worstCaseUsd: Number(plan.worstCaseUsd.toFixed(4)),
+    searchesAllowed: maxSearches,
+    searchesConfigured: config.retrieval.maxSearches,
+    priceKnown: known,
+  };
 
   // The model's one tool: search the same index again with its own words.
   // Read-only. Every chunk it returns joins `hits`, so the citation check
@@ -127,7 +166,15 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
     searches.push(query);
     const found = await (deps.search ?? retrieve)(db, embed, repo, query, config.retrieval.topK);
     const seen = new Set(hits.map((hit) => `${hit.path}:${hit.startLine}`));
-    const fresh = found.filter((hit) => !seen.has(`${hit.path}:${hit.startLine}`)).slice(0, SEARCH_RESULTS);
+    // Take new chunks while they fit in SEARCH_BYTES: the budget plan counted
+    // on no search result being larger than that.
+    const fresh: Hit[] = [];
+    for (const hit of found) {
+      if (seen.has(`${hit.path}:${hit.startLine}`)) continue;
+      if (utf8Bytes(formatChunks([...fresh, hit], boundary)) > SEARCH_BYTES) break;
+      fresh.push(hit);
+      if (fresh.length === SEARCH_RESULTS) break;
+    }
     hits.push(...fresh);
     return fresh.length > 0
       ? formatChunks(fresh, boundary)
@@ -150,7 +197,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
       durationMs: Date.now() - started,
       costUsd: error instanceof ModelError ? error.costUsd : 0,
       ok: false,
-      detail: { ...base.detail, error: (error as Error).message },
+      detail: { ...base.detail, error: (error as Error).message, searches, budget },
     });
     throw error;
   }
@@ -158,6 +205,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
   const usage = {
     hits,
     searches,
+    budget,
     topSimilarity,
     inputTokens: response.inputTokens,
     outputTokens: response.outputTokens,

@@ -110,8 +110,23 @@ async function main(argv: string[]): Promise<number> {
             `tokens_in=${result.inputTokens} tokens_out=${result.outputTokens} ` +
             `cost=$${result.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
             `duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model} ` +
-            `auth=${config.auth.mode}${result.credentialSource && result.credentialSource !== "none" ? `/${result.credentialSource}` : ""}`,
+            `auth=${config.auth.mode}${result.credentialSource && result.credentialSource !== "none" ? `/${result.credentialSource}` : ""}` +
+            (result.budget
+              ? ` worst_case=$${result.budget.worstCaseUsd.toFixed(4)} searches_allowed=${result.budget.searchesAllowed}/${result.budget.searchesConfigured}`
+              : ""),
         );
+        if (result.budget && result.budget.searchesAllowed < result.budget.searchesConfigured) {
+          console.error(
+            `[ask] note: the budget cap guarantees only ${result.budget.searchesAllowed} of the ` +
+              `${result.budget.searchesConfigured} configured searches for this question. ` +
+              "Raise DEVCREW_MAX_USD_PER_RUN to allow more.",
+          );
+        }
+        if (result.budget && !result.budget.priceKnown) {
+          console.error(
+            `[ask] note: no list price is known for ${config.model}; the budget plan assumed the dearest model.`,
+          );
+        }
         return 0;
       }
 

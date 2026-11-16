@@ -9,6 +9,7 @@
 import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { Credentials } from "./config.ts";
+import { costOf, maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
 
 export interface ModelRequest {
   credentials: Credentials;
@@ -51,8 +52,17 @@ export class ModelError extends Error {
 
 export type CallModel = (request: ModelRequest) => Promise<ModelResponse>;
 
-/** Thinking counts as output, so this bounds what a single answer can cost. */
-const MAX_OUTPUT_TOKENS = "4000";
+/**
+ * The model's output limit per turn. Thinking counts as output, so this bounds
+ * what one turn can cost; budget.ts uses it to work out a run's worst case.
+ */
+export const MAX_OUTPUT_TOKENS = 3000;
+
+/**
+ * Tokens the SDK may add to a request beyond what we send: the tool
+ * definition and its own framing. Measured at under 1,000.
+ */
+const SDK_OVERHEAD_TOKENS = 3000;
 
 /**
  * The subprocess environment: the host's (PATH and so on), with every
@@ -73,13 +83,17 @@ function subprocessEnv(credentials: Credentials): Record<string, string | undefi
   if (credentials.mode === "api_key") env.ANTHROPIC_API_KEY = credentials.apiKey;
   // Subscription without a token: the SDK falls back to this machine's Claude Code login.
   else if (credentials.oauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = credentials.oauthToken;
-  env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = MAX_OUTPUT_TOKENS;
+  env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(MAX_OUTPUT_TOKENS);
   env.CLAUDE_AGENT_SDK_CLIENT_APP = "devcrew/0.1.0";
   return env;
 }
 
 export const callClaude: CallModel = async (request) => {
   const { search } = request;
+  const { price } = priceFor(request.model);
+  const abort = new AbortController();
+  /** Bytes of everything we have put in front of the model so far. */
+  let sentBytes = utf8Bytes(request.system) + utf8Bytes(request.user);
   const searchServer = search
     ? createSdkMcpServer({
         name: SEARCH_SERVER,
@@ -88,7 +102,11 @@ export const callClaude: CallModel = async (request) => {
             "search",
             "Search the indexed repository for more chunks. Give a short query: a few words, or an identifier, class, function or file name. Returns numbered chunks you can cite.",
             { query: z.string().min(1).max(300) },
-            async (args) => ({ content: [{ type: "text", text: await search.run(args.query) }] }),
+            async (args) => {
+              const text = await search.run(args.query);
+              sentBytes += utf8Bytes(text);
+              return { content: [{ type: "text", text }] };
+            },
           ),
         ],
       })
@@ -102,8 +120,9 @@ export const callClaude: CallModel = async (request) => {
       tools: [], // no built-in tools
       mcpServers: searchServer ? { [SEARCH_SERVER]: searchServer } : {},
       allowedTools: searchServer ? [SEARCH_TOOL] : [],
-      // One turn to answer, plus one per search and one spare to wrap up.
-      maxTurns: search ? search.max + 2 : 1,
+      // One turn per search plus the turn that answers: the same count the
+      // worst-case estimate in budget.ts is built on.
+      maxTurns: search ? search.max + 1 : 1,
       maxBudgetUsd: request.maxUsd,
       permissionMode: "dontAsk", // anything not pre-approved is denied
       settingSources: [], // ignore CLAUDE.md and settings files on this machine
@@ -117,14 +136,56 @@ export const callClaude: CallModel = async (request) => {
       skills: [],
       plugins: [],
       persistSession: false,
+      abortController: abort,
       env: subprocessEnv(request.credentials),
     },
   });
 
   let credentialSource: string | undefined;
+  // The SDK checks `maxBudgetUsd` only between turns, and cannot know what a
+  // turn should have contained. We can: we know every byte we sent. So each
+  // turn is checked as it arrives, and the run is stopped at the first turn
+  // that is larger than our own content explains, or once the estimated cost
+  // passes the cap. This limits a runaway to one turn; the check before the
+  // run (budget.ts) is what keeps a normal run under the cap.
+  const turns = new Set<string>();
+  let spentUsd = 0;
+  const stop = (reason: string): never => {
+    abort.abort();
+    throw new ModelError(`Model call stopped: ${reason}`, spentUsd);
+  };
+
   for await (const message of run) {
     if (message.type === "system" && message.subtype === "init") {
       credentialSource = message.apiKeySource;
+    }
+    if (message.type === "assistant" && !turns.has(message.message.id)) {
+      turns.add(message.message.id);
+      const u = message.message.usage;
+      const turn = {
+        input: u.input_tokens ?? 0,
+        cacheWrite: u.cache_creation_input_tokens ?? 0,
+        cacheRead: u.cache_read_input_tokens ?? 0,
+        output: u.output_tokens ?? 0,
+      };
+      spentUsd += costOf(turn, price);
+      const received = turn.input + turn.cacheWrite + turn.cacheRead;
+      // Our content, the model's own earlier output, and the SDK's framing.
+      const explained =
+        maxTokens(sentBytes) + (turns.size - 1) * MAX_OUTPUT_TOKENS + SDK_OVERHEAD_TOKENS;
+      if (received > explained) {
+        stop(
+          `turn ${turns.size} sent ${received} input tokens, but DevCrew's own content accounts for at ` +
+            `most ${explained}. Something else is being added to the request. Estimated cost so far ` +
+            `$${spentUsd.toFixed(4)}.`,
+        );
+      }
+      if (spentUsd > request.maxUsd) {
+        stop(
+          `the estimated cost reached $${spentUsd.toFixed(4)}, over the cap of ` +
+            `$${request.maxUsd.toFixed(4)}, after ${turns.size} turn(s).`,
+        );
+      }
     }
     if (message.type !== "result") continue;
 
