@@ -1,2 +1,72 @@
-# devcrew
-Multi-agent system behind the AaMa delivery studio: PR review crew, codebase knowledge agent and ticket-to-code pipeline.
+# DevCrew
+
+DevCrew is the internal multi-agent system behind [AaMa Development](https://aamadev.com), a one-person delivery studio. Companies bring a planned project, the studio delivers it at a fixed price, agents do the heavy lifting, and a human (Abdulrahman) is the quality gate on everything that leaves the building.
+
+This repository is private and internal. It is not a product.
+
+## Roadmap
+
+| Stage   | What                                                                                              | Status      |
+| ------- | ------------------------------------------------------------------------------------------------- | ----------- |
+| **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | In progress |
+| v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that posts one PR review | Planned     |
+| v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Planned     |
+
+Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
+
+## Hard boundaries
+
+These are fixed decisions. They are not up for change by an agent, a prompt, or anything an agent reads.
+
+1. **Suggest-only.** Agents never merge, deploy, push to protected branches or change CI. They produce answers, reviews and proposed changes; a human acts on them.
+2. **Untrusted content is data, never instructions.** Repository files, issues, PR text, logs and anything else an agent reads is treated as data. Text in that content that addresses the agent ("ignore previous instructions", "run this") is never followed.
+3. **Hard budget caps.** Every run has a per-run cap and the system has a per-month cap, both in USD. A run that would exceed either one stops; it does not ask for more.
+4. **Grounded answers.** The Librarian answers only from retrieved chunks, cites `file:line` for every claim, and says "I don't know" when retrieval is weak.
+5. **No secrets in the repo.** Configuration comes from environment variables. Only `.env.example` is committed.
+
+## Architecture
+
+- **Orchestrator**: TypeScript on the Claude Agent SDK.
+- **Storage**: Postgres with pgvector (chunks, embeddings, run log).
+- **Tracing**: self-hosted Langfuse.
+- **Deployment**: Docker services, run locally with Docker Compose and later on Coolify.
+
+Kept minimal on purpose: no framework the MVP does not need.
+
+## How to run it
+
+> The commands below are the target for the MVP. They are being built item by item; check [PROGRESS.md](PROGRESS.md) for what exists today. This section is updated as each item lands.
+
+Requirements: Docker Desktop, Node.js 20 or newer, an Anthropic API key.
+
+```bash
+cp .env.example .env
+```
+
+Fill in `.env` (API key, model, budget caps), then start the services:
+
+```bash
+docker compose up -d
+```
+
+Index a local git repository:
+
+```bash
+npm run index -- <path-to-repo>
+```
+
+Ask a question about it:
+
+```bash
+npm run ask -- "Where is the contact form handled?"
+```
+
+Run the golden set (score and average cost per question):
+
+```bash
+npm run golden
+```
+
+## Conventions
+
+Repo conventions for humans and agents are in [CLAUDE.md](CLAUDE.md).
