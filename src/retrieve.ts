@@ -45,12 +45,29 @@ export function keywordQuery(question: string): string {
   return [...new Set(words.filter((word) => !STOPWORDS.has(word)))].slice(0, 24).join(" | ");
 }
 
+/**
+ * The keyword weight for a search the model writes itself. Those queries are
+ * mostly identifiers it expects in the code ("MaxFailedAccessAttempts"), where
+ * an exact word match is the best evidence there is, so it counts in full.
+ */
+export const IDENTIFIER_KEYWORD_WEIGHT = 1;
+
+/**
+ * Text as searchable words. Punctuation is turned into spaces first, because
+ * Postgres's parser otherwise keeps a dotted name such as
+ * `options.Lockout.MaxFailedAccessAttempts` as one token, and a search for
+ * `MaxFailedAccessAttempts` never matches it.
+ */
+const WORDS = (expression: string): string =>
+  `to_tsvector('simple', regexp_replace(${expression}, '[^[:alnum:]_]+', ' ', 'g'))`;
+
 export async function retrieve(
   db: Db,
   embed: Embedder,
   repo: string,
   question: string,
   limit: number,
+  keywordWeight: number = KEYWORD_WEIGHT,
 ): Promise<Hit[]> {
   const known = await db.query("SELECT 1 FROM repos WHERE name = $1", [repo]);
   if (known.rowCount === 0) {
@@ -66,19 +83,29 @@ export async function retrieve(
      keyword AS (
        SELECT CASE WHEN $3 = '' THEN NULL ELSE to_tsquery('simple', $3) END AS q
      ),
-     by_keyword AS (
-       SELECT id, row_number() OVER (ORDER BY ts_rank_cd(doc, q) DESC, id) AS rank
-       FROM (SELECT id, to_tsvector('simple', path || ' ' || content) AS doc
+     matching AS (
+       SELECT id, doc, q,
+              -- How many different words of the query the chunk contains.
+              (SELECT count(*) FROM unnest(string_to_array($3, ' | ')) AS term
+               WHERE doc @@ to_tsquery('simple', term)) AS distinct_terms
+       FROM (SELECT id, ${WORDS("path || ' ' || content")} AS doc
              FROM chunks WHERE repo = $1) AS docs, keyword
        WHERE doc @@ q
-       ORDER BY ts_rank_cd(doc, q) DESC, id LIMIT $5
+     ),
+     by_keyword AS (
+       -- Most different words first, then Postgres's own rank. Its rank alone
+       -- has no notion of a rare word: a chunk repeating one common word beat
+       -- the chunk holding the two exact identifiers that were asked for.
+       SELECT id, row_number() OVER (ORDER BY distinct_terms DESC, ts_rank_cd(doc, q) DESC, id) AS rank
+       FROM matching
+       ORDER BY distinct_terms DESC, ts_rank_cd(doc, q) DESC, id LIMIT $5
      )
      SELECT c.path, c.start_line, c.end_line, c.content,
             1 - (c.embedding <=> $2::vector) AS similarity,
             -- Does this chunk itself contain a keyword? Not "is it among the
             -- top keyword candidates": in a large repository thousands of
             -- chunks match and the best ones by embedding are rarely in that list.
-            COALESCE(to_tsvector('simple', c.path || ' ' || c.content) @@ (SELECT q FROM keyword), false)
+            COALESCE(${WORDS("c.path || ' ' || c.content")} @@ (SELECT q FROM keyword), false)
               AS keyword_match
      FROM chunks c
      LEFT JOIN by_vector v ON v.id = c.id
@@ -86,7 +113,7 @@ export async function retrieve(
      WHERE v.id IS NOT NULL OR k.id IS NOT NULL
      ORDER BY COALESCE(1.0 / (60 + v.rank), 0) + $6 * COALESCE(1.0 / (60 + k.rank), 0) DESC, c.id
      LIMIT $4`,
-    [repo, toVector(vector!), keywordQuery(question), limit, CANDIDATES, KEYWORD_WEIGHT],
+    [repo, toVector(vector!), keywordQuery(question), limit, CANDIDATES, keywordWeight],
   );
   return rows.map((row) => ({
     path: row.path,

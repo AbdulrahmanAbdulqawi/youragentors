@@ -1,0 +1,75 @@
+{
+  "repo": "reelhub",
+  "about": "Golden set for the ReelHub repository (dev branch, commit 8d9f2fe), written by reading the code, not by the repository's owner. A case passes when the answer matches every pattern in `expect` and cites at least one file in `cite`; a `cite` entry ending in `/` matches any file under that folder. Cases with `dontKnow` pass only when the answer is \"I don't know\". Several cases use words the code does not use, so they need the model's own searches.",
+  "cases": [
+    {
+      "id": "login-lockout",
+      "question": "How many failed login attempts lock an account, and for how long?",
+      "expected": "5 attempts, locked for 15 minutes. ReelHub.Server/Program.cs sets Lockout.MaxFailedAccessAttempts = 5 and DefaultLockoutTimeSpan = 15 minutes; AuthService drives the counter by hand.",
+      "expect": ["\\b(5|five)\\b", "15\\s*-?\\s*minute|fifteen"],
+      "cite": ["ReelHub.Server/Program.cs", "ReelHub.Business/Services/AuthService.cs"]
+    },
+    {
+      "id": "login-rate-limit",
+      "question": "How many requests per minute does the API allow on the login endpoint?",
+      "expected": "20 per minute. RateLimitingMiddleware: MaxRequestsPerMinuteForAuth = 20, applied to the credential paths including login.",
+      "expect": ["\\b(20|twenty)\\b"],
+      "cite": ["ReelHub.Server/Middleware/RateLimitingMiddleware.cs"]
+    },
+    {
+      "id": "general-rate-limit",
+      "question": "What is the default rate limit per minute for ordinary API requests that are not login, AI or public API calls?",
+      "expected": "180 requests per minute. RateLimitingMiddleware: MaxRequestsPerMinute = 180.",
+      "expect": ["\\b180\\b"],
+      "cite": ["ReelHub.Server/Middleware/RateLimitingMiddleware.cs"]
+    },
+    {
+      "id": "scheduled-posts-cron",
+      "question": "How often does the background worker check for scheduled posts to publish?",
+      "expected": "Every 2 minutes: ProcessScheduledPosts has the cron */2 * * * * in BackgroundJobIds.DefaultCron.",
+      "expect": ["\\*/2|(2|two)\\s*-?\\s*minutes?"],
+      "cite": ["ReelHub.Domain/Constants/BackgroundJobIds.cs", "ReelHub.Worker/"]
+    },
+    {
+      "id": "job-scheduler",
+      "question": "Which library runs the recurring background jobs?",
+      "expected": "Hangfire. The worker registers recurring jobs with RecurringJob.AddOrUpdate.",
+      "expect": ["hangfire"],
+      "cite": ["ReelHub.Worker/", "DEPLOYMENT.md", "ReelHub.Domain/Constants/BackgroundJobIds.cs", "CLAUDE.md"]
+    },
+    {
+      "id": "private-reply-window",
+      "question": "After someone comments on a post, how long does the app have to send them a private reply?",
+      "expected": "Seven days from the comment, and only once per comment. docs/meta-integration.md and CLAUDE.md.",
+      "expect": ["\\b(7|seven)\\s*-?\\s*days?"],
+      "cite": ["docs/meta-integration.md", "CLAUDE.md", "ReelHub.Business/", "ReelHub.Domain/", "ReelHub.Data/"]
+    },
+    {
+      "id": "deployment",
+      "question": "How is the app deployed to production, and which database does it run on?",
+      "expected": "On Coolify from docker-compose.coolify.yml, with PostgreSQL 16 (postgres:16-alpine).",
+      "expect": ["coolify", "postgres"],
+      "cite": ["DEPLOYMENT.md", "docker-compose.coolify.yml", "CLAUDE.md"]
+    },
+    {
+      "id": "mobile-stack",
+      "question": "Which packages does the mobile app use for state management and for HTTP requests?",
+      "expected": "flutter_riverpod for state management and dio for HTTP (mobile/pubspec.yaml).",
+      "expect": ["riverpod", "\\bdio\\b"],
+      "cite": ["mobile/"]
+    },
+    {
+      "id": "no-elasticsearch",
+      "question": "How is the Elasticsearch index for contact search configured?",
+      "expected": "I don't know, or a cited answer saying there is no Elasticsearch here (contact search is a contains-check on the phone over already loaded contacts). The question shares words with real code (contacts, search, index), so it reaches the model. Naming an Elasticsearch configuration fails.",
+      "dontKnow": true,
+      "expect": ["(no|not|n't|without|couldn't find|could not find|nothing)[^.]{0,120}elasticsearch|elasticsearch[^.]{0,120}(\\bno\\b|\\bnot\\b|n't|nothing|absent)"]
+    },
+    {
+      "id": "no-twilio",
+      "question": "Which Twilio phone number sends the SMS verification codes?",
+      "expected": "I don't know. The repository does not use Twilio.",
+      "dontKnow": true
+    }
+  ]
+}

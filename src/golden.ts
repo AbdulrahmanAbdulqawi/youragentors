@@ -15,7 +15,11 @@ const caseSchema = z.object({
   expect: z.array(z.string()).default([]),
   /** The answer must cite at least one of these files. */
   cite: z.array(z.string()).default([]),
-  /** True when the only right answer is "I don't know". */
+  /**
+   * True when the repository does not hold the answer. "I don't know" passes.
+   * If `expect` is also given, so does a cited answer matching every pattern,
+   * for questions whose premise the repository can show to be false.
+   */
   dontKnow: z.boolean().default(false),
 });
 
@@ -57,7 +61,19 @@ export function score(
   const declined = result.outcome === "dont_know" || result.outcome === "weak_retrieval";
 
   if (c.dontKnow) {
-    if (!declined) reasons.push(`should have said "I don't know" but outcome was ${result.outcome}`);
+    if (declined) return { pass: true, reasons };
+    // A question built on something the repository does not have can be
+    // answered in two honest ways: "I don't know", or a cited answer that
+    // says the thing is not there. Which one the model picks varies from run
+    // to run. When the case gives `expect` patterns for that second form, a
+    // cited answer matching all of them passes too.
+    const rejectsPremise =
+      result.outcome === "answered" &&
+      c.expect.length > 0 &&
+      c.expect.every((pattern) => new RegExp(pattern, "i").test(result.answer));
+    if (!rejectsPremise) {
+      reasons.push(`should have said "I don't know" but outcome was ${result.outcome}`);
+    }
     return { pass: reasons.length === 0, reasons };
   }
 
@@ -68,7 +84,10 @@ export function score(
   for (const pattern of c.expect) {
     if (!new RegExp(pattern, "i").test(result.answer)) reasons.push(`answer does not match /${pattern}/i`);
   }
-  if (c.cite.length > 0 && !result.citations.some((citation) => c.cite.includes(citation.path))) {
+  // An entry ending in "/" stands for every file under that folder.
+  const accepted = (path: string) =>
+    c.cite.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+  if (c.cite.length > 0 && !result.citations.some((citation) => accepted(citation.path))) {
     const cited = [...new Set(result.citations.map((citation) => citation.path))].join(", ") || "nothing";
     reasons.push(`cited ${cited}; expected one of ${c.cite.join(", ")}`);
   }
