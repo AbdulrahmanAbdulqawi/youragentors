@@ -8,7 +8,7 @@ This repository is private and internal. It is not a product.
 
 | Stage   | What                                                                                              | Status      |
 | ------- | ------------------------------------------------------------------------------------------------- | ----------- |
-| **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | In progress |
+| **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
 | v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that posts one PR review | Planned     |
 | v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Planned     |
 
@@ -35,7 +35,7 @@ Kept minimal on purpose: no framework the MVP does not need.
 
 ## How to run it
 
-> The commands below are the target for the MVP. They are being built item by item; check [PROGRESS.md](PROGRESS.md) for what exists today. This section is updated as each item lands.
+> All commands below exist. [PROGRESS.md](PROGRESS.md) has the results of the last end-to-end run and the list of what is still stubbed.
 
 Requirements: Docker Desktop, Node.js 24 or newer (the orchestrator runs TypeScript directly, with no build step), an Anthropic API key.
 
