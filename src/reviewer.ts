@@ -196,6 +196,8 @@ export interface ReviewerResult {
   toolCalls: string[];
   /** The models the SDK reports the call ran on; absent when no call completed. */
   modelsUsed?: string[];
+  /** What each of those models cost. */
+  costByModel?: Record<string, number>;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -265,6 +267,7 @@ export async function runReviewer(
     costUsd: response.costUsd,
     durationMs: Date.now() - started,
     modelsUsed: response.modelsUsed,
+    costByModel: response.costByModel,
   };
   try {
     return { ...base, ok: true, ...parseFindings(kind, response.text, change), ...usage };

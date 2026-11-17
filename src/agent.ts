@@ -49,6 +49,8 @@ export interface ModelResponse {
   credentialSource?: string;
   /** The models the SDK reports this call ran on, from its per-model usage. */
   modelsUsed?: string[];
+  /** What each of those models cost, as the SDK reports it. */
+  costByModel?: Record<string, number>;
 }
 
 export class ModelError extends Error {
@@ -64,16 +66,28 @@ export class ModelError extends Error {
 export type CallModel = (request: ModelRequest) => Promise<ModelResponse>;
 
 /**
- * Checks that a call ran on the model it asked for, and on no other. The
- * budget priced that model and the review names it, so a different one, or an
- * extra one, stops the run instead of being logged under the wrong name. The
- * SDK reports usage per model by plain name (seen: ["claude-haiku-5-5"]).
+ * Checks that a call ran on the model it asked for. The budget priced that
+ * model and the review names it, so a call that did not run on it stops the
+ * run instead of being logged under the wrong name. The SDK reports usage per
+ * model by plain name, and does some small helper work of its own on Haiku:
+ * a Haiku call reports ["claude-haiku-5-5"], a Sonnet call
+ * ["claude-haiku-5-5", "claude-sonnet-5-5"]. Another model is allowed only
+ * when its list price is no higher than the requested one's, so the budget
+ * still holds; one with no known price is not.
  */
 export function checkModelsUsed(requested: string, used: string[], costUsd = 0): void {
-  if (used.length === 1 && used[0] === requested) return;
+  const asked = priceFor(requested).price;
+  const dearer = used.filter((model) => {
+    if (model === requested) return false;
+    const { price, known } = priceFor(model);
+    return !known || price.input > asked.input || price.output > asked.output;
+  });
+  if (used.includes(requested) && dearer.length === 0) return;
+  const ran = used.length > 0 ? used.join(", ") : "no model";
   throw new ModelError(
-    `Model call failed: asked for ${requested}, but the SDK reports the call ran on ` +
-      `${used.length > 0 ? used.join(", ") : "no model"}. Its answer was not used.`,
+    used.includes(requested)
+      ? `Model call failed: asked for ${requested}, but the SDK also used ${dearer.join(", ")}, which costs more or has no known price. Its answer was not used.`
+      : `Model call failed: asked for ${requested}, but the SDK reports the call ran on ${ran}. Its answer was not used.`,
     costUsd,
   );
 }
@@ -253,6 +267,7 @@ export const callClaude: CallModel = async (request) => {
       apiDurationMs: message.duration_api_ms,
       credentialSource,
       modelsUsed,
+      costByModel: Object.fromEntries(Object.entries(message.modelUsage).map(([model, u]) => [model, u.costUSD])),
     };
   }
   throw new ModelError("Model call ended without a result");

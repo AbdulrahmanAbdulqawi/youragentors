@@ -291,6 +291,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
         reviewer: r.reviewer,
         model: prepared.plans[r.reviewer].model,
         modelsUsed: r.modelsUsed,
+        costByModel: r.costByModel,
         ok: r.ok,
         error: r.error,
         findings: r.findings,
