@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 14:10): small-steps stage 1 (tasks 1 to 4) done on branch `stage-1-guardrails`, ready for review (not pushed). Spend this month: $23.56 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
+**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 14:20): stage 1 merged into `main` on this machine (7 commits ahead of GitHub, not pushed); small-steps task 5 done on branch `stage-2-reviewer-context`. Spend this month: $23.56 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
-**Next:** task 5 of [Next: small steps](#next-small-steps) at the end of this file.
+**Next:** task 6 of [Next: small steps](#next-small-steps) at the end of this file.
 
 ## v1 summary: the review crew
 
@@ -290,7 +290,9 @@ From four conference talks on multi-agent systems (LangChain, Factory, Warp, Gro
 
 ### Stage 2: fix the reviewers' context in code (v1 decision 2)
 
-- [ ] 5. Show the titles of left-out findings in the review, one line each, in the Markdown and on the screen. No prompt change. Done when tests cover it and one review on the screen shows it.
+- [x] 5. Show the titles of left-out findings in the review, one line each, in the Markdown and on the screen. No prompt change. Done when tests cover it and one review on the screen shows it.
+  - Done. **The screen already did this**: since it was built, the decide page shows each low-confidence finding after the others, tagged "The reviewer was not sure", and it can be decided (`unsure` in `src/web.ts`, covered by `src/web.test.ts`). Not changed, and not re-opened in a browser for this task. **The Markdown review only counted them**; `renderReview` in `src/synthesize.ts` now lists each one under the count, as `` `file:line` · reviewer · severity · confidence: title ``, most severe first. Duplicates (a reviewer repeating itself on a line whose stronger note is in the review) are still not listed. The review golden set scores the issues, not the Markdown, so its scores cannot change.
+  - Checked: a new test (three low-confidence findings listed in order, a two-line title kept on one line, a duplicate not listed, nothing said when nothing was left out); and the stored review of ReelHub `44763ff1` re-rendered from its JSON with the new code, no model call: the only difference from the stored Markdown is the new line, `` `ReelHub.Business/Services/MetaAttachmentLinks.cs:117` · correctness · nit · confidence 0.45: An audio attachment can never be found when the two lists have different counts ``, the one real bug item 8 found hidden. 118/118 tests, typecheck clean. $0.
 - [ ] 6. Tell the reviewers which files were left out of the diff as generated or binary, so they do not report them as missing. Done when the review golden set still passes 8/8 and ReelHub `68d0efc9` no longer gives the "no .Designer.cs file" finding. About $1.20 (estimate).
 
 ### Stage 3: learn from your decisions

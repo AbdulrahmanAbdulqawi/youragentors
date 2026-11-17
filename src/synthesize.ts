@@ -199,9 +199,24 @@ export function renderReview(synthesis: Synthesis, meta: ReviewMeta): string {
 
   // What is not in the review, so nothing is silently missing.
   const notes: string[] = [];
-  const low = leftOut.filter((l) => l.reason === "low confidence").length;
-  if (low > 0) {
-    notes.push(`${plural(low, "finding")} below confidence ${synthesis.minConfidence.toFixed(2)} left out.`);
+  // Low-confidence findings are listed by title, one line each, because a real
+  // bug can score as low as a false alarm: reading a title costs nothing.
+  // Duplicates are not listed; the stronger note on the same line is in the review.
+  const low = leftOut
+    .filter((l) => l.reason === "low confidence")
+    .map((l) => l.finding)
+    .sort((a, b) => better(a, b) || a.file.localeCompare(b.file) || a.line - b.line);
+  if (low.length > 0) {
+    const oneLine = (text: string) => prose(text).replace(/\s*\n\s*/g, " ");
+    notes.push(
+      [
+        `${plural(low.length, "finding")} below confidence ${synthesis.minConfidence.toFixed(2)} left out, because the reviewer was not sure:`,
+        "",
+        ...low.map(
+          (f) => `- \`${f.file}:${f.line}\` · ${f.reviewer} · ${f.severity} · confidence ${f.confidence.toFixed(2)}: ${oneLine(f.title)}`,
+        ),
+      ].join("\n"),
+    );
   }
   if (dropped > 0) {
     notes.push(`${plural(dropped, "finding")} dropped for not pointing at a line of the change.`);

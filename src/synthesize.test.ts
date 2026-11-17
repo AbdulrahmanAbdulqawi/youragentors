@@ -141,11 +141,39 @@ test("a reviewer that failed, and anything left out, is stated", () => {
     ],
   });
   assert.match(text, /The security reviewer did not finish, so this review does not cover security\.\*\* Model call stopped/);
-  assert.match(text, /1 finding below confidence 0\.50 left out\./);
+  assert.match(text, /1 finding below confidence 0\.50 left out, because the reviewer was not sure:/);
   assert.match(text, /1 finding dropped for not pointing at a line of the change\./);
   assert.match(text, /Not reviewed: `package-lock\.json` \(extension\)\./);
 
   const none = renderReview(synthesize([], 0.5), { ...meta, reviewers: [{ reviewer: "security", ok: false, error: "x", dropped: [] }] });
   assert.match(none, /\*\*No findings, but the review is incomplete\*\*/);
   assert.ok(!none.includes("Nothing worth raising"));
+});
+
+test("findings left out for low confidence are listed by title, one line each", () => {
+  const text = renderReview(
+    synthesize(
+      [
+        finding(),
+        finding({ reviewer: "tests", file: "src/a.js", line: 3, severity: "nit", title: "A guess about naming", confidence: 0.2 }),
+        finding({ reviewer: "correctness", file: "src/b.js", line: 8, severity: "nit", title: "Audio attachments\n  can never be found", confidence: 0.45 }),
+        finding({ reviewer: "correctness", file: "src/b.js", line: 1, severity: "blocker", title: "A possible crash", confidence: 0.3 }),
+        // A duplicate is left out too, but its stronger note is in the review, so it is not listed.
+        finding({ severity: "nit", title: "Weaker repeat of the off-by-one", confidence: 0.6 }),
+      ],
+      0.5,
+    ),
+    meta,
+  );
+  const listed = text.match(/^- `.+$/gm);
+  assert.deepEqual(listed, [
+    "- `src/b.js:1` · correctness · blocker · confidence 0.30: A possible crash",
+    "- `src/b.js:8` · correctness · nit · confidence 0.45: Audio attachments can never be found",
+    "- `src/a.js:3` · tests · nit · confidence 0.20: A guess about naming",
+  ]);
+  assert.match(text, /3 findings below confidence 0\.50 left out, because the reviewer was not sure:\n\n- `src\/b\.js:1`/);
+  assert.ok(!text.includes("Weaker repeat"), "a duplicate is not listed");
+
+  const clean = renderReview(synthesize([finding()], 0.5), meta);
+  assert.ok(!clean.includes("left out"), "nothing is said when nothing was left out");
 });

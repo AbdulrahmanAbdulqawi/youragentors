@@ -194,7 +194,7 @@ A finding that points at a line outside the diff is dropped and counted, the sam
 
 **Synthesizer.** It merges the three lists into one review, and it is plain code, not a model call: its job is grouping, ranking and filtering, and code doing that cannot invent a finding, lose one, or be swayed by text in the change.
 
-- A finding below `DEVCREW_REVIEW_MIN_CONFIDENCE` (default 0.5) is left out.
+- A finding below `DEVCREW_REVIEW_MIN_CONFIDENCE` (default 0.5) is left out of the issues, and listed by title at the end of the review, one line each, because a real bug can score as low as a false alarm.
 - Findings on the same file and line become one issue. It takes the highest severity any reviewer gave it and keeps each reviewer's note, because a bug and a missing test on one line are both worth reading. A reviewer repeating itself on a line keeps only its stronger note.
 - Issues are ordered by severity, then confidence, then position.
 - When nothing is worth raising, the review says so in its first line. An empty review is a valid result; it is never padded.
