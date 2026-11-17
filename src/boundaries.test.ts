@@ -1,5 +1,9 @@
 // The hard boundaries in CLAUDE.md, as checks that fail instead of sentences
-// that can be missed. Each test reads DevCrew's own source files.
+// that can be missed. Each test reads DevCrew's own source files and keeps a
+// list of the only files allowed to do one powerful thing, each with its reason.
+//
+// The checks read source text, so they can be fooled by code written to hide
+// from them; they are there to catch honest mistakes, by people and agents.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -9,7 +13,12 @@ import { test } from "node:test";
 const CODE_DIRS = ["src", "scripts", "web"];
 const CODE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
 
-function codeFiles(): { path: string; source: string }[] {
+interface CodeFile {
+  path: string;
+  source: string;
+}
+
+function codeFiles(): CodeFile[] {
   const root = new URL("../", import.meta.url);
   return CODE_DIRS.flatMap((dir) =>
     readdirSync(new URL(`${dir}/`, root), { recursive: true, encoding: "utf8" })
@@ -21,62 +30,90 @@ function codeFiles(): { path: string; source: string }[] {
   );
 }
 
-test("only src/agent.ts talks to Claude", () => {
-  // Any Anthropic package (the Agent SDK or the plain SDK) or the API's address.
-  const talksToClaude = /@anthropic-ai\/|api\.anthropic\.com/;
-  const files = codeFiles();
+/**
+ * Test files are left out of most checks: they build throwaway repositories,
+ * and they quote code as text (the diff fixtures contain `process.env.PORT`).
+ */
+function nonTestFiles(): CodeFile[] {
+  return codeFiles().filter((f) => !/\.test\.[a-z]+$/.test(f.path));
+}
 
-  // Guard against passing by scanning nothing: the one allowed file must be found, and must match.
-  const agent = files.find((f) => f.path === "src/agent.ts");
-  assert.ok(agent && talksToClaude.test(agent.source), "src/agent.ts was not found or no longer calls Claude");
+interface Rule {
+  /** What only the listed files may do, as in "may ___". */
+  what: string;
+  /** Source text that shows a file does it. */
+  patterns: RegExp[];
+  /** The only files allowed to, each with its reason. */
+  allowed: Record<string, string>;
+  /** What to do instead, for the failure message. */
+  instead: string;
+}
 
-  const offenders = files.filter((f) => f.path !== "src/agent.ts" && talksToClaude.test(f.source)).map((f) => f.path);
-  assert.deepEqual(
-    offenders,
-    [],
-    `${offenders.join(", ")} talks to Claude directly. Every model call must go through callClaude in ` +
-      "src/agent.ts: it holds the call to its USD cap turn by turn and gives the model no built-in tools. " +
-      "Pass a ModelRequest to callClaude (or take a CallModel as a dependency) instead.",
-  );
-});
+function checkRule(files: CodeFile[], rule: Rule): void {
+  const does = (f: CodeFile) => rule.patterns.some((pattern) => pattern.test(f.source));
 
-/** Files besides src/config.ts that may read process.env, each with its reason. */
-const SETTINGS_EXCEPTIONS: Record<string, string> = {
-  "src/agent.ts":
-    "copies the environment for the Agent SDK's subprocess, removes every CLAUDE* and ANTHROPIC* variable and puts back exactly one credential",
-  "scripts/make-review-fixtures.mjs":
-    "passes the environment on to git, with fixed commit dates so the fixture repository is the same on every run",
-};
-
-test("only src/config.ts reads settings, apart from the listed exceptions", () => {
-  const readsSettings = [
-    /\bprocess\s*\.\s*env\b/, // process.env
-    /\bprocess\s*\[\s*["'`]env["'`]\s*\]/, // process["env"]
-    /\{[^}]*\benv\b[^}]*\}\s*=\s*process\b/, // const { env } = process
-    /\bimport\s*\{[^}]*\benv\b[^}]*\}\s*from\s*["'](?:node:)?process["']/, // import { env } from "node:process"
-  ];
-  const reads = (source: string) => readsSettings.some((pattern) => pattern.test(source));
-  // Test files are skipped: they quote code as text (the diff fixtures contain
-  // `process.env.PORT`), and they are not part of a run.
-  const files = codeFiles().filter((f) => !/\.test\.[a-z]+$/.test(f.path));
-
-  const config = files.find((f) => f.path === "src/config.ts");
-  assert.ok(config && reads(config.source), "src/config.ts was not found or no longer reads process.env");
-
-  // An exception that no longer reads settings is taken off the list, so the list stays honest.
-  for (const path of Object.keys(SETTINGS_EXCEPTIONS)) {
+  // Every listed file must exist and still do it, so the list cannot go stale
+  // and the test cannot pass by scanning nothing.
+  for (const path of Object.keys(rule.allowed)) {
     const file = files.find((f) => f.path === path);
-    assert.ok(file && reads(file.source), `${path} no longer reads process.env: remove it from SETTINGS_EXCEPTIONS`);
+    assert.ok(file && does(file), `${path} is listed as allowed to ${rule.what}, but no longer does: take it off the list`);
   }
 
-  const offenders = files
-    .filter((f) => f.path !== "src/config.ts" && !(f.path in SETTINGS_EXCEPTIONS) && reads(f.source))
-    .map((f) => f.path);
-  assert.deepEqual(
-    offenders,
-    [],
-    `${offenders.join(", ")} reads process.env directly. Settings are read only in src/config.ts, where they ` +
-      "are checked and secrets are masked: add the setting to config.ts and pass it in. If a file really must " +
-      "copy the environment (as src/agent.ts does for its subprocess), add it to SETTINGS_EXCEPTIONS with the reason.",
-  );
+  const offenders = files.filter((f) => !(f.path in rule.allowed) && does(f)).map((f) => f.path);
+  assert.deepEqual(offenders, [], `Not allowed to ${rule.what}: ${offenders.join(", ")}. ${rule.instead}`);
+}
+
+test("only src/agent.ts talks to Claude", () => {
+  // Test files are checked too: a test that called Claude would spend money on every `npm test`.
+  checkRule(codeFiles(), {
+    what: "talk to Claude",
+    // Any Anthropic package (the Agent SDK or the plain SDK) or the API's address.
+    patterns: [/@anthropic-ai\//, /api\.anthropic\.com/],
+    allowed: {
+      "src/agent.ts": "the one place that calls Claude: it holds each call to its USD cap turn by turn and gives the model no built-in tools",
+    },
+    instead: "Pass a ModelRequest to callClaude in src/agent.ts (or take a CallModel as a dependency) instead.",
+  });
+});
+
+test("only src/config.ts reads settings, apart from the listed exceptions", () => {
+  checkRule(nonTestFiles(), {
+    what: "read process.env",
+    patterns: [
+      /\bprocess\s*\.\s*env\b/, // process.env
+      /\bprocess\s*\[\s*["'`]env["'`]\s*\]/, // process["env"]
+      /\{[^}]*\benv\b[^}]*\}\s*=\s*process\b/, // const { env } = process
+      /\bimport\s*\{[^}]*\benv\b[^}]*\}\s*from\s*["'](?:node:)?process["']/, // import { env } from "node:process"
+    ],
+    allowed: {
+      "src/config.ts": "the one place settings are read: they are checked there and secrets are masked",
+      "src/agent.ts":
+        "copies the environment for the Agent SDK's subprocess, removes every CLAUDE* and ANTHROPIC* variable and puts back exactly one credential",
+      "scripts/make-review-fixtures.mjs":
+        "passes the environment on to git, with fixed commit dates so the fixture repository is the same on every run",
+    },
+    instead:
+      "Add the setting to src/config.ts and pass it in. If a file really must copy the environment for a subprocess, add it to the list with the reason.",
+  });
+});
+
+test("only the listed files start other programs", () => {
+  checkRule(nonTestFiles(), {
+    what: "start another program",
+    patterns: [
+      /["'](?:node:)?child_process["']/,
+      /["'](?:node:)?cluster["']/,
+      /@anthropic-ai\/claude-agent-sdk/, // the Agent SDK starts the Claude Code program
+    ],
+    allowed: {
+      "src/repo.ts":
+        "runs git to read repositories (ls-files, rev-parse, merge-base, diff, ls-tree, cat-file, for-each-ref, branch --show-current); other files reach git through gitRead here",
+      "src/agent.ts": "the Agent SDK starts the Claude Code program for each model call",
+      "src/review-golden.ts":
+        "runs the fixture script, then switches branches (git checkout) in the scratch repository it built",
+      "scripts/make-review-fixtures.mjs":
+        "runs git to build the scratch review-golden repository; it refuses any folder not under the system temp folder or named *review-golden*",
+    },
+    instead: "Read a repository through gitRead in src/repo.ts, or add the file to this list with its reason.",
+  });
 });
