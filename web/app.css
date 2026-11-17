@@ -182,6 +182,25 @@ code.inline {
 @keyframes slide { from { margin-left: 0; } to { margin-left: 65%; } }
 @media (prefers-reduced-motion: reduce) { .bar i { animation: none; width: 100%; opacity: 0.5; } }
 
+.settings { display: flex; flex-direction: column; gap: 16px; max-width: 860px; }
+.setting { padding: 22px 24px; gap: 12px; }
+/* The value stays beside its description, however long the text. */
+.setting > .row:first-child { flex-wrap: nowrap; align-items: flex-start; }
+@media (max-width: 720px) { .setting > .row:first-child { flex-wrap: wrap; } }
+.setting-label { font-size: 19px; font-weight: 800; letter-spacing: -0.01em; }
+.setting-input { position: relative; flex: 0 0 160px; }
+.setting-input input {
+  width: 100%;
+  height: 52px;
+  padding: 0 14px 0 30px;
+  border: 1.5px solid var(--ink);
+  border-radius: 14px;
+  font-size: 18px;
+  font-weight: 700;
+}
+.setting-input input:disabled { border-color: var(--line-strong); background: var(--panel); }
+.setting-input .prefix { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); font-weight: 700; color: var(--muted); }
+.notice.good-notice { background: #dcf3e6; color: var(--good); }
 .list { display: flex; flex-direction: column; }
 .list a, .list button.item {
   display: flex;

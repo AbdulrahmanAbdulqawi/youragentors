@@ -123,6 +123,7 @@ npm run devcrew -- golden golden/reelhub.json
 - **Decide**: the findings one at a time, in everyday words, each with its suggested fix and the code. For each one you choose Copy the fix, I fixed it, Not a problem or Look later. Findings the reviewer was not sure of are shown too, after the others.
 - **Projects**: add a project by its folder, refresh its index.
 - **History**: every review, its result, its cost and how much of it you have decided.
+- **Settings**: the monthly limit, the limit per review, the limit per question and the review's confidence threshold, each with Save and Reset to default, and Reset all. Changes are written to `.env` (only those four lines; nothing else in the file is read back or shown) and apply at once, to the screen and to the CLI. A value set in the shell or by Docker still wins over `.env` and is shown as locked. A change the configuration would reject, such as a per-review limit above the monthly one, is refused and nothing is written.
 
 It is the same code the CLI runs, behind a small HTTP server (`src/web.ts`, Node's own `http`, no framework) and three static files in `web/`. It stays suggest-only: the screen reads repositories and records your decisions in the `review_decisions` table; it never edits, commits, posts or applies a fix. "Copy the fix" puts text on your clipboard and nothing else.
 

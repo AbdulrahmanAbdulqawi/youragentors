@@ -2,7 +2,9 @@
 // the screen, and that a decision is recorded only for a real finding.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -114,6 +116,10 @@ const db = {
 
 const server = createServer();
 let port = 0;
+// A throwaway .env for the Settings page; the real one is never touched.
+const envDir = mkdtempSync(path.join(tmpdir(), "devcrew-web-env-"));
+const envFile = path.join(envDir, ".env");
+writeFileSync(envFile, "DEVCREW_AUTH=subscription\n");
 
 before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -129,13 +135,17 @@ before(async () => {
         throw new Error("no embedder in these tests");
       },
       staticDir: path.join(import.meta.dirname, "..", "web"),
+      envFile,
     },
     [`127.0.0.1:${port}`],
   );
   server.on("request", (request, response) => void handle(request, response));
 });
 
-after(() => server.close());
+after(() => {
+  server.close();
+  rmSync(envDir, { recursive: true, force: true });
+});
 
 /** A request with exact control of the headers, which fetch does not give. */
 function call(
@@ -213,6 +223,29 @@ test("a decision is recorded for a finding of that review, and for nothing else"
   assert.equal((await decide({ file: "src/users.js", line: "5", choice: "fixed" })).status, 400);
   assert.equal((await decide({ file: "src/users.js", line: 5, choice: "fixed" }, "https://evil.example")).status, 403);
   assert.equal(queries.filter((q) => q.sql.includes("INSERT")).length, 0, "nothing was written");
+});
+
+test("the Settings page changes a limit in .env, and only from its own page", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const shown = JSON.parse((await call("GET", "/api/settings")).text);
+  assert.equal(shown.settings.find((s: { key: string }) => s.key === "DEVCREW_MAX_USD_PER_REVIEW").value, 2);
+
+  const saved = await call("POST", "/api/settings", { origin, body: { changes: { DEVCREW_MAX_USD_PER_REVIEW: 3.5 } } });
+  assert.equal(saved.status, 200, saved.text);
+  assert.match(readFileSync(envFile, "utf8"), /^DEVCREW_MAX_USD_PER_REVIEW=3\.5$/m);
+  // The new limit is in force at once.
+  const status = JSON.parse((await call("GET", "/api/status")).text);
+  assert.equal(status.reviewCapUsd, 3.5);
+
+  const refused = await call("POST", "/api/settings", { origin: "https://evil.example", body: { changes: { DEVCREW_MAX_USD_PER_MONTH: 500 } } });
+  assert.equal(refused.status, 403);
+  const invalid = await call("POST", "/api/settings", { origin, body: { changes: { DATABASE_URL: 1 } } });
+  assert.equal(invalid.status, 400);
+  assert.doesNotMatch(readFileSync(envFile, "utf8"), /DATABASE_URL|=500/);
+
+  const reset = await call("POST", "/api/settings", { origin, body: { changes: { DEVCREW_MAX_USD_PER_REVIEW: null } } });
+  assert.equal(reset.status, 200);
+  assert.equal(JSON.parse((await call("GET", "/api/status")).text).reviewCapUsd, 2);
 });
 
 test("planning needs a known project, and is refused when it is not sent as JSON", async () => {

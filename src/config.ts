@@ -1,8 +1,16 @@
 // The single place that reads environment variables. Nothing else in the
 // codebase may touch process.env (see CLAUDE.md).
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 import { z } from "zod";
+
+/**
+ * The environment as it was when DevCrew started, before any .env was loaded:
+ * what the shell or Docker set. It wins over .env, so the screen cannot
+ * change a value that comes from here.
+ */
+const startupEnv: Readonly<Record<string, string | undefined>> = Object.freeze({ ...process.env });
 
 const usd = (name: string, fallback: number) =>
   z.coerce
@@ -202,6 +210,170 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
 export function loadConfig(envFile = ".env"): Config {
   if (existsSync(envFile)) process.loadEnvFile(envFile);
   return parseConfig(process.env);
+}
+
+/**
+ * Reads .env again, for a process that keeps running (the screen) after the
+ * file changed. Like loadConfig, the environment DevCrew started with wins.
+ */
+export function reloadConfig(envFile = ".env"): Config {
+  const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
+  return parseConfig({ ...fromFile, ...startupEnv });
+}
+
+// ---- Limits a person may change from the screen ------------------------------
+
+/**
+ * The only settings the screen can change: spending limits and the review
+ * threshold. Credentials, the model, the database and everything else are
+ * edited in .env by hand. The ranges guard against typing mistakes (5000 for
+ * 50); the schema above still decides what is valid.
+ */
+export const ADJUSTABLE = [
+  {
+    key: "DEVCREW_MAX_USD_PER_MONTH",
+    label: "Monthly limit",
+    help: "DevCrew stops starting reviews and questions once this month's spending reaches it.",
+    unit: "usd",
+    min: 1,
+    max: 500,
+    read: (c: Config) => c.budget.maxUsdPerMonth,
+  },
+  {
+    key: "DEVCREW_MAX_USD_PER_REVIEW",
+    label: "Limit per review",
+    help: "The most one review may cost, its three reviewers together. A change too big for it is refused before anything is spent.",
+    unit: "usd",
+    min: 0.1,
+    max: 20,
+    read: (c: Config) => c.budget.maxUsdPerReview,
+  },
+  {
+    key: "DEVCREW_MAX_USD_PER_RUN",
+    label: "Limit per question",
+    help: "The most one question to the Librarian (ask) may cost.",
+    unit: "usd",
+    min: 0.05,
+    max: 10,
+    read: (c: Config) => c.budget.maxUsdPerRun,
+  },
+  {
+    key: "DEVCREW_REVIEW_MIN_CONFIDENCE",
+    label: "Leave out findings below",
+    help: "Findings a reviewer is less sure of than this are shown separately, as \"the reviewer was not sure\". Lower shows more, higher shows less.",
+    unit: "fraction",
+    min: 0,
+    max: 1,
+    read: (c: Config) => c.review.minConfidence,
+  },
+] as const;
+
+export type AdjustableKey = (typeof ADJUSTABLE)[number]["key"];
+
+export interface SettingView {
+  key: AdjustableKey;
+  label: string;
+  help: string;
+  unit: "usd" | "fraction";
+  min: number;
+  max: number;
+  value: number;
+  default: number;
+  /** "environment": set outside .env (shell, Docker), so it cannot be changed here. */
+  source: "default" | "file" | "environment";
+}
+
+/** The adjustable settings as they stand, with their defaults and where each value comes from. */
+export function adjustableSettings(envFile = ".env", started: Record<string, string | undefined> = startupEnv): SettingView[] {
+  const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
+  const current = parseConfig({ ...fromFile, ...started });
+  const defaults = parseConfig({});
+  return ADJUSTABLE.map((s) => ({
+    key: s.key,
+    label: s.label,
+    help: s.help,
+    unit: s.unit,
+    min: s.min,
+    max: s.max,
+    value: s.read(current),
+    default: s.read(defaults),
+    source: started[s.key]?.trim() ? "environment" : fromFile[s.key]?.trim() ? "file" : "default",
+  }));
+}
+
+/**
+ * The text of a .env file with some adjustable values set, or removed (null)
+ * so their defaults apply. Every other line, comment and line ending is kept.
+ * Pure.
+ */
+export function editEnvText(text: string, changes: Partial<Record<AdjustableKey, number | null>>): string {
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  let lines = text === "" ? [] : text.split(/\r?\n/);
+  for (const [key, value] of Object.entries(changes)) {
+    const isKey = (line: string) => new RegExp(`^\\s*(export\\s+)?${key}\\s*=`).test(line);
+    if (value === null || value === undefined) {
+      lines = lines.filter((line) => !isKey(line));
+      continue;
+    }
+    const line = `${key}=${value}`;
+    const at = lines.findIndex(isKey);
+    if (at >= 0) {
+      lines[at] = line;
+      lines = lines.filter((other, i) => i === at || !isKey(other));
+    } else {
+      // Before a trailing blank line, so the file keeps ending with a newline.
+      const end = lines.length > 0 && lines[lines.length - 1] === "" ? lines.length - 1 : lines.length;
+      lines.splice(end, 0, line);
+    }
+  }
+  return lines.join(newline);
+}
+
+/**
+ * Changes adjustable settings in the .env file. Refuses, without writing, a
+ * key that is not adjustable, a value out of its range, a value set outside
+ * .env, or a result the config would reject (a per-review limit above the
+ * monthly one). Never logs or returns the file, which holds secrets.
+ */
+export function updateSettings(
+  envFile: string,
+  changes: Record<string, unknown>,
+  started: Record<string, string | undefined> = startupEnv,
+): SettingView[] {
+  const problems: string[] = [];
+  const clean: Partial<Record<AdjustableKey, number | null>> = {};
+  for (const [key, raw] of Object.entries(changes)) {
+    const setting = ADJUSTABLE.find((s) => s.key === key);
+    if (!setting) {
+      problems.push(`${key} cannot be changed from the screen`);
+      continue;
+    }
+    if (started[key]?.trim()) {
+      problems.push(`${setting.label} is set outside .env (in the shell or Docker), so it cannot be changed here`);
+      continue;
+    }
+    if (raw === null) {
+      clean[setting.key] = null;
+      continue;
+    }
+    const value = typeof raw === "number" ? raw : Number.NaN;
+    if (!Number.isFinite(value) || value < setting.min || value > setting.max) {
+      problems.push(`${setting.label} must be between ${setting.min} and ${setting.max}`);
+      continue;
+    }
+    clean[setting.key] = Math.round(value * 100) / 100;
+  }
+  if (problems.length > 0) throw new ConfigError(problems);
+
+  const before = existsSync(envFile) ? readFileSync(envFile, "utf8") : "";
+  const after = editEnvText(before, clean);
+  // The whole configuration must still be valid, as the next run will read it.
+  parseConfig({ ...parseEnv(after), ...started });
+  // Written beside it and renamed, so a crash never leaves half a file.
+  const temporary = `${envFile}.devcrew-tmp`;
+  writeFileSync(temporary, after);
+  renameSync(temporary, envFile);
+  return adjustableSettings(envFile, started);
 }
 
 /** What a model call authenticates with. */

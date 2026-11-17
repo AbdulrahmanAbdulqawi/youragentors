@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import { ConfigError, parseConfig, redactConfig, requireCredentials } from "./config.ts";
+import {
+  adjustableSettings,
+  ConfigError,
+  editEnvText,
+  parseConfig,
+  redactConfig,
+  requireCredentials,
+  updateSettings,
+} from "./config.ts";
 
 const key = "sk-ant-test-0000000000001234";
 
@@ -124,6 +135,56 @@ test("redaction never prints secrets", () => {
   assert.ok(!printed.includes("hunter2"));
   assert.ok(!printed.includes("sk-lf-secret-abcdefgh"));
   assert.match(printed, /…1234/);
+});
+
+test("editing .env sets, replaces and removes only the named keys", () => {
+  const text = "# Budget\r\nANTHROPIC_API_KEY=sk-secret\r\nDEVCREW_MAX_USD_PER_MONTH=50\r\nexport DEVCREW_MAX_USD_PER_RUN=0.5\r\n";
+  const edited = editEnvText(text, { DEVCREW_MAX_USD_PER_MONTH: 80, DEVCREW_MAX_USD_PER_RUN: null, DEVCREW_MAX_USD_PER_REVIEW: 3 });
+  assert.equal(
+    edited,
+    "# Budget\r\nANTHROPIC_API_KEY=sk-secret\r\nDEVCREW_MAX_USD_PER_MONTH=80\r\nDEVCREW_MAX_USD_PER_REVIEW=3\r\n",
+    "comments, secrets and line endings are kept; the new key goes before the final newline",
+  );
+  assert.equal(editEnvText("", { DEVCREW_MAX_USD_PER_MONTH: 30 }), "DEVCREW_MAX_USD_PER_MONTH=30");
+  // A key whose name only starts the same is a different key.
+  assert.equal(editEnvText("DEVCREW_MAX_USD_PER_MONTHLY=1\n", { DEVCREW_MAX_USD_PER_MONTH: null }), "DEVCREW_MAX_USD_PER_MONTHLY=1\n");
+});
+
+test("settings are saved to .env only when valid, and a reset brings back the default", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "devcrew-settings-"));
+  const file = path.join(dir, ".env");
+  try {
+    writeFileSync(file, "ANTHROPIC_API_KEY=sk-secret\nDEVCREW_MAX_USD_PER_MONTH=50\n");
+    const started = {};
+    const month = (views: ReturnType<typeof adjustableSettings>) => views.find((s) => s.key === "DEVCREW_MAX_USD_PER_MONTH")!;
+
+    assert.deepEqual(
+      [month(adjustableSettings(file, started)).value, month(adjustableSettings(file, started)).default, month(adjustableSettings(file, started)).source],
+      [50, 20, "file"],
+    );
+    const raised = updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 120, DEVCREW_MAX_USD_PER_REVIEW: 4 }, started);
+    assert.equal(month(raised).value, 120);
+    assert.match(readFileSync(file, "utf8"), /^ANTHROPIC_API_KEY=sk-secret\nDEVCREW_MAX_USD_PER_MONTH=120\nDEVCREW_MAX_USD_PER_REVIEW=4\n$/);
+
+    const before = readFileSync(file, "utf8");
+    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 5000 }, started), /between 1 and 500/);
+    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: "80" }, started), /between 1 and 500/);
+    assert.throws(() => updateSettings(file, { ANTHROPIC_API_KEY: 1 }, started), /cannot be changed from the screen/);
+    // Valid alone, but a review limit above the monthly one is not.
+    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 3 }, started), /DEVCREW_MAX_USD_PER_REVIEW cannot be larger/);
+    assert.equal(readFileSync(file, "utf8"), before, "a refused change writes nothing");
+
+    const reset = updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: null, DEVCREW_MAX_USD_PER_REVIEW: null }, started);
+    assert.deepEqual([month(reset).value, month(reset).source], [20, "default"]);
+    assert.equal(readFileSync(file, "utf8"), "ANTHROPIC_API_KEY=sk-secret\n");
+
+    // A value from the shell wins over .env and is locked.
+    const fromShell = { DEVCREW_MAX_USD_PER_MONTH: "40" };
+    assert.deepEqual([month(adjustableSettings(file, fromShell)).value, month(adjustableSettings(file, fromShell)).source], [40, "environment"]);
+    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 60 }, fromShell), /set outside .env/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the config is frozen", () => {

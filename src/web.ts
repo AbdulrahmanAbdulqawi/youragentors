@@ -17,7 +17,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from "node:path";
 import type { CallModel } from "./agent.ts";
 import { BudgetError, spentThisMonth } from "./budget.ts";
-import { type Config, ConfigError } from "./config.ts";
+import { adjustableSettings, type Config, ConfigError, reloadConfig, updateSettings } from "./config.ts";
 import type { Db } from "./db.ts";
 import { DiffError, readChange } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
@@ -42,6 +42,8 @@ export interface WebDeps {
   tracer?: ReviewTracer;
   /** The directory holding index.html, app.js and app.css. */
   staticDir: string;
+  /** The .env file the Settings page edits. Defaults to .env in the working directory. */
+  envFile?: string;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -209,7 +211,11 @@ const SECURITY_HEADERS = {
 
 /** The request handler, and the jobs it runs. One job at a time: they share the budget and the CPU. */
 export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
-  const { db, config } = deps;
+  const { db } = deps;
+  const envFile = deps.envFile ?? ".env";
+  // Replaced when the Settings page changes a limit; a job already running
+  // keeps the limits it started with.
+  let config = deps.config;
   const jobs = new Map<string, Job>();
   let embedder: Promise<Embedder> | undefined;
   const embed = (): Promise<Embedder> => (embedder ??= deps.loadEmbedder());
@@ -287,6 +293,26 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         model: config.model,
         job: running() ?? null,
       }),
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/settings$/,
+      run: async () => ({ settings: adjustableSettings(envFile), spentUsd: await spentThisMonth(db) }),
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/settings$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        if (running()) throw new HttpError(409, "Wait until the current job has finished before changing limits.");
+        const changes = body.changes;
+        if (typeof changes !== "object" || changes === null || Array.isArray(changes)) {
+          throw new HttpError(400, "Nothing to change.");
+        }
+        const settings = updateSettings(envFile, changes as Record<string, unknown>);
+        config = reloadConfig(envFile);
+        return { settings, spentUsd: await spentThisMonth(db) };
+      },
     },
     {
       method: "GET",

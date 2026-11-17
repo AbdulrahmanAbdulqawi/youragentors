@@ -482,6 +482,85 @@ async function historyView() {
             h("span", { class: "cost" }, money(r.costUsd))))))];
 }
 
+// ---------------------------------------------------------------- settings
+
+async function settingsView() {
+  let { settings, spentUsd } = await api("/api/settings");
+  const status = h("div", { role: "status" });
+  const list = h("div", { class: "settings" });
+
+  const show = (value, unit) => (unit === "usd" ? money(value) : String(value));
+
+  async function save(changes, done) {
+    try {
+      ({ settings, spentUsd } = await api("/api/settings", { changes }));
+      draw();
+      fill(status, h("div", { class: "notice good-notice" }, done));
+      refreshSpend();
+    } catch (error) {
+      fill(status, failure(error));
+    }
+  }
+
+  function draw() {
+    fill(list, settings.map((s) => {
+      const locked = s.source === "environment";
+      const input = h("input", {
+        id: `s-${s.key}`,
+        type: "number",
+        inputmode: "decimal",
+        min: s.min,
+        max: s.max,
+        step: "0.05",
+        value: s.value,
+        disabled: locked,
+      });
+      return h("article", { class: "card setting" },
+        h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("label", { class: "setting-label", for: `s-${s.key}` }, s.label),
+            h("p", { class: "small muted" }, s.help)),
+          h("div", { class: "setting-input" }, s.unit === "usd" && h("span", { class: "prefix", "aria-hidden": "true" }, "$"), input)),
+        h("div", { class: "row small" },
+          h("span", { class: s.source === "default" ? "muted" : "strong" },
+            locked ? "Set outside DevCrew (shell or Docker), so it is locked here."
+              : s.source === "file" && s.value === s.default ? "Written in .env, with the same value as the default."
+              : s.source === "file" ? `Changed. The default is ${show(s.default, s.unit)}.`
+              : "The default."),
+          h("div", { class: "spacer" }),
+          !locked && s.source === "file" && h("button", { class: "linkbtn", type: "button", onclick: () => save({ [s.key]: null }, `${s.label} is back to ${show(s.default, s.unit)}.`) }, "Reset to default"),
+          !locked && h("button", { class: "btn", type: "button", onclick: () => save({ [s.key]: Number(input.value) }, `${s.label} saved.`) }, "Save")),
+        s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd >= s.value &&
+          h("div", { class: "notice" }, `This month has already spent ${money(spentUsd)}, so nothing can run until the limit is above that.`),
+        s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd < s.value &&
+          h("div", { class: "small muted" }, `Spent this month: ${money(spentUsd)}. ${money(s.value - spentUsd)} left.`));
+    }));
+  }
+  draw();
+
+  const side = h("section", { class: "side" },
+    h("div", {},
+      h("h1", { class: "display" }, "Settings."),
+      h("p", { class: "lede" }, "The limits that stop DevCrew before it spends. Raise them to test more; reset them when you are done.")),
+    h("div", { class: "rows" },
+      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Saved on this computer"), h("br"), h("span", { class: "small muted" }, "In DevCrew's .env file. The command line uses them too."))),
+      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Checked before every call"), h("br"), h("span", { class: "small muted" }, "A review that could cost more than its limit is refused before anything is spent.")))),
+    h("button", {
+      class: "btn push",
+      type: "button",
+      onclick: () => {
+        const changes = Object.fromEntries(settings.filter((s) => s.source === "file").map((s) => [s.key, null]));
+        if (Object.keys(changes).length === 0) return fill(status, h("div", { class: "notice good-notice" }, "Everything is already at its default."));
+        save(changes, "Every limit is back to its default.");
+      },
+    }, "Reset all to defaults"));
+
+  return [side, h("section", { class: "main" },
+    h("h2", { class: "title" }, "Limits"),
+    status,
+    list)];
+}
+
 // ---------------------------------------------------------------- router
 
 async function refreshSpend() {
@@ -506,6 +585,7 @@ async function route() {
   try {
     if (section === "projects") content = await projectsView();
     else if (section === "history") content = await historyView();
+    else if (section === "settings") content = await settingsView();
     else if (section === "job" && id) content = await jobView(id);
     else if (section === "review" && id && sub === "done") content = await doneView(id);
     else if (section === "review" && id) content = await decideView(id, sub === "item" ? Number(n) : undefined);
