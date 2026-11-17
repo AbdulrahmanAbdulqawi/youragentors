@@ -9,7 +9,7 @@ This repository is private and internal. It is not a product.
 | Stage   | What                                                                                              | Status      |
 | ------- | ------------------------------------------------------------------------------------------------- | ----------- |
 | **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
-| v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | In progress; see [v1 design](#v1-design-the-review-crew) |
+| v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built on `v1-review-crew`, posting is a dry run; see [v1 design](#v1-design-the-review-crew) |
 | v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Planned     |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
@@ -119,6 +119,8 @@ npm run devcrew -- golden golden/reelhub.json
 
 Tracing is optional. When `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set, every `ask` run (and so every golden-set case) is sent to Langfuse as one trace: the question, the answer, the model, tokens, estimated cost, duration, outcome and the searches the model ran. It goes over Langfuse's OpenTelemetry endpoint with one HTTP request per run; there is no SDK. A Langfuse that is down or refuses the trace produces a warning and never fails the run.
 
+Every `review` (and so every review golden-set case) is one trace named `crew.review`: a root span with the change's refs and size as input and the Markdown review as output, one generation per reviewer (`review.correctness`, `review.security`, `review.tests`) with its own tokens, cost, duration and findings, and one plain span for the synthesizer, which calls no model and so has no tokens or cost. The diff itself is not sent; the findings, which quote it, are. Every review is also one row of kind `review` in the `runs` table, with the per-reviewer numbers in its `detail`.
+
 Traces contain the question and the answer, and answers quote the indexed code. Send them only to a Langfuse you host yourself.
 
 Self-hosted Langfuse is six services of its own, so it has its own Compose file and is not started by `docker compose up`:
@@ -139,7 +141,7 @@ The web UI is at http://localhost:3100; the sign-in is in the Compose file. Ever
 
 ## v1 design: the review crew
 
-> This section describes what v1 will be. It is being built item by item; [PROGRESS.md](PROGRESS.md) says which parts exist.
+> All of this section is built, on the `v1-review-crew` branch. [PROGRESS.md](PROGRESS.md) has the results and what is still a stub (posting is a dry run).
 
 The crew reviews one code change and produces one review that a person can act on. It suggests; a person decides.
 

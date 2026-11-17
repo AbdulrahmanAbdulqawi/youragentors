@@ -15,6 +15,7 @@ import { IDENTIFIER_KEYWORD_WEIGHT, retrieve } from "./retrieve.ts";
 import { readFileAtCommit, readFileTool } from "./review-tools.ts";
 import { REVIEWER_KINDS, type ReviewerKind, reviewerPrompt, type ReviewerResult, runReviewer } from "./reviewer.ts";
 import { renderReview, type Synthesis, synthesize } from "./synthesize.ts";
+import type { ReviewTracer } from "./trace.ts";
 
 /** Tool calls a reviewer may make when the budget allows all of them. */
 export const REVIEW_TOOL_CALLS = 4;
@@ -125,6 +126,8 @@ export interface ReviewDeps {
    * when the repository is not indexed; they then have `read_file` only.
    */
   index?: { repo: string; embed: Embedder };
+  /** Sends each review to Langfuse; absent when tracing is not configured. */
+  tracer?: ReviewTracer;
 }
 
 export interface ReviewResult {
@@ -181,6 +184,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
   }
 
   // In parallel: the reviewers do not see each other's work.
+  const reviewersStarted = Date.now();
   const reviewers = await Promise.all(
     REVIEWERS.map((kind) =>
       runReviewer({ callModel: deps.callModel, credentials, model: config.model, tools }, kind, change, prepared.rendered, {
@@ -191,6 +195,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
     ),
   );
 
+  const synthesisStarted = Date.now();
   const synthesis = synthesize(
     reviewers.flatMap((r) => r.findings),
     config.review.minConfidence,
@@ -207,8 +212,9 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
     reviewers,
     model: config.model,
   });
+  const synthesisEnded = Date.now();
 
-  const sum = (pick: (r: ReviewerResult) => number) => reviewers.reduce((total, r) => total + pick(r), 0);
+  const sum =(pick: (r: ReviewerResult) => number) => reviewers.reduce((total, r) => total + pick(r), 0);
   const result: ReviewResult = {
     change,
     prepared,
@@ -255,6 +261,54 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
         costUsd: r.costUsd,
         durationMs: r.durationMs,
       })),
+    },
+  });
+
+  const summary =
+    `${change.base} (${change.baseCommit.slice(0, 7)}) -> ${change.head} (${change.headCommit.slice(0, 7)}): ` +
+    `${change.files.length} files, +${change.added} -${change.deleted}`;
+  await deps.tracer?.({
+    repo: index?.repo ?? change.repoRoot,
+    model: config.model,
+    startedAt: started,
+    endedAt: started + result.durationMs,
+    input: summary,
+    output: markdown,
+    ok: reviewers.every((r) => r.ok),
+    metadata: {
+      auth: config.auth.mode,
+      files: change.files.length,
+      added: change.added,
+      deleted: change.deleted,
+      issues: synthesis.issues.length,
+      left_out: synthesis.leftOut.length,
+      tool_calls_allowed: prepared.plan.toolCalls,
+      search_available: result.searchAvailable,
+    },
+    // The reviewers start together; each ends after its own duration.
+    reviewers: reviewers.map((r) => ({
+      name: r.reviewer,
+      startedAt: reviewersStarted,
+      endedAt: reviewersStarted + r.durationMs,
+      ok: r.ok,
+      input: `${r.reviewer} review of ${summary}`,
+      output: r.ok ? JSON.stringify(r.findings) : `FAILED: ${r.error}`,
+      inputTokens: r.inputTokens,
+      outputTokens: r.outputTokens,
+      costUsd: r.costUsd,
+      metadata: { findings: r.findings.length, dropped: r.dropped.length, tool_calls: r.toolCalls.length },
+    })),
+    synthesizer: {
+      name: "synthesizer",
+      startedAt: synthesisStarted,
+      endedAt: synthesisEnded,
+      ok: true,
+      input: `${reviewers.reduce((n, r) => n + r.findings.length, 0)} findings, minimum confidence ${synthesis.minConfidence}`,
+      output: JSON.stringify({ counts: synthesis.counts, leftOut: synthesis.leftOut.length }),
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+      metadata: { issues: synthesis.issues.length, left_out: synthesis.leftOut.length, model_call: false },
     },
   });
   return result;

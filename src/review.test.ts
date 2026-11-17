@@ -10,6 +10,7 @@ import type { Db } from "./db.ts";
 import { type Change, parseDiff } from "./diff.ts";
 import { prepareReview, runReview } from "./review.ts";
 import { REVIEWER_KINDS, reviewerPrompt } from "./reviewer.ts";
+import type { ReviewTrace } from "./trace.ts";
 
 const files = parseDiff(`diff --git a/src/users.js b/src/users.js
 index 1..2 100644
@@ -120,6 +121,47 @@ test("three reviewers run at the same time, each with its share of the budget", 
   assert.deepEqual([kind, inputTokens, outputTokens, ok], ["review", 12000, 600, true]);
   assert.ok(Math.abs((costUsd as number) - 0.15) < 1e-9);
   assert.equal(JSON.parse(detail as string).reviewers.length, 3);
+});
+
+test("a review is traced once, with a step per reviewer and one for the synthesizer", async () => {
+  const traces: ReviewTrace[] = [];
+  const callModel: CallModel = async (request) => {
+    const kind = kindOf(request.system);
+    if (kind === "tests") throw new ModelError("Model call stopped: over the cap", 0.2);
+    return reply(kind === "security" ? [sqlInjection] : []);
+  };
+  const result = await runReview({ db: fakeDb().db, config, callModel, tracer: async (t) => void traces.push(t) }, change);
+
+  assert.equal(traces.length, 1);
+  const [trace] = traces as [ReviewTrace];
+  assert.equal(trace.ok, false, "a failed reviewer marks the review");
+  assert.equal(trace.output, result.markdown);
+  assert.match(trace.input, /1 files, \+\d+ -\d+/);
+  assert.deepEqual(trace.reviewers.map((r) => [r.name, r.ok]), [
+    ["correctness", true],
+    ["security", true],
+    ["tests", false],
+  ]);
+  // Each step carries its own tokens, cost and duration, and they add up to the run's.
+  for (const [i, step] of trace.reviewers.entries()) {
+    const reviewer = result.reviewers[i]!;
+    assert.deepEqual(
+      [step.inputTokens, step.outputTokens, step.costUsd, step.endedAt - step.startedAt],
+      [reviewer.inputTokens, reviewer.outputTokens, reviewer.costUsd, reviewer.durationMs],
+    );
+    assert.ok(step.startedAt >= trace.startedAt && step.endedAt <= trace.endedAt);
+  }
+  assert.equal(JSON.parse(trace.reviewers[1]!.output)[0].title, sqlInjection.title);
+  assert.match(trace.reviewers[2]!.output, /^FAILED: /);
+  assert.ok(Math.abs(trace.reviewers.reduce((sum, r) => sum + r.costUsd, 0) - result.costUsd) < 1e-9);
+
+  const { synthesizer } = trace;
+  assert.deepEqual(
+    [synthesizer.name, synthesizer.inputTokens, synthesizer.outputTokens, synthesizer.costUsd, synthesizer.metadata.model_call],
+    ["synthesizer", 0, 0, 0, false],
+  );
+  assert.ok(synthesizer.endedAt >= synthesizer.startedAt && synthesizer.endedAt <= trace.endedAt);
+  assert.equal(synthesizer.metadata.issues, 1);
 });
 
 test("one reviewer failing does not lose what the others found", async () => {

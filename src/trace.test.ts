@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTracer, type RunTrace, toOtlp } from "./trace.ts";
+import {
+  createReviewTracer,
+  createTracer,
+  type ReviewStep,
+  type ReviewTrace,
+  reviewToOtlp,
+  type RunTrace,
+  toOtlp,
+} from "./trace.ts";
 
 const run: RunTrace = {
   name: "ask",
@@ -56,6 +64,94 @@ test("a failed run is marked as an error", () => {
 
 test("no tracer when Langfuse is not configured", () => {
   assert.equal(createTracer(undefined), undefined);
+  assert.equal(createReviewTracer(undefined), undefined);
+});
+
+const step = (name: string, over: Partial<ReviewStep> = {}): ReviewStep => ({
+  name,
+  startedAt: 1_700_000_000_100,
+  endedAt: 1_700_000_020_100,
+  ok: true,
+  input: `${name} review`,
+  output: "[]",
+  inputTokens: 4000,
+  outputTokens: 200,
+  costUsd: 0.05,
+  metadata: { findings: 0 },
+  ...over,
+});
+
+const review: ReviewTrace = {
+  repo: "reelhub",
+  model: "claude-opus-5-5",
+  startedAt: 1_700_000_000_000,
+  endedAt: 1_700_000_025_000,
+  input: "main (aaaaaaa) -> feature (bbbbbbb): 2 files, +10 -1",
+  output: "# Review",
+  ok: false,
+  metadata: { issues: 1 },
+  reviewers: [
+    step("correctness"),
+    step("security", { endedAt: 1_700_000_008_100, costUsd: 0.07, inputTokens: 5000 }),
+    step("tests", { ok: false, output: "FAILED: over the cap" }),
+  ],
+  synthesizer: step("synthesizer", {
+    startedAt: 1_700_000_020_100,
+    endedAt: 1_700_000_020_102,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+  }),
+};
+
+test("a review becomes one trace: a root, a generation per reviewer, a span for the synthesizer", () => {
+  const ids = { trace: Buffer.alloc(16, 1), spans: [2, 3, 4, 5, 6].map((n) => Buffer.alloc(8, n)) };
+  const spans = reviewToOtlp(review, ids).resourceSpans[0]!.scopeSpans[0]!.spans;
+  const get = (span: (typeof spans)[number], key: string) =>
+    span.attributes.find((a) => a.key === key)?.value.stringValue;
+
+  assert.deepEqual(spans.map((s) => s.name), [
+    "crew.review",
+    "review.correctness",
+    "review.security",
+    "review.tests",
+    "review.synthesizer",
+  ]);
+  assert.ok(spans.every((s) => s.traceId === "01".repeat(16)));
+  assert.equal(new Set(spans.map((s) => s.spanId)).size, 5);
+  const [root, correctness, security, tests, synthesizer] = spans as [
+    (typeof spans)[0], (typeof spans)[0], (typeof spans)[0], (typeof spans)[0], (typeof spans)[0],
+  ];
+  assert.equal("parentSpanId" in root, false);
+  for (const child of [correctness, security, tests, synthesizer]) {
+    assert.equal((child as { parentSpanId?: string }).parentSpanId, root.spanId);
+    assert.equal(get(child, "langfuse.trace.name"), "crew.review");
+  }
+
+  // The root: the whole review, with the totals.
+  assert.equal(get(root, "langfuse.session.id"), "reelhub");
+  assert.equal(get(root, "langfuse.observation.output"), '"# Review"');
+  assert.equal(get(root, "langfuse.observation.metadata.duration_ms"), "25000");
+  assert.equal(get(root, "langfuse.observation.metadata.input_tokens"), "13000");
+  assert.equal(Number(get(root, "langfuse.observation.metadata.cost_usd")).toFixed(2), "0.17");
+  assert.equal(root.status.code, 2);
+
+  // A reviewer: a generation with its own times, tokens and cost.
+  assert.equal(get(security, "langfuse.observation.type"), "generation");
+  assert.equal(get(security, "langfuse.observation.model.name"), "claude-opus-5-5");
+  assert.equal(security.startTimeUnixNano, "1700000000100000000");
+  assert.equal(security.endTimeUnixNano, "1700000008100000000");
+  assert.deepEqual(JSON.parse(get(security, "langfuse.observation.usage_details")!), { input: 5000, output: 200, total: 5200 });
+  assert.deepEqual(JSON.parse(get(security, "langfuse.observation.cost_details")!), { total: 0.07 });
+  assert.equal(get(security, "langfuse.observation.metadata.duration_ms"), "8000");
+  assert.deepEqual([correctness.status.code, tests.status.code], [1, 2]);
+
+  // The synthesizer calls no model, so it is a plain span with nothing billed.
+  assert.equal(get(synthesizer, "langfuse.observation.type"), "span");
+  assert.equal(get(synthesizer, "langfuse.observation.model.name"), undefined);
+  assert.equal(get(synthesizer, "langfuse.observation.usage_details"), undefined);
+  assert.equal(get(synthesizer, "langfuse.observation.metadata.cost_usd"), "0");
+  assert.equal(get(synthesizer, "langfuse.observation.metadata.duration_ms"), "2");
 });
 
 test("the tracer posts to the OTLP endpoint with basic auth and never throws", async () => {

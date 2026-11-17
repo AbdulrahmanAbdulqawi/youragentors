@@ -18,7 +18,7 @@ import { retrieve } from "./retrieve.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { describeReview, describeReviewers, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenSet, runReviewGoldenSet } from "./review-golden.ts";
-import { createTracer } from "./trace.ts";
+import { createReviewTracer, createTracer } from "./trace.ts";
 
 const usage = `Usage: npm run devcrew -- <command>
 
@@ -88,7 +88,7 @@ async function main(argv: string[]): Promise<number> {
       await migrate(db);
       const started = new Date();
       const report = await runReviewGoldenSet(
-        { db, config, callModel: callClaude, embed: await createEmbedder(config.embedding) },
+        { db, config, callModel: callClaude, embed: await createEmbedder(config.embedding), tracer: createReviewTracer(config.langfuse) },
         golden,
         fixtureDir,
       );
@@ -152,6 +152,7 @@ async function main(argv: string[]): Promise<number> {
           db,
           config,
           callModel: callClaude,
+          tracer: createReviewTracer(config.langfuse),
           index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
         },
         change,
