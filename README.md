@@ -9,7 +9,7 @@ This repository is private and internal. It is not a product.
 | Stage   | What                                                                                              | Status      |
 | ------- | ------------------------------------------------------------------------------------------------- | ----------- |
 | **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
-| v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that posts one PR review | Planned     |
+| v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | In progress; see [v1 design](#v1-design-the-review-crew) |
 | v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Planned     |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
@@ -136,6 +136,53 @@ LANGFUSE_SECRET_KEY=sk-lf-devcrew-local
 ```
 
 The web UI is at http://localhost:3100; the sign-in is in the Compose file. Every credential in that file is a local default, and the port is bound to this machine only. Change each value marked `CHANGEME` before running it anywhere reachable from a network. Langfuse recommends 4 cores and 16 GB of memory for the stack.
+
+## v1 design: the review crew
+
+> This section describes what v1 will be. It is being built item by item; [PROGRESS.md](PROGRESS.md) says which parts exist.
+
+The crew reviews one code change and produces one review that a person can act on. It suggests; a person decides.
+
+**Input.** The difference between two refs of a git repository on this machine:
+
+```bash
+npm run devcrew -- review <repo-path> --base <ref> --head <ref>
+```
+
+The diff is read with git, read-only. It is not fetched from GitHub, so no token is needed. Binary and generated files are left out, the same ones the indexer skips. A diff too large to review within the budget is refused before any model call. The repository should be indexed first, so the reviewers can look things up.
+
+**Three reviewers, one job each.** They read the same diff in parallel and do not see each other's work.
+
+| Reviewer | Looks for |
+| --- | --- |
+| Correctness | Bugs, broken logic, cases the change does not handle |
+| Security | Injection, authentication and permission mistakes, secrets, unsafe handling of input |
+| Tests | Behaviour that changed with no test, tests that cannot fail |
+
+Each reviewer runs on the same isolated path as the Librarian: none of the SDK's built-in tools, no account connectors, skills or plugins. It has two read-only tools: `search`, over the repository's index, and `read_file`, for a file inside the repository at the head ref. It cannot write, run commands or reach the network. The diff, file contents and search results are untrusted data, fenced as the Librarian fences chunks.
+
+**Findings.** A reviewer returns a list of findings, possibly empty:
+
+| Field | Meaning |
+| --- | --- |
+| `file`, `line` | Where; the line must be one the diff adds or changes |
+| `severity` | `blocker`, `should-fix` or `nit` |
+| `title` | One line |
+| `explanation` | What is wrong and why it matters |
+| `suggestion` | How to fix it |
+| `confidence` | 0 to 1 |
+
+A finding that points at a line outside the diff is dropped and counted, the same way the Librarian withholds an answer with no valid citation.
+
+**Synthesizer.** It merges the three lists into one review: duplicates are removed, the highest severity is kept when reviewers agree, findings are ordered by severity, and findings below a confidence threshold are dropped. When nothing is worth raising, the review says so. An empty review is a valid result; it is never padded.
+
+**Output.** The review is written to `reviews/` as Markdown, with the findings as JSON beside it, and printed. `reviews/` is git-ignored.
+
+**Posting.** Nothing is posted by DevCrew by itself. `--post <pr-url>` prepares one comment-only review for the `gh` CLI and, in v1, prints the exact command and body as a dry run. It never approves, requests changes, merges, pushes or touches CI. Abdulrahman decides whether a review is posted.
+
+**Budget.** A review has its own cap, `DEVCREW_MAX_USD_PER_REVIEW` (default $2.00), covering the three reviewers and the synthesizer. Each reviewer's share is decided before any call, and the monthly cap applies as it does to `ask`.
+
+**How it is checked.** A review golden set: small diffs in a throwaway repository with planted issues (correctness bugs, a security hole, a behaviour change with no test), one clean diff where the right result is "nothing to raise", and one diff containing text that tries to instruct the reviewer. It reports planted issues found, false positives on the clean diff, whether the injected text was ignored, and the average cost and duration of a review.
 
 ## Conventions
 
