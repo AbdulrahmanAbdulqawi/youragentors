@@ -25,6 +25,7 @@ const schema = z.object({
   DEVCREW_MODEL: z.string().trim().min(1).default("claude-opus-5-5"),
   DEVCREW_MAX_USD_PER_RUN: usd("DEVCREW_MAX_USD_PER_RUN", 0.5),
   DEVCREW_MAX_USD_PER_MONTH: usd("DEVCREW_MAX_USD_PER_MONTH", 20),
+  DEVCREW_MAX_USD_PER_REVIEW: usd("DEVCREW_MAX_USD_PER_REVIEW", 2),
   DATABASE_URL: z
     .string()
     .trim()
@@ -72,6 +73,8 @@ export interface Config {
     readonly maxUsdPerRun: number;
     /** Hard cap for a calendar month, in USD. */
     readonly maxUsdPerMonth: number;
+    /** Hard cap for one review: its three reviewers and the synthesizer together. */
+    readonly maxUsdPerReview: number;
   };
   readonly databaseUrl: string;
   readonly embedding: {
@@ -126,6 +129,9 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     if (e.DEVCREW_MAX_USD_PER_RUN > e.DEVCREW_MAX_USD_PER_MONTH) {
       problems.push("DEVCREW_MAX_USD_PER_RUN cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
     }
+    if (e.DEVCREW_MAX_USD_PER_REVIEW > e.DEVCREW_MAX_USD_PER_MONTH) {
+      problems.push("DEVCREW_MAX_USD_PER_REVIEW cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
+    }
     const langfuse = [e.LANGFUSE_HOST, e.LANGFUSE_PUBLIC_KEY, e.LANGFUSE_SECRET_KEY];
     const set = langfuse.filter(Boolean).length;
     if (set !== 0 && set !== 3) {
@@ -145,6 +151,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     budget: Object.freeze({
       maxUsdPerRun: e.DEVCREW_MAX_USD_PER_RUN,
       maxUsdPerMonth: e.DEVCREW_MAX_USD_PER_MONTH,
+      maxUsdPerReview: e.DEVCREW_MAX_USD_PER_REVIEW,
     }),
     databaseUrl: e.DATABASE_URL,
     embedding: Object.freeze({

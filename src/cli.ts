@@ -6,12 +6,15 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { callClaude, ModelError } from "./agent.ts";
 import { ask, BudgetError } from "./ask.ts";
+import { spentThisMonth } from "./budget.ts";
 import { ConfigError, loadConfig, redactConfig } from "./config.ts";
 import { connect, migrate } from "./db.ts";
+import { DiffError, readChange } from "./diff.ts";
 import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
+import { describeReview, prepareReview } from "./review.ts";
 import { createTracer } from "./trace.ts";
 
 const usage = `Usage: npm run devcrew -- <command>
@@ -28,6 +31,9 @@ Commands:
                                   citations. Says "I don't know" when the index does not hold the answer.
   golden [file]                   Run a golden set (default golden/aama.json) through ask and report the
                                   score and the average cost per question. Details go to golden/results/.
+  review <path> --base <ref> --head <ref> [--show-diff]
+                                  Read what <head> changes since it diverged from <base> in a local git
+                                  repository, and plan the review's budget. (Reviewers: not built yet.)
 `;
 
 class UsageError extends Error {}
@@ -39,6 +45,9 @@ async function main(argv: string[]): Promise<number> {
     options: {
       name: { type: "string" },
       full: { type: "boolean", default: false },
+      base: { type: "string" },
+      head: { type: "string" },
+      "show-diff": { type: "boolean", default: false },
       limit: { type: "string", default: "8" },
       help: { type: "boolean", short: "h" },
     },
@@ -53,6 +62,33 @@ async function main(argv: string[]): Promise<number> {
   if (command === "config") {
     console.log(JSON.stringify(redactConfig(loadConfig()), null, 2));
     return 0;
+  }
+
+  if (command === "review") {
+    const [repoPath] = rest;
+    if (!repoPath || !values.base || !values.head) {
+      throw new UsageError("review needs a repository path, --base <ref> and --head <ref>");
+    }
+    const config = loadConfig();
+    // Reading the change needs neither the database nor a model.
+    const change = await readChange(repoPath, values.base, values.head);
+    if (change.files.length === 0) {
+      console.log(describeReview(config, change, undefined));
+      return 0;
+    }
+    const db = connect(config.databaseUrl);
+    try {
+      await migrate(db);
+      const prepared = prepareReview(config, change, await spentThisMonth(db));
+      console.log(describeReview(config, change, prepared));
+      if (values["show-diff"]) console.log(`\n${prepared.rendered}`);
+      console.log(
+        "\nREVIEW_PLANNED The reviewers are not built yet (v1 items 3 to 5): nothing was sent to a model.",
+      );
+      return 0;
+    } finally {
+      await db.end();
+    }
   }
 
   if (command === "index" || command === "search" || command === "ask" || command === "golden") {
@@ -160,7 +196,10 @@ try {
   } else {
     // One line starting with ERROR, so a log monitor can catch any failure.
     const expected =
-      error instanceof ConfigError || error instanceof BudgetError || error instanceof ModelError;
+      error instanceof ConfigError ||
+      error instanceof BudgetError ||
+      error instanceof ModelError ||
+      error instanceof DiffError;
     const message = expected ? error.message : ((error as Error).stack ?? String(error));
     console.error(`ERROR ${message}`);
     process.exitCode = 1;

@@ -64,17 +64,30 @@ export async function readRepo(root: string): Promise<RepoInfo> {
 
 export type SkipReason = "extension" | "generated" | "too large" | "binary" | "unreadable";
 
+/**
+ * Why a path is left out by its name alone, without reading it: a binary or
+ * lock-file extension, or generated source. The indexer and the diff reader
+ * both use this, so a review never covers a file the index would not hold.
+ */
+export function skippedByName(file: string): "extension" | "generated" | undefined {
+  const lower = file.toLowerCase();
+  const name = lower.slice(lower.lastIndexOf("/") + 1);
+  if (SKIPPED_NAMES.has(name) || [...SKIPPED_EXTENSIONS].some((ext) => lower.endsWith(ext))) {
+    return "extension";
+  }
+  return GENERATED.test(lower) ? "generated" : undefined;
+}
+
+/** Run a read-only git command in a repository. No shell is involved. */
+export const gitRead = git;
+
 /** The file's text, or the reason it is not indexed. */
 export async function readTextFile(
   root: string,
   file: string,
 ): Promise<{ text: string } | { skipped: SkipReason }> {
-  const lower = file.toLowerCase();
-  const name = lower.slice(lower.lastIndexOf("/") + 1);
-  if (SKIPPED_NAMES.has(name) || [...SKIPPED_EXTENSIONS].some((ext) => lower.endsWith(ext))) {
-    return { skipped: "extension" };
-  }
-  if (GENERATED.test(lower)) return { skipped: "generated" };
+  const byName = skippedByName(file);
+  if (byName) return { skipped: byName };
   const full = path.join(root, file);
   try {
     if ((await stat(full)).size > MAX_FILE_BYTES) return { skipped: "too large" };
