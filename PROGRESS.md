@@ -2,7 +2,7 @@
 
 **Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 15:56): stages 1 to 3 merged into `main` on this machine (12 commits ahead of GitHub, not pushed); small-steps tasks 9 and 10 done on branch `stage-4-model-per-reviewer`, which finishes the small-steps list. Sonnet for the tests reviewer failed the real-change set; nothing was switched (`.env` has no reviewer models). Spend this month: about $26.97 in the run log (task 6 added $1.18, task 8 $1.04, task 10 $1.19), of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
-**Next:** task 10 of [Next: small steps](#next-small-steps) at the end of this file.
+**Next:** the ten small steps are done. Next is choosing what to break into small tasks from "Later" in [Next: small steps](#next-small-steps).
 
 ## v1 summary: the review crew
 
