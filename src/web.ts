@@ -1,0 +1,585 @@
+// The local screen: a small HTTP server over the same functions the CLI
+// calls, plus the static page in web/. No framework and no new dependency.
+//
+// It has no sign-in, so it is only for the loopback address. Every request
+// must name this server in its Host header, and every request that changes
+// something or spends money must come from this server's own page (Origin)
+// and carry JSON: another site open in the same browser cannot start a
+// review, and a rebinding DNS name cannot read the answers.
+//
+// Like the rest of DevCrew it is suggest-only: it reads repositories, and
+// the only things it writes are the index, the run log and the decisions a
+// person records about findings.
+
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import path from "node:path";
+import type { CallModel } from "./agent.ts";
+import { BudgetError, spentThisMonth } from "./budget.ts";
+import { type Config, ConfigError } from "./config.ts";
+import type { Db } from "./db.ts";
+import { DiffError, readChange } from "./diff.ts";
+import type { Embedder } from "./embed.ts";
+import { indexRepo } from "./indexer.ts";
+import { gitRead } from "./repo.ts";
+import { prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
+import { readFileAtCommit } from "./review-tools.ts";
+import type { Finding, ReviewerResult } from "./reviewer.ts";
+import { type Issue, renderReview, synthesize } from "./synthesize.ts";
+import type { ReviewTracer } from "./trace.ts";
+
+/** What a person can decide about a finding. DevCrew acts on none of them. */
+export const CHOICES = ["copied", "fixed", "not_a_problem", "later"] as const;
+export type Choice = (typeof CHOICES)[number];
+
+export interface WebDeps {
+  db: Db;
+  config: Config;
+  callModel: CallModel;
+  /** Loads the embedding model; called once, when a job first needs it. */
+  loadEmbedder: () => Promise<Embedder>;
+  tracer?: ReviewTracer;
+  /** The directory holding index.html, app.js and app.css. */
+  staticDir: string;
+}
+
+/** A refusal with the HTTP status to send. The message is shown to the person. */
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/**
+ * Whether a request may be served at all. Returns the reason it may not.
+ * `allowedHosts` are the host:port names this server answers to.
+ */
+export function refusal(
+  method: string,
+  headers: { host?: string; origin?: string; "content-type"?: string },
+  allowedHosts: readonly string[],
+): string | undefined {
+  if (!headers.host || !allowedHosts.includes(headers.host.toLowerCase())) {
+    return "this server only answers to its own local address";
+  }
+  if (method === "GET" || method === "HEAD") return undefined;
+  if (method !== "POST") return "only GET and POST are supported";
+  if (!headers.origin || !allowedHosts.some((host) => headers.origin === `http://${host}`)) {
+    return "changes are only accepted from this server's own page";
+  }
+  if (!(headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
+    return "changes must be sent as JSON";
+  }
+  return undefined;
+}
+
+/** A `runs` row of kind "review", as the database returns it. */
+export interface ReviewRow {
+  id: string | number;
+  repo: string | null;
+  started_at: Date | string;
+  duration_ms: number;
+  cost_usd: string | number;
+  ok: boolean;
+  detail: {
+    repoRoot?: string;
+    base?: string;
+    head?: string;
+    baseCommit?: string;
+    headCommit?: string;
+    files?: number;
+    added?: number;
+    deleted?: number;
+    model?: string;
+    review?: { issues?: Issue[] };
+    reviewers?: Array<{ reviewer: string; ok: boolean; error?: string; findings?: Finding[] }>;
+  };
+}
+
+const key = (file: string, line: number): string => `${file}:${line}`;
+
+/**
+ * A stored review as the screen shows it: the issues that were in the review,
+ * the findings left out for low confidence (shown, never hidden), and what
+ * the person has decided so far.
+ */
+export function reviewView(row: ReviewRow, minConfidence: number, decisions: Record<string, Choice> = {}) {
+  const { detail } = row;
+  const issues = detail.review?.issues ?? [];
+  const inReview = new Set(issues.map((issue) => key(issue.file, issue.line)));
+  const findings = (detail.reviewers ?? []).flatMap((r) => r.findings ?? []);
+  const unsure = synthesize(findings, minConfidence)
+    .leftOut.filter((l) => l.reason === "low confidence" && !inReview.has(key(l.finding.file, l.finding.line)))
+    .map((l) => l.finding);
+  const count = (severity: string) => issues.filter((issue) => issue.severity === severity).length;
+  return {
+    id: Number(row.id),
+    project: row.repo ?? path.basename(detail.repoRoot ?? "") ?? "",
+    base: detail.base ?? "",
+    head: detail.head ?? "",
+    startedAt: new Date(row.started_at).toISOString(),
+    durationMs: row.duration_ms,
+    costUsd: Number(row.cost_usd),
+    ok: row.ok,
+    files: detail.files ?? 0,
+    added: detail.added ?? 0,
+    deleted: detail.deleted ?? 0,
+    counts: { blocker: count("blocker"), shouldFix: count("should-fix"), nit: count("nit"), unsure: unsure.length },
+    reviewers: (detail.reviewers ?? []).map((r) => ({
+      reviewer: r.reviewer,
+      ok: r.ok,
+      error: r.ok ? undefined : r.error,
+      findings: (r.findings ?? []).length,
+    })),
+    issues,
+    unsure,
+    decisions,
+  };
+}
+
+interface Job {
+  id: string;
+  kind: "review" | "refresh";
+  project: string;
+  state: "running" | "done" | "failed";
+  /** One line for the person: what is happening, or what went wrong. */
+  message: string;
+  startedAt: string;
+  /** The review's run id, once it has finished. */
+  reviewId?: number;
+}
+
+const json = (response: ServerResponse, status: number, body: unknown): void => {
+  response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  response.end(JSON.stringify(body));
+};
+
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > 64 * 1024) throw new HttpError(413, "The request is too large.");
+    chunks.push(chunk as Buffer);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+  } catch {
+    throw new HttpError(400, "The request is not valid JSON.");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new HttpError(400, "The request must be a JSON object.");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+const text = (body: Record<string, unknown>, name: string): string => {
+  const value = body[name];
+  if (typeof value !== "string" || value.trim() === "" || value.length > 400) {
+    throw new HttpError(400, `"${name}" is missing.`);
+  }
+  return value.trim();
+};
+
+/** A git ref a person typed or picked. Never starts with "-", so it cannot be read as an option. */
+const ref = (body: Record<string, unknown>, name: string): string => {
+  const value = text(body, name);
+  if (value.startsWith("-") || /[\s\0]/.test(value)) throw new HttpError(400, `"${name}" is not a branch name.`);
+  return value;
+};
+
+const STATIC: Record<string, { file: string; type: string }> = {
+  "/": { file: "index.html", type: "text/html; charset=utf-8" },
+  "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+};
+
+const SECURITY_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; " +
+    "font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self'; base-uri 'none'; " +
+    "form-action 'none'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+};
+
+/** The request handler, and the jobs it runs. One job at a time: they share the budget and the CPU. */
+export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
+  const { db, config } = deps;
+  const jobs = new Map<string, Job>();
+  let embedder: Promise<Embedder> | undefined;
+  const embed = (): Promise<Embedder> => (embedder ??= deps.loadEmbedder());
+
+  const running = (): Job | undefined => [...jobs.values()].find((job) => job.state === "running");
+
+  function start(kind: Job["kind"], project: string, message: string, work: (job: Job) => Promise<void>): Job {
+    const busy = running();
+    if (busy) {
+      throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
+    }
+    const job: Job = {
+      id: randomBytes(6).toString("hex"),
+      kind,
+      project,
+      state: "running",
+      message,
+      startedAt: new Date().toISOString(),
+    };
+    jobs.set(job.id, job);
+    work(job).then(
+      () => {
+        job.state = "done";
+      },
+      (error: unknown) => {
+        job.state = "failed";
+        job.message = error instanceof Error ? error.message : String(error);
+      },
+    );
+    return job;
+  }
+
+  async function project(name: string): Promise<{ name: string; root: string }> {
+    const found = await db.query("SELECT name, root FROM repos WHERE name = $1", [name]);
+    if (found.rowCount === 0) throw new HttpError(404, `There is no project called "${name}".`);
+    return found.rows[0];
+  }
+
+  async function reviewRow(id: string): Promise<ReviewRow> {
+    if (!/^\d{1,15}$/.test(id)) throw new HttpError(404, "There is no such review.");
+    const found = await db.query(
+      "SELECT id, repo, started_at, duration_ms, cost_usd, ok, detail FROM runs WHERE id = $1 AND kind = 'review'",
+      [id],
+    );
+    if (found.rowCount === 0) throw new HttpError(404, "There is no such review.");
+    return found.rows[0];
+  }
+
+  async function decisionsFor(ids: number[]): Promise<Map<number, Record<string, Choice>>> {
+    const out = new Map<number, Record<string, Choice>>();
+    if (ids.length === 0) return out;
+    const found = await db.query("SELECT run_id, file, line, choice FROM review_decisions WHERE run_id = ANY($1)", [ids]);
+    for (const row of found.rows) {
+      const id = Number(row.run_id);
+      const forRun = out.get(id) ?? {};
+      forRun[key(row.file, row.line)] = row.choice;
+      out.set(id, forRun);
+    }
+    return out;
+  }
+
+  const routes: Array<{
+    method: "GET" | "POST";
+    pattern: RegExp;
+    run: (match: RegExpMatchArray, request: IncomingMessage, url: URL) => Promise<unknown>;
+  }> = [
+    {
+      method: "GET",
+      pattern: /^\/api\/status$/,
+      run: async () => ({
+        spentUsd: await spentThisMonth(db),
+        capUsd: config.budget.maxUsdPerMonth,
+        reviewCapUsd: config.budget.maxUsdPerReview,
+        auth: config.auth.mode,
+        model: config.model,
+        job: running() ?? null,
+      }),
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/jobs\/([0-9a-f]{12})$/,
+      run: async (match) => {
+        const job = jobs.get(match[1]!);
+        if (!job) throw new HttpError(404, "There is no such job.");
+        return job;
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/projects$/,
+      run: async () => {
+        const found = await db.query(
+          `SELECT r.name, r.root, r.commit_sha, r.file_count, r.indexed_at,
+                  (SELECT count(*) FROM runs WHERE kind = 'review' AND repo = r.name) AS reviews
+             FROM repos r ORDER BY r.name`,
+        );
+        return Promise.all(
+          found.rows.map(async (row) => {
+            // Up to date means: the commit that was read is still the one checked out.
+            let head: string | undefined;
+            try {
+              head = (await gitRead(row.root, ["rev-parse", "HEAD"])).trim();
+            } catch {
+              head = undefined;
+            }
+            return {
+              name: row.name,
+              root: row.root,
+              files: row.file_count,
+              refreshedAt: new Date(row.indexed_at).toISOString(),
+              reviews: Number(row.reviews),
+              state: head === undefined ? "missing" : head === row.commit_sha ? "current" : "stale",
+            };
+          }),
+        );
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/projects$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const root = path.resolve(text(body, "path"));
+        const name = (typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : path.basename(root)).toLowerCase();
+        if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) {
+          throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
+        }
+        try {
+          await gitRead(root, ["rev-parse", "--git-dir"]);
+        } catch {
+          throw new HttpError(400, `${root} is not a git repository on this computer.`);
+        }
+        return start("refresh", name, "Reading the project for the first time. This can take several minutes.", async (job) => {
+          await indexRepo(db, await embed(), config, root, name, { log: (line) => void (job.message = line) });
+          job.message = "The project is ready.";
+        });
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/refresh$/,
+      run: async (match) => {
+        const { name, root } = await project(decodeURIComponent(match[1]!));
+        return start("refresh", name, "Looking for files that changed.", async (job) => {
+          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => void (job.message = line) });
+          job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.`;
+        });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/projects\/([^/]+)\/branches$/,
+      run: async (match) => {
+        const { root } = await project(decodeURIComponent(match[1]!));
+        let list: string;
+        let current: string;
+        try {
+          list = await gitRead(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"]);
+          current = (await gitRead(root, ["branch", "--show-current"])).trim();
+        } catch {
+          // Indexed from somewhere else (a container mount, a folder since moved).
+          throw new HttpError(400, `This project's folder (${root}) cannot be read on this computer. Add it again from Projects.`);
+        }
+        return { branches: list.split("\n").map((b) => b.trim()).filter(Boolean).slice(0, 200), current };
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/plan$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const { root } = await project(text(body, "project"));
+        const change = await readChange(root, ref(body, "base"), ref(body, "head"));
+        if (change.files.length === 0) return { empty: true, skipped: change.skipped.length };
+        const prepared = prepareReview(config, change, await spentThisMonth(db));
+        return {
+          empty: false,
+          files: change.files.length,
+          added: change.added,
+          deleted: change.deleted,
+          skipped: change.skipped.length,
+          worstCaseUsd: prepared.plan.worstCaseUsd,
+          toolCalls: prepared.plan.toolCalls,
+          toolCallsMax: REVIEW_TOOL_CALLS,
+        };
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/reviews$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const { name, root } = await project(text(body, "project"));
+        const base = ref(body, "base");
+        const head = ref(body, "head");
+        // Read and size the change before the job starts, so a change that is
+        // empty or over the budget is refused at once, with nothing spent.
+        const change = await readChange(root, base, head);
+        if (change.files.length === 0) throw new HttpError(400, "That change has nothing to review.");
+        prepareReview(config, change, await spentThisMonth(db));
+        return start("review", name, "The three reviewers are reading the change.", async (job) => {
+          await runReview(
+            { db, config, callModel: deps.callModel, tracer: deps.tracer, index: { repo: name, embed: await embed() } },
+            change,
+          );
+          const logged = await db.query(
+            "SELECT id FROM runs WHERE kind = 'review' AND detail->>'headCommit' = $1 ORDER BY id DESC LIMIT 1",
+            [change.headCommit],
+          );
+          job.reviewId = Number(logged.rows[0]?.id);
+          job.message = "The review is ready.";
+        });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/reviews$/,
+      run: async () => {
+        const found = await db.query(
+          `SELECT id, repo, started_at, duration_ms, cost_usd, ok, detail
+             FROM runs WHERE kind = 'review' ORDER BY id DESC LIMIT 50`,
+        );
+        const rows: ReviewRow[] = found.rows;
+        const decided = await decisionsFor(rows.map((row) => Number(row.id)));
+        return rows.map((row) => {
+          const view = reviewView(row, config.review.minConfidence, decided.get(Number(row.id)));
+          // The list needs the numbers, not the findings.
+          const { issues, unsure, ...summary } = view;
+          return { ...summary, toDecide: issues.length + unsure.length, decided: Object.keys(view.decisions).length };
+        });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/reviews\/(\d+)$/,
+      run: async (match) => {
+        const row = await reviewRow(match[1]!);
+        const decided = await decisionsFor([Number(row.id)]);
+        return reviewView(row, config.review.minConfidence, decided.get(Number(row.id)));
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/reviews\/(\d+)\/decisions$/,
+      run: async (match, request) => {
+        const row = await reviewRow(match[1]!);
+        const body = await readJson(request);
+        const file = text(body, "file");
+        const line = body.line;
+        const choice = body.choice;
+        if (!CHOICES.includes(choice as Choice)) throw new HttpError(400, "That is not one of the choices.");
+        const view = reviewView(row, config.review.minConfidence);
+        const known = [...view.issues, ...view.unsure].some((f) => f.file === file && f.line === line);
+        if (!known) throw new HttpError(400, "That finding is not part of this review.");
+        await db.query(
+          `INSERT INTO review_decisions (run_id, file, line, choice) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (run_id, file, line) DO UPDATE SET choice = EXCLUDED.choice, decided_at = now()`,
+          [view.id, file, line, choice],
+        );
+        return { ok: true };
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/reviews\/(\d+)\/code$/,
+      run: async (match, _request, url) => {
+        const row = await reviewRow(match[1]!);
+        const file = url.searchParams.get("file") ?? "";
+        const line = Number(url.searchParams.get("line"));
+        const { repoRoot, headCommit } = row.detail;
+        if (!repoRoot || !headCommit || !Number.isInteger(line) || line < 1) {
+          throw new HttpError(400, "The code for that finding cannot be shown.");
+        }
+        // The same guarded reader the reviewers use: inside the repository,
+        // at the reviewed commit, never a symlink or a path with "..".
+        const read = await readFileAtCommit(repoRoot, headCommit, file, {
+          startLine: Math.max(1, line - 4),
+          endLine: line + 4,
+          maxBytes: 6000,
+          boundary: "code",
+        });
+        if (!read.ok) throw new HttpError(400, read.text);
+        // Without the fence that marks it as untrusted data for a model: a person is reading it.
+        const lines = read.text.split("\n").filter((l) => !/^<\/?file-code[\s>]/.test(l));
+        return { file, line, text: lines.join("\n") };
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/reviews\/(\d+)\/markdown$/,
+      run: async (match) => {
+        const row = await reviewRow(match[1]!);
+        const { detail } = row;
+        const reviewers = (detail.reviewers ?? []) as unknown as ReviewerResult[];
+        const markdown = renderReview(
+          synthesize(reviewers.flatMap((r) => r.findings ?? []), config.review.minConfidence),
+          {
+            base: detail.base ?? "",
+            head: detail.head ?? "",
+            baseCommit: detail.baseCommit ?? "",
+            headCommit: detail.headCommit ?? "",
+            files: detail.files ?? 0,
+            added: detail.added ?? 0,
+            deleted: detail.deleted ?? 0,
+            skipped: [],
+            reviewers,
+            model: detail.model ?? config.model,
+          },
+        );
+        return { markdown };
+      },
+    },
+  ];
+
+  return async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.setHeader(name, value);
+    const method = request.method ?? "GET";
+    const url = new URL(request.url ?? "/", "http://local");
+    try {
+      const why = refusal(method, request.headers as Record<string, string | undefined>, allowedHosts);
+      if (why) throw new HttpError(403, `Refused: ${why}.`);
+
+      const asset = method === "GET" ? STATIC[url.pathname] : undefined;
+      if (asset) {
+        const body = await readFile(path.join(deps.staticDir, asset.file));
+        response.writeHead(200, { "Content-Type": asset.type, "Cache-Control": "no-cache" });
+        response.end(body);
+        return;
+      }
+      for (const route of routes) {
+        const match = route.method === method ? url.pathname.match(route.pattern) : null;
+        if (match) {
+          json(response, 200, await route.run(match, request, url));
+          return;
+        }
+      }
+      throw new HttpError(404, "There is nothing at that address.");
+    } catch (error) {
+      // A refusal the person can act on: a bad branch, a change over the
+      // budget, a missing credential. Anything else is a fault, said loudly.
+      const expected =
+        error instanceof HttpError || error instanceof DiffError || error instanceof BudgetError || error instanceof ConfigError;
+      const status = error instanceof HttpError ? error.status : expected ? 400 : 500;
+      if (!expected) console.error("[web]", error);
+      json(response, status, { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+}
+
+/** Starts the screen. Resolves once it is listening. */
+export async function serve(deps: WebDeps): Promise<{ server: Server; url: string }> {
+  const { host, port } = deps.config.web;
+  const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  if (!loopback) {
+    // Not refused: a container has to listen on all interfaces to be
+    // reachable through a published port. But it must be said.
+    console.error(
+      `[web] WARNING: listening on ${host}, not on the loopback address. The screen has no sign-in: ` +
+        "anyone who can reach this address can start reviews and read their results.",
+    );
+  }
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, resolve);
+  });
+  const address = server.address();
+  const actualPort = typeof address === "object" && address ? address.port : port;
+  const allowedHosts = [...new Set([`127.0.0.1:${actualPort}`, `localhost:${actualPort}`, `${host}:${actualPort}`])];
+  const handle = createApp(deps, allowedHosts);
+  server.on("request", (request, response) => void handle(request, response));
+  return { server, url: `http://localhost:${actualPort}` };
+}

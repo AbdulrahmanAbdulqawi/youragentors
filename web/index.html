@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DevCrew</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/review">DevCrew<span class="dot">.</span></a>
+  <nav aria-label="Main" class="nav">
+    <a href="#/review" data-nav="review">Review</a>
+    <a href="#/projects" data-nav="projects">Projects</a>
+    <a href="#/history" data-nav="history">History</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="spend" id="spend" aria-live="polite"></div>
+  <a class="btn dark" href="#/review">New review</a>
+</header>
+<main id="view" class="view" aria-live="polite"></main>
+<noscript>DevCrew's screen needs JavaScript.</noscript>
+<script src="/app.js"></script>
+</body>
+</html>

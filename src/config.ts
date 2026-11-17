@@ -55,6 +55,13 @@ const schema = z.object({
     .min(0, "DEVCREW_MAX_SEARCHES must be between 0 and 6")
     .max(6, "DEVCREW_MAX_SEARCHES must be between 0 and 6")
     .default(3),
+  DEVCREW_WEB_HOST: z.string().trim().min(1).default("127.0.0.1"),
+  DEVCREW_WEB_PORT: z.coerce
+    .number({ error: "DEVCREW_WEB_PORT must be a number" })
+    .int("DEVCREW_WEB_PORT must be a whole number")
+    .min(1, "DEVCREW_WEB_PORT must be between 1 and 65535")
+    .max(65535, "DEVCREW_WEB_PORT must be between 1 and 65535")
+    .default(4400),
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
@@ -105,6 +112,12 @@ export interface Config {
   readonly review: {
     /** Findings a reviewer is less sure of than this are left out of the review. */
     readonly minConfidence: number;
+  };
+  /** Where the local screen (the serve command) listens. */
+  readonly web: {
+    /** Keep this on the loopback address: the screen has no sign-in. */
+    readonly host: string;
+    readonly port: number;
   };
   /** Undefined when tracing is not configured. */
   readonly langfuse?: {
@@ -173,6 +186,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxSearches: e.DEVCREW_MAX_SEARCHES,
     }),
     review: Object.freeze({ minConfidence: e.DEVCREW_REVIEW_MIN_CONFIDENCE }),
+    web: Object.freeze({ host: e.DEVCREW_WEB_HOST, port: e.DEVCREW_WEB_PORT }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY
         ? Object.freeze({

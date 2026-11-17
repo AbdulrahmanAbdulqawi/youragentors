@@ -1,0 +1,226 @@
+// The screen's server: who it answers, what a stored review looks like on
+// the screen, and that a decision is recorded only for a real finding.
+
+import assert from "node:assert/strict";
+import { createServer, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { parseConfig } from "./config.ts";
+import type { Db } from "./db.ts";
+import { createApp, refusal, type ReviewRow, reviewView } from "./web.ts";
+
+const hosts = ["127.0.0.1:4400", "localhost:4400"];
+
+test("only requests addressed to this server are answered", () => {
+  assert.equal(refusal("GET", { host: "localhost:4400" }, hosts), undefined);
+  assert.equal(refusal("GET", { host: "LOCALHOST:4400" }, hosts), undefined);
+  // A rebinding name, another port, or no Host at all.
+  assert.match(refusal("GET", { host: "evil.example:4400" }, hosts)!, /own local address/);
+  assert.match(refusal("GET", { host: "localhost:9999" }, hosts)!, /own local address/);
+  assert.match(refusal("GET", {}, hosts)!, /own local address/);
+});
+
+test("a change must come from this server's own page, as JSON", () => {
+  const ok = { host: "localhost:4400", origin: "http://localhost:4400", "content-type": "application/json" };
+  assert.equal(refusal("POST", ok, hosts), undefined);
+  assert.equal(refusal("POST", { ...ok, "content-type": "application/json; charset=utf-8" }, hosts), undefined);
+  // Another site in the same browser: its form or fetch carries its own Origin, or none.
+  assert.match(refusal("POST", { ...ok, origin: "https://evil.example" }, hosts)!, /own page/);
+  assert.match(refusal("POST", { ...ok, origin: undefined }, hosts)!, /own page/);
+  assert.match(refusal("POST", { ...ok, origin: "http://localhost:4400.evil.example" }, hosts)!, /own page/);
+  // A plain HTML form cannot send JSON, so this stops it even with a forged-looking origin.
+  assert.match(refusal("POST", { ...ok, "content-type": "text/plain" }, hosts)!, /JSON/);
+  assert.match(refusal("DELETE", ok, hosts)!, /only GET and POST/);
+});
+
+const finding = (over: Record<string, unknown> = {}) => ({
+  reviewer: "tests",
+  file: "src/users.js",
+  line: 5,
+  severity: "should-fix",
+  title: "No test for the lookup",
+  explanation: "The new branch is never run by a test.",
+  suggestion: "Add one.",
+  confidence: 0.85,
+  ...over,
+});
+
+const row = (): ReviewRow =>
+  ({
+    id: "41",
+    repo: null,
+    started_at: "2026-11-17T10:43:00.000Z",
+    duration_ms: 29881,
+    cost_usd: "0.678000",
+    ok: true,
+    detail: {
+      repoRoot: "C:\\code\\ReelHub",
+      base: "dev",
+      head: "feature/links",
+      headCommit: "d0e9ea2",
+      files: 11,
+      added: 652,
+      deleted: 26,
+      review: {
+        issues: [
+          {
+            file: "src/users.js",
+            line: 5,
+            severity: "should-fix",
+            confidence: 0.85,
+            title: "No test for the lookup",
+            reviewers: ["tests"],
+            notes: [],
+          },
+        ],
+      },
+      reviewers: [
+        { reviewer: "correctness", ok: true, findings: [finding({ reviewer: "correctness", line: 9, severity: "nit", title: "Audio may fail", confidence: 0.45 })] },
+        { reviewer: "security", ok: false, error: "over the cap", findings: [] },
+        { reviewer: "tests", ok: true, findings: [finding()] },
+      ],
+    },
+  }) as unknown as ReviewRow;
+
+test("a stored review shows its issues, and the unsure findings instead of hiding them", () => {
+  const view = reviewView(row(), 0.5, { "src/users.js:5": "fixed" });
+  assert.equal(view.id, 41);
+  assert.equal(view.project, "ReelHub", "falls back to the folder name when the run has no repo");
+  assert.equal(view.costUsd, 0.678);
+  assert.deepEqual(view.issues.map((i) => i.title), ["No test for the lookup"]);
+  assert.deepEqual(view.unsure.map((f) => [f.title, f.confidence]), [["Audio may fail", 0.45]]);
+  assert.deepEqual(view.counts, { blocker: 0, shouldFix: 1, nit: 0, unsure: 1 });
+  assert.deepEqual(view.reviewers, [
+    { reviewer: "correctness", ok: true, error: undefined, findings: 1 },
+    { reviewer: "security", ok: false, error: "over the cap", findings: 0 },
+    { reviewer: "tests", ok: true, error: undefined, findings: 1 },
+  ]);
+  assert.deepEqual(view.decisions, { "src/users.js:5": "fixed" });
+});
+
+// ---- the server itself, with a fake database -------------------------------
+
+const queries: { sql: string; params: unknown[] }[] = [];
+const db = {
+  query: async (sql: string, params: unknown[] = []) => {
+    queries.push({ sql, params });
+    if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
+    if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
+    if (sql.includes("sum(cost_usd)") || sql.includes("SUM(cost_usd)")) return { rowCount: 1, rows: [{ spent: "21.74", sum: "21.74", total: "21.74" }] };
+    return { rowCount: 0, rows: [] };
+  },
+} as unknown as Db;
+
+const server = createServer();
+let port = 0;
+
+before(async () => {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  port = (server.address() as AddressInfo).port;
+  const handle = createApp(
+    {
+      db,
+      config: parseConfig({ DATABASE_URL: "postgres://unused", DEVCREW_AUTH: "subscription" }),
+      callModel: async () => {
+        throw new Error("no model call in these tests");
+      },
+      loadEmbedder: async () => {
+        throw new Error("no embedder in these tests");
+      },
+      staticDir: path.join(import.meta.dirname, "..", "web"),
+    },
+    [`127.0.0.1:${port}`],
+  );
+  server.on("request", (request, response) => void handle(request, response));
+});
+
+after(() => server.close());
+
+/** A request with exact control of the headers, which fetch does not give. */
+function call(
+  method: string,
+  url: string,
+  options: { host?: string; origin?: string; body?: unknown; type?: string } = {},
+): Promise<{ status: number; headers: Record<string, unknown>; text: string }> {
+  return new Promise((resolve, reject) => {
+    const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+    const request = httpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        path: url,
+        method,
+        headers: {
+          Host: options.host ?? `127.0.0.1:${port}`,
+          ...(options.origin ? { Origin: options.origin } : {}),
+          ...(body ? { "Content-Type": options.type ?? "application/json", "Content-Length": Buffer.byteLength(body) } : {}),
+        },
+      },
+      (response) => {
+        let text = "";
+        response.on("data", (chunk) => (text += chunk));
+        response.on("end", () => resolve({ status: response.statusCode ?? 0, headers: response.headers, text }));
+      },
+    );
+    request.on("error", reject);
+    request.end(body);
+  });
+}
+
+test("the page is served with a policy that allows no inline script", async () => {
+  const page = await call("GET", "/");
+  assert.equal(page.status, 200);
+  assert.match(page.text, /<script src="\/app\.js"><\/script>/);
+  assert.doesNotMatch(page.text, /<script>|style="/, "nothing inline: the policy would block it");
+  assert.match(String(page.headers["content-security-policy"]), /script-src 'self'/);
+  assert.equal((await call("GET", "/app.js")).status, 200);
+  // Only the three named files exist; a path is never joined to the folder.
+  assert.equal((await call("GET", "/../package.json")).status, 404);
+  assert.equal((await call("GET", "/app.js/../../.env")).status, 404);
+});
+
+test("a request with another Host is refused before anything else", async () => {
+  const refused = await call("GET", "/api/reviews/41", { host: "evil.example" });
+  assert.equal(refused.status, 403);
+  assert.match(JSON.parse(refused.text).error, /own local address/);
+});
+
+test("a review is returned as the screen shows it; an unknown one is a 404", async () => {
+  const found = await call("GET", "/api/reviews/41");
+  assert.equal(found.status, 200);
+  assert.equal(JSON.parse(found.text).unsure[0].title, "Audio may fail");
+  assert.equal((await call("GET", "/api/reviews/42")).status, 404);
+  assert.equal((await call("GET", "/api/reviews/41;drop")).status, 404);
+});
+
+test("a decision is recorded for a finding of that review, and for nothing else", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const decide = (body: unknown, from = origin) => call("POST", "/api/reviews/41/decisions", { origin: from, body });
+
+  queries.length = 0;
+  const saved = await decide({ file: "src/users.js", line: 5, choice: "fixed" });
+  assert.equal(saved.status, 200, saved.text);
+  const insert = queries.find((q) => q.sql.includes("INSERT INTO review_decisions"));
+  assert.deepEqual(insert?.params, [41, "src/users.js", 5, "fixed"]);
+
+  // The unsure finding can be decided too.
+  assert.equal((await decide({ file: "src/users.js", line: 9, choice: "later" })).status, 200);
+
+  queries.length = 0;
+  assert.equal((await decide({ file: "src/users.js", line: 5, choice: "merge it" })).status, 400);
+  assert.equal((await decide({ file: "src/other.js", line: 5, choice: "fixed" })).status, 400);
+  assert.equal((await decide({ file: "src/users.js", line: "5", choice: "fixed" })).status, 400);
+  assert.equal((await decide({ file: "src/users.js", line: 5, choice: "fixed" }, "https://evil.example")).status, 403);
+  assert.equal(queries.filter((q) => q.sql.includes("INSERT")).length, 0, "nothing was written");
+});
+
+test("planning needs a known project, and is refused when it is not sent as JSON", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const none = await call("POST", "/api/plan", { origin, body: { project: "nope", base: "main", head: "x" } });
+  assert.equal(none.status, 404);
+  const missing = await call("POST", "/api/plan", { origin, body: { project: "nope" } });
+  assert.equal(missing.status, 404);
+  const notJson = await call("POST", "/api/plan", { origin, body: { project: "nope" }, type: "text/plain" });
+  assert.equal(notJson.status, 403);
+});

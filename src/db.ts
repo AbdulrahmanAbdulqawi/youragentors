@@ -56,6 +56,17 @@ export async function migrate(db: Db): Promise<void> {
       ok            boolean NOT NULL,
       detail        jsonb NOT NULL DEFAULT '{}'
     );
+
+    -- What the person decided about each finding of a review, from the screen.
+    -- One row per reviewed line; deciding again replaces the row.
+    CREATE TABLE IF NOT EXISTS review_decisions (
+      run_id     bigint NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      file       text NOT NULL,
+      line       integer NOT NULL,
+      choice     text NOT NULL,
+      decided_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (run_id, file, line)
+    );
   `);
 }
 

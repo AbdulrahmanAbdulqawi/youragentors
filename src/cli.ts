@@ -19,6 +19,7 @@ import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { describeReview, describeReviewers, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenSet, runReviewGoldenSet } from "./review-golden.ts";
 import { createReviewTracer, createTracer } from "./trace.ts";
+import { serve } from "./web.ts";
 
 const usage = `Usage: npm run devcrew -- <command>
 
@@ -32,6 +33,8 @@ Commands:
                                   Show the chunks nearest to a query (retrieval only, no model call)
   ask <name> <question>           Answer a question from the indexed repository, with file:line
                                   citations. Says "I don't know" when the index does not hold the answer.
+  serve                           Open the local screen (http://localhost:4400 by default): projects,
+                                  reviews, findings and your decisions in a browser. Runs until stopped.
   review-golden [file]            Build the scratch fixture repository, review each case of the review
                                   golden set (default golden/review.json), and report planted problems
                                   found, false positives, and the average cost and duration of a review.
@@ -75,6 +78,23 @@ async function main(argv: string[]): Promise<number> {
   if (command === "config") {
     console.log(JSON.stringify(redactConfig(loadConfig()), null, 2));
     return 0;
+  }
+
+  if (command === "serve") {
+    const config = loadConfig();
+    const db = connect(config.databaseUrl);
+    await migrate(db);
+    const { url } = await serve({
+      db,
+      config,
+      callModel: callClaude,
+      loadEmbedder: () => createEmbedder(config.embedding),
+      tracer: createReviewTracer(config.langfuse),
+      staticDir: path.join(import.meta.dirname, "..", "web"),
+    });
+    console.log(`SERVE_READY ${url} (auth: ${config.auth.mode}; Ctrl+C stops it)`);
+    // Runs until the process is stopped.
+    return await new Promise<number>(() => {});
   }
 
   if (command === "review-golden") {

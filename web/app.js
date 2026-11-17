@@ -1,0 +1,505 @@
+// DevCrew's screen. Plain JavaScript, no build step.
+//
+// Everything a reviewer wrote (titles, explanations, fixes, file names) is
+// untrusted text: it only ever reaches the page through textContent, never
+// as HTML.
+"use strict";
+
+const view = document.getElementById("view");
+
+/** Builds an element. Children are nodes or strings; strings become text nodes. */
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (name === "class") el.className = value;
+    else if (name.startsWith("on")) el.addEventListener(name.slice(2), value);
+    else if (value === true) el.setAttribute(name, "");
+    else el.setAttribute(name, String(value));
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === undefined || child === null || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+/** Replaces an element's children, with the same rules as h(): arrays are flattened, false and null are skipped. */
+function fill(el, ...children) {
+  const kept = children.flat(Infinity).filter((child) => child !== undefined && child !== null && child !== false);
+  el.replaceChildren(...kept);
+}
+
+/** "A", "A and B", "A, B and C". */
+const listed = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+async function api(path, body) {
+  const response = await fetch(path, body === undefined
+    ? undefined
+    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json().catch(() => ({ error: "The server sent something unreadable." }));
+  if (!response.ok) throw new Error(data.error ?? `The server answered ${response.status}.`);
+  return data;
+}
+
+const money = (usd) => `$${Number(usd).toFixed(2)}`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const seconds = (ms) => (ms < 60000 ? `${Math.max(1, Math.round(ms / 1000))} seconds` : `${Math.round(ms / 60000)} min`);
+
+function when(iso) {
+  const date = new Date(iso);
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const today = new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  return sameDay ? `today ${time}` : `${date.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+}
+
+// The reviewers' own vocabulary, in everyday words.
+const SEVERITY = {
+  blocker: { label: "Must fix", tone: "bad" },
+  "should-fix": { label: "Worth fixing", tone: "warn" },
+  nit: { label: "Small thing", tone: "" },
+};
+const REVIEWER = { correctness: "Bugs", security: "Security", tests: "Tests" };
+const sure = (confidence) => (confidence >= 0.8 ? "Very sure" : confidence >= 0.6 ? "Fairly sure" : "Not sure");
+const CHOICE = {
+  copied: { label: "Fix copied", tone: "blue" },
+  fixed: { label: "Fixed", tone: "blue" },
+  not_a_problem: { label: "Not a problem", tone: "" },
+  later: { label: "Look later", tone: "warn" },
+};
+
+/** One thing to decide: an issue from the review, or a finding the reviewer was not sure of. */
+function items(review) {
+  const fromIssue = (issue) => {
+    const note = issue.notes?.[0] ?? {};
+    return {
+      file: issue.file,
+      line: issue.line,
+      title: issue.title,
+      why: note.explanation ?? "",
+      fix: note.suggestion ?? "",
+      tag: SEVERITY[issue.severity] ?? SEVERITY.nit,
+      by: listed((issue.reviewers ?? []).map((r) => REVIEWER[r] ?? r)),
+      sure: sure(issue.confidence),
+      others: (issue.notes ?? []).slice(1),
+    };
+  };
+  const fromUnsure = (finding) => ({
+    file: finding.file,
+    line: finding.line,
+    title: finding.title,
+    why: finding.explanation,
+    fix: finding.suggestion,
+    tag: { label: "The reviewer was not sure", tone: "" },
+    by: REVIEWER[finding.reviewer] ?? finding.reviewer,
+    sure: sure(finding.confidence),
+    others: [],
+  });
+  return [...review.issues.map(fromIssue), ...review.unsure.map(fromUnsure)];
+}
+
+function headline(review) {
+  if (!review.ok) return "The review did not finish.";
+  const n = review.issues.length;
+  if (n === 0) return review.unsure.length > 0 ? "Nothing certain to fix." : "Nothing to fix.";
+  if (review.counts.blocker > 0) return `${plural(n, "thing")} to fix, ${review.counts.blocker} serious.`;
+  return `${plural(n, "thing")} to look at.`;
+}
+
+function reviewerRows(review) {
+  return h("div", { class: "rows" }, review.reviewers.map((r) =>
+    h("div", {},
+      h("span", { class: "strong" }, REVIEWER[r.reviewer] ?? r.reviewer),
+      !r.ok
+        ? h("span", { class: "state bad" }, "Did not finish")
+        : r.findings === 0
+          ? h("span", { class: "state good" }, "Nothing found")
+          : h("span", { class: "state warn" }, plural(r.findings, "finding")),
+    )));
+}
+
+const failure = (error) => h("div", { class: "notice bad", role: "alert" }, error.message);
+
+// ---------------------------------------------------------------- start
+
+async function startView() {
+  // A project whose folder is not on this computer cannot be reviewed from here.
+  const projects = (await api("/api/projects")).filter((p) => p.state !== "missing");
+  const side = h("section", { class: "side" },
+    h("div", {},
+      h("h1", { class: "display" }, "Review a change."),
+      h("p", { class: "lede" }, "Three reviewers read your change and tell you what to fix.")),
+    h("ol", { class: "steps" },
+      h("li", { class: "on" }, h("span", { class: "n" }, "1"), h("span", {}, h("span", { class: "t" }, "Pick a change"), h("span", { class: "d" }, "Choose a project and the branch you worked on."))),
+      h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, h("span", { class: "t" }, "Reviewers read it"), h("span", { class: "d" }, "One looks for bugs, one for security, one for tests."))),
+      h("li", {}, h("span", { class: "n" }, "3"), h("span", {}, h("span", { class: "t" }, "You decide"), h("span", { class: "d" }, "Go through each problem, one at a time.")))),
+    h("div", { class: "push small muted" }, "DevCrew only reads your code. It never changes it."));
+
+  if (projects.length === 0) {
+    return [side, h("section", { class: "main" },
+      h("h2", { class: "title" }, "Add a project first."),
+      h("p", { class: "body" }, "DevCrew needs to read a project once before it can review changes to it."),
+      h("div", {}, h("a", { class: "btn primary big", href: "#/projects" }, "Go to Projects")))];
+  }
+
+  const project = h("select", { id: "f-project" }, projects.map((p) => h("option", { value: p.name }, p.name)));
+  const head = h("select", { id: "f-head" });
+  const base = h("select", { id: "f-base" });
+  const plan = h("div", {});
+  const go = h("button", { class: "btn primary big", type: "button", disabled: true }, "Start review");
+  let request = 0;
+
+  async function loadPlan() {
+    const mine = ++request;
+    go.disabled = true;
+    fill(plan, h("p", { class: "muted" }, "Measuring the change…"));
+    if (!head.value || !base.value) return fill(plan, h("div", { class: "notice" }, "This project has no branches to compare."));
+    if (head.value === base.value) return fill(plan, h("div", { class: "notice" }, "Pick two different branches."));
+    try {
+      const p = await api("/api/plan", { project: project.value, base: base.value, head: head.value });
+      if (mine !== request) return;
+      if (p.empty) return fill(plan, h("div", { class: "notice" }, "There is nothing to review between these two branches."));
+      fill(plan, 
+        h("div", { class: "facts" },
+          h("div", {}, h("div", { class: "k" }, "Size"), h("div", { class: "v" }, plural(p.files, "file"))),
+          h("div", {}, h("div", { class: "k" }, "Costs at most"), h("div", { class: "v" }, money(p.worstCaseUsd))),
+          h("div", {}, h("div", { class: "k" }, "Lines"), h("div", { class: "v" }, `+${p.added} −${p.deleted}`))),
+        p.toolCalls === 0 && h("p", { class: "small muted" }, "This is a large change: the reviewers will read the change itself but will not be able to look around the rest of the project."));
+      go.disabled = false;
+    } catch (error) {
+      if (mine === request) fill(plan, failure(error));
+    }
+  }
+
+  async function loadBranches() {
+    fill(head);
+    fill(base);
+    try {
+      const { branches, current } = await api(`/api/projects/${encodeURIComponent(project.value)}/branches`);
+      for (const b of branches) {
+        head.append(h("option", { value: b }, b));
+        base.append(h("option", { value: b }, b));
+      }
+      // The change is the branch being worked on, unless that is itself a
+      // trunk: then it is the most recently committed other branch.
+      const trunks = ["main", "master", "dev", "develop"];
+      const working = branches.includes(current) && !trunks.includes(current) ? current : branches.find((b) => !trunks.includes(b));
+      head.value = working ?? branches[0] ?? "";
+      const usual = trunks.find((b) => branches.includes(b) && b !== head.value);
+      base.value = usual ?? branches.find((b) => b !== head.value) ?? "";
+      await loadPlan();
+    } catch (error) {
+      fill(plan, failure(error));
+    }
+  }
+
+  project.addEventListener("change", loadBranches);
+  head.addEventListener("change", loadPlan);
+  base.addEventListener("change", loadPlan);
+  go.addEventListener("click", async () => {
+    go.disabled = true;
+    try {
+      const job = await api("/api/reviews", { project: project.value, base: base.value, head: head.value });
+      location.hash = `#/job/${job.id}`;
+    } catch (error) {
+      plan.append(failure(error));
+      go.disabled = false;
+    }
+  });
+  loadBranches();
+
+  return [side, h("section", { class: "main" },
+    h("h2", { class: "title" }, "What should be checked?"),
+    h("div", { class: "form" },
+      h("div", { class: "field" }, h("label", { for: "f-project" }, "Project"), project),
+      h("div", { class: "pair" },
+        h("div", { class: "field" }, h("label", { for: "f-head" }, "The change"), head),
+        h("div", { class: "field" }, h("label", { for: "f-base" }, "Compared with"), base))),
+    plan,
+    h("div", { class: "row push" }, go, h("span", { class: "muted" }, "You see the cost before anything is spent.")))];
+}
+
+// ---------------------------------------------------------------- waiting
+
+async function jobView(id) {
+  const message = h("p", { class: "body" }, "");
+  const title = h("h2", { class: "title" }, "Working…");
+  const extra = h("div", {});
+  const side = h("section", { class: "side" },
+    h("div", {}, h("h1", { class: "display" }, "One moment."), h("p", { class: "lede" }, "You can leave this page; the work carries on.")));
+  const main = h("section", { class: "main" }, title, message, h("div", { class: "bar", role: "img", "aria-label": "In progress" }, h("i", {})), extra);
+
+  async function poll() {
+    if (location.hash !== `#/job/${id}`) return;
+    let job;
+    try {
+      job = await api(`/api/jobs/${id}`);
+    } catch (error) {
+      title.textContent = "This job is gone.";
+      message.textContent = "The server was restarted, so it no longer knows about it. Check History.";
+      return;
+    }
+    title.textContent = job.kind === "review" ? "The reviewers are reading your change." : `Reading ${job.project}.`;
+    message.textContent = job.message;
+    if (job.state === "running") return void setTimeout(poll, 1500);
+    if (job.state === "done" && job.kind === "review" && job.reviewId) return void (location.hash = `#/review/${job.reviewId}`);
+    if (job.state === "done") return void (location.hash = "#/projects");
+    title.textContent = "That did not work.";
+    main.querySelector(".bar")?.remove();
+    fill(extra, h("a", { class: "btn", href: job.kind === "review" ? "#/review" : "#/projects" }, "Go back"));
+  }
+  poll();
+  return [side, main];
+}
+
+// ---------------------------------------------------------------- decide
+
+async function decideView(id, wanted) {
+  const review = await api(`/api/reviews/${id}`);
+  const all = items(review);
+  const keyOf = (item) => `${item.file}:${item.line}`;
+  // Open the one that was asked for, else the first that is still undecided.
+  let index = Number.isInteger(wanted) && wanted >= 0 && wanted < all.length ? wanted : all.findIndex((item) => !review.decisions[keyOf(item)]);
+  if (all.length === 0 || index === -1) return doneView(id, review);
+
+  const main = h("section", { class: "main" });
+  const side = h("section", { class: "side" },
+    h("div", {},
+      h("div", { class: "kicker" }, `${review.project} · ${review.head}`),
+      h("h1", { class: "display" }, headline(review)),
+      h("p", { class: "lede" }, `The review took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`)),
+    reviewerRows(review),
+    h("div", { class: "push row" }, h("a", { class: "btn", href: `#/review/${id}/done` }, "See all decisions")));
+
+  async function decide(item, choice) {
+    await api(`/api/reviews/${id}/decisions`, { file: item.file, line: item.line, choice });
+    review.decisions[keyOf(item)] = choice;
+    const next = all.findIndex((other, i) => i > index && !review.decisions[keyOf(other)]);
+    const any = next !== -1 ? next : all.findIndex((other) => !review.decisions[keyOf(other)]);
+    if (any === -1) return void (location.hash = `#/review/${id}/done`);
+    index = any;
+    draw();
+  }
+
+  function draw() {
+    const item = all[index];
+    const chosen = review.decisions[keyOf(item)];
+    const code = h("div", {});
+    const status = h("span", { class: "small muted", role: "status" }, "DevCrew never changes your code.");
+    const act = (label, choice, extraClass = "") =>
+      h("button", {
+        class: `btn big ${extraClass} ${chosen === choice ? "chosen" : ""}`,
+        type: "button",
+        onclick: async (event) => {
+          event.currentTarget.disabled = true;
+          try {
+            if (choice === "copied") {
+              const textToCopy = `${item.title}\n${item.file}:${item.line}\n\n${item.why}\n\nHow to fix it: ${item.fix}`;
+              await navigator.clipboard.writeText(textToCopy);
+            }
+            await decide(item, choice);
+          } catch (error) {
+            status.textContent = error.message;
+            event.currentTarget.disabled = false;
+          }
+        },
+      }, label);
+
+    fill(main, 
+      h("div", { class: "row" },
+        h("span", { class: "kicker" }, `Problem ${index + 1} of ${all.length}`),
+        h("div", { class: "progress", role: "img", "aria-label": `Problem ${index + 1} of ${all.length}` },
+          all.map((other, i) => h("span", { class: i === index || review.decisions[keyOf(other)] ? "on" : "" }))),
+        all.length > 1 && h("button", { class: "linkbtn", type: "button", onclick: () => { index = (index + 1) % all.length; draw(); } }, "Skip for now")),
+      h("div", { class: "row" },
+        h("span", { class: `tag ${item.tag.tone}` }, item.tag.label),
+        h("span", { class: "muted" }, `Found by ${item.by} · ${item.sure}`)),
+      h("h2", { class: "title" }, item.title),
+      h("p", { class: "body" }, item.why),
+      item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, item.fix)),
+      item.others.map((note) => h("p", { class: "also muted" }, `${REVIEWER[note.reviewer] ?? note.reviewer} also said: ${note.explanation}`)),
+      h("div", {},
+        h("button", {
+          class: "linkbtn",
+          type: "button",
+          onclick: async () => {
+            if (code.firstChild) return fill(code);
+            try {
+              const shown = await api(`/api/reviews/${id}/code?file=${encodeURIComponent(item.file)}&line=${item.line}`);
+              fill(code, h("pre", { class: "code" }, shown.text));
+            } catch (error) {
+              fill(code, failure(error));
+            }
+          },
+        }, `Show the code · ${item.file}, line ${item.line}`)),
+      code,
+      h("div", { class: "row push" },
+        act("Copy the fix", "copied", "primary"),
+        act("I fixed it", "fixed"),
+        act("Not a problem", "not_a_problem"),
+        act("Look later", "later")),
+      status);
+  }
+  draw();
+  return [side, main];
+}
+
+// ---------------------------------------------------------------- done
+
+async function doneView(id, loaded) {
+  const review = loaded ?? (await api(`/api/reviews/${id}`));
+  const all = items(review);
+  const open = all.filter((item) => !review.decisions[`${item.file}:${item.line}`]).length;
+  const side = h("section", { class: "side wide" },
+    h("div", {},
+      h("div", { class: "kicker" }, `${review.project} · ${review.head}`),
+      h("h1", { class: "display" }, all.length === 0 ? headline(review) : open === 0 ? "All decided." : `${open} still to decide.`),
+      h("p", { class: "lede" }, all.length === 0
+        ? `The reviewers read ${plural(review.files, "file")} and raised nothing. It took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`
+        : "Here is what you chose. Open any of them to change your mind.")),
+    h("div", { class: "list" }, all.map((item, i) => {
+      const choice = CHOICE[review.decisions[`${item.file}:${item.line}`]];
+      return h("a", { href: `#/review/${id}/item/${i}` },
+        h("span", { class: "grow" }, h("span", { class: "t" }, item.title), h("span", { class: "d" }, item.tag.label)),
+        h("span", { class: `tag ${choice?.tone ?? ""}` }, choice?.label ?? "Not decided"));
+    })),
+    h("div", { class: "push row" },
+      h("a", { class: "btn primary", href: "#/review" }, "Review another change"),
+      h("button", {
+        class: "btn",
+        type: "button",
+        onclick: async () => {
+          const { markdown } = await api(`/api/reviews/${id}/markdown`);
+          const link = h("a", { href: URL.createObjectURL(new Blob([markdown], { type: "text/markdown" })), download: `review-${id}.md` });
+          link.click();
+          URL.revokeObjectURL(link.href);
+        },
+      }, "Download the review")));
+  const main = h("section", { class: "main" },
+    h("h2", { class: "title" }, "The three reviewers"),
+    reviewerRows(review),
+    h("div", { class: "facts" },
+      h("div", {}, h("div", { class: "k" }, "Size"), h("div", { class: "v" }, plural(review.files, "file"))),
+      h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(review.costUsd))),
+      h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(review.durationMs)))),
+    !review.ok && h("div", { class: "notice bad" }, "A reviewer did not finish, so this review is incomplete."));
+  return [side, main];
+}
+
+// ---------------------------------------------------------------- projects
+
+async function projectsView() {
+  const [projects, status] = await Promise.all([api("/api/projects"), api("/api/status")]);
+  const error = h("div", {});
+  const busy = status.job;
+
+  const run = async (call) => {
+    try {
+      const job = await call();
+      location.hash = `#/job/${job.id}`;
+    } catch (problem) {
+      fill(error, failure(problem));
+    }
+  };
+
+  const path = h("input", { id: "p-path", type: "text", placeholder: "C:\\code\\my-project", autocomplete: "off" });
+  const side = h("section", { class: "side" },
+    h("div", {},
+      h("h1", { class: "display" }, "Your projects."),
+      h("p", { class: "lede" }, "DevCrew reads each project once, so reviewers can look things up.")),
+    h("div", { class: "rows" },
+      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Refresh after big changes"), h("br"), h("span", { class: "small muted" }, "A refresh only re-reads the files that changed. It costs nothing."))),
+      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Read-only"), h("br"), h("span", { class: "small muted" }, "Nothing in your project is ever changed.")))),
+    h("div", { class: "push form" },
+      h("div", { class: "field" }, h("label", { for: "p-path" }, "Add a project: its folder on this computer"), path),
+      h("button", { class: "btn", type: "button", disabled: Boolean(busy), onclick: () => run(() => api("/api/projects", { path: path.value })) }, "Add this project")));
+
+  const cards = projects.map((p) => {
+    const state = p.state === "current"
+      ? h("span", { class: "state good" }, `Up to date · refreshed ${when(p.refreshedAt)}`)
+      : p.state === "stale"
+        ? h("span", { class: "state warn" }, `May be out of date · refreshed ${when(p.refreshedAt)}`)
+        : h("span", { class: "state bad" }, "The folder cannot be found");
+    return h("article", { class: "card" },
+      h("div", { class: "row" },
+        h("div", { class: "grow" }, h("h2", {}, p.name), state),
+        h("div", { class: "spacer" }),
+        h("button", { class: "btn", type: "button", disabled: Boolean(busy) || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) }, "Refresh"),
+        h("a", { class: "btn primary", href: "#/review" }, "Review a change")),
+      h("div", { class: "facts" },
+        h("div", {}, h("div", { class: "k" }, "Files read"), h("div", { class: "v" }, p.files.toLocaleString())),
+        h("div", {}, h("div", { class: "k" }, "Reviews so far"), h("div", { class: "v" }, String(p.reviews)))),
+      h("div", { class: "small muted" }, p.root));
+  });
+
+  return [side, h("section", { class: "main" },
+    busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, `DevCrew is busy with ${busy.project}. See progress.`)),
+    error,
+    cards.length > 0 ? cards : h("p", { class: "body" }, "No projects yet. Add one on the left."))];
+}
+
+// ---------------------------------------------------------------- history
+
+async function historyView() {
+  const reviews = await api("/api/reviews");
+  const total = reviews.reduce((sum, r) => sum + r.costUsd, 0);
+  const result = (r) => {
+    if (!r.ok) return h("span", { class: "state bad" }, "Did not finish");
+    const n = r.counts.blocker + r.counts.shouldFix + r.counts.nit;
+    return n === 0 ? h("span", { class: "state good" }, "All good") : h("span", { class: "state warn" }, `${plural(n, "thing")} to look at`);
+  };
+  return [h("section", { class: "main" },
+    h("div", { class: "row" },
+      h("h1", { class: "title" }, "History"),
+      h("div", { class: "spacer" }),
+      h("span", { class: "muted" }, `${plural(reviews.length, "review")} · ${money(total)} spent on them`)),
+    reviews.length === 0
+      ? h("p", { class: "body" }, "No reviews yet.")
+      : h("div", { class: "list" }, reviews.map((r) =>
+          h("a", { href: `#/review/${r.id}/done` },
+            h("span", { class: "grow" },
+              h("span", { class: "t" }, r.head || "A change"),
+              h("span", { class: "d" }, `${r.project} · ${when(r.startedAt)} · ${plural(r.files, "file")} · ${r.decided} of ${r.toDecide} decided`)),
+            result(r),
+            h("span", { class: "cost" }, money(r.costUsd))))))];
+}
+
+// ---------------------------------------------------------------- router
+
+async function refreshSpend() {
+  try {
+    const status = await api("/api/status");
+    document.getElementById("spend").textContent = `${money(status.spentUsd)} of ${money(status.capUsd)} used this month`;
+  } catch {
+    document.getElementById("spend").textContent = "";
+  }
+}
+
+async function route() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  const [section = "review", id, sub, n] = parts;
+  for (const link of document.querySelectorAll("[data-nav]")) {
+    const on = link.dataset.nav === (section === "job" ? "" : section);
+    if (on) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  const here = location.hash;
+  let content;
+  try {
+    if (section === "projects") content = await projectsView();
+    else if (section === "history") content = await historyView();
+    else if (section === "job" && id) content = await jobView(id);
+    else if (section === "review" && id && sub === "done") content = await doneView(id);
+    else if (section === "review" && id) content = await decideView(id, sub === "item" ? Number(n) : undefined);
+    else content = await startView();
+  } catch (error) {
+    content = [h("section", { class: "main" }, h("h1", { class: "title" }, "Something went wrong."), failure(error))];
+  }
+  if (location.hash !== here) return; // the person moved on while this loaded
+  fill(view, ...content);
+  refreshSpend();
+}
+
+window.addEventListener("hashchange", route);
+route();

@@ -115,6 +115,21 @@ There is a second set for a large repository, [golden/reelhub.json](golden/reelh
 npm run devcrew -- golden golden/reelhub.json
 ```
 
+### The screen
+
+`node src/cli.ts serve` opens a local page at http://localhost:4400 that does the review work without the command line:
+
+- **Review**: pick a project and two branches, see the size and the most it can cost, start the review.
+- **Decide**: the findings one at a time, in everyday words, each with its suggested fix and the code. For each one you choose Copy the fix, I fixed it, Not a problem or Look later. Findings the reviewer was not sure of are shown too, after the others.
+- **Projects**: add a project by its folder, refresh its index.
+- **History**: every review, its result, its cost and how much of it you have decided.
+
+It is the same code the CLI runs, behind a small HTTP server (`src/web.ts`, Node's own `http`, no framework) and three static files in `web/`. It stays suggest-only: the screen reads repositories and records your decisions in the `review_decisions` table; it never edits, commits, posts or applies a fix. "Copy the fix" puts text on your clipboard and nothing else.
+
+The screen has no sign-in, so it listens on `127.0.0.1` only (`DEVCREW_WEB_HOST`, `DEVCREW_WEB_PORT`). It answers only requests addressed to itself, and accepts changes only as JSON from its own page, so another site open in your browser cannot start a review. Do not publish the port.
+
+Not on the screen yet: asking questions, the golden sets, and the dry-run PR comment. Those are still CLI commands.
+
 ### Tracing with Langfuse
 
 Tracing is optional. When `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set, every `ask` run (and so every golden-set case) is sent to Langfuse as one trace: the question, the answer, the model, tokens, estimated cost, duration, outcome and the searches the model ran. It goes over Langfuse's OpenTelemetry endpoint with one HTTP request per run; there is no SDK. A Langfuse that is down or refuses the trace produces a warning and never fails the run.
