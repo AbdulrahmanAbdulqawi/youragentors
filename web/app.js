@@ -186,7 +186,8 @@ async function startView() {
       const trunks = ["main", "master", "dev", "develop"];
       const working = branches.includes(current) && !trunks.includes(current) ? current : branches.find((b) => !trunks.includes(b));
       head.value = working ?? branches[0] ?? "";
-      const usual = trunks.find((b) => branches.includes(b) && b !== head.value);
+      // Branches come newest first, so this is the main branch updated most recently.
+      const usual = branches.find((b) => trunks.includes(b) && b !== head.value);
       base.value = usual ?? branches.find((b) => b !== head.value) ?? "";
       await loadPlan();
     } catch (error) {
@@ -280,6 +281,8 @@ async function decideView(id, wanted) {
     if (any === -1) return void (location.hash = `#/review/${id}/done`);
     index = any;
     draw();
+    // A new problem starts at its title, not where the last one's buttons were.
+    window.scrollTo(0, 0);
   }
 
   function draw() {
