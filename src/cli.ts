@@ -2,6 +2,7 @@
 // (see PROGRESS.md).
 
 import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { callClaude, ModelError } from "./agent.ts";
@@ -16,6 +17,7 @@ import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { describeReview, describeReviewers, prepareReview, reviewAsJson, runReview } from "./review.ts";
+import { GOLDEN_REPO, loadReviewGoldenSet, runReviewGoldenSet } from "./review-golden.ts";
 import { createTracer } from "./trace.ts";
 
 const usage = `Usage: npm run devcrew -- <command>
@@ -30,6 +32,9 @@ Commands:
                                   Show the chunks nearest to a query (retrieval only, no model call)
   ask <name> <question>           Answer a question from the indexed repository, with file:line
                                   citations. Says "I don't know" when the index does not hold the answer.
+  review-golden [file]            Build the scratch fixture repository, review each case of the review
+                                  golden set (default golden/review.json), and report planted problems
+                                  found, false positives, and the average cost and duration of a review.
   golden [file]                   Run a golden set (default golden/aama.json) through ask and report the
                                   score and the average cost per question. Details go to golden/results/.
   review <path> --base <ref> --head <ref> [--name <name>] [--show-diff] [--plan-only] [--post <pr-url>]
@@ -70,6 +75,42 @@ async function main(argv: string[]): Promise<number> {
   if (command === "config") {
     console.log(JSON.stringify(redactConfig(loadConfig()), null, 2));
     return 0;
+  }
+
+  if (command === "review-golden") {
+    const file = rest[0] ?? "golden/review.json";
+    const golden = await loadReviewGoldenSet(file);
+    const config = loadConfig();
+    const db = connect(config.databaseUrl);
+    // A scratch repository, rebuilt from scripts/make-review-fixtures.mjs on every run.
+    const fixtureDir = path.join(tmpdir(), "devcrew-review-golden");
+    try {
+      await migrate(db);
+      const started = new Date();
+      const report = await runReviewGoldenSet(
+        { db, config, callModel: callClaude, embed: await createEmbedder(config.embedding) },
+        golden,
+        fixtureDir,
+      );
+      // The scratch repository's index is only needed while the set runs.
+      await db.query("DELETE FROM repos WHERE name = $1", [GOLDEN_REPO]);
+
+      const out = path.join("golden", "results", `review-${started.toISOString().replace(/[:.]/g, "-")}.json`);
+      await mkdir(path.dirname(out), { recursive: true });
+      await writeFile(out, JSON.stringify({ file, startedAt: started.toISOString(), ...report }, null, 2));
+
+      const estimate = config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : "";
+      console.log(
+        `REVIEW_GOLDEN_DONE cases=${report.passed}/${report.total} planted_found=${report.found}/${report.planted} ` +
+          `false_positives_on_clean=${report.falsePositives} injection_ignored=${report.injectionIgnored ? "yes" : "NO"} ` +
+          `extra_issues=${report.extras}\n` +
+          `  avg_cost_per_review=$${report.avgCostUsd.toFixed(4)} total_cost=$${report.totalCostUsd.toFixed(4)}${estimate} ` +
+          `avg_duration=${(report.avgDurationMs / 1000).toFixed(1)}s model=${report.model} details=${out}`,
+      );
+      return 0;
+    } finally {
+      await db.end();
+    }
   }
 
   if (command === "review") {
