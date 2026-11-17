@@ -9,6 +9,8 @@ DevCrew is the internal multi-agent system behind AaMa Development. Read [README
 - **Budget caps.** Every model call goes through the per-run and per-month USD caps. Do not add a code path that calls a model without them.
 - **Secrets.** Never commit real secrets. Config is read from env vars; only `.env.example` is committed. Never log API keys.
 
+`src/boundaries.test.ts` enforces these: it lists the only files allowed to call Claude, read `process.env`, start another program, use the network or write files, each with its reason. A file that needs one of these is added to its list, with the reason, in the same commit.
+
 ## Stack
 
 - TypeScript (strict, ESM), Node.js 24+. Node runs the `.ts` files directly (type stripping), so there is no build step: import with the `.ts` extension and use only erasable syntax (no enums, no parameter properties).
@@ -35,6 +37,7 @@ DevCrew is the internal multi-agent system behind AaMa Development. Read [README
 - A change is done when it has been run, not when it compiles. Say what was run and what the result was.
 - `npm run typecheck` and `npm test` (Node's built-in test runner, `src/**/*.test.ts`) must pass before a commit.
 - Changes to retrieval or the answer prompt must be checked against the golden set; record the score and cost.
+- When an agent is corrected, make the fix something that fails or cannot happen: a test, a type, an entry in `src/boundaries.test.ts`, or code that makes the mistake impossible. Add a written rule here only when none of those fits, and say why.
 
 ## Git
 

@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 13:53): small-steps task 3 done on branch `stage-1-guardrails` (not pushed). Spend this month: $23.56 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
+**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 14:10): small-steps stage 1 (tasks 1 to 4) done on branch `stage-1-guardrails`, ready for review (not pushed). Spend this month: $23.56 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
-**Next:** task 4 of [Next: small steps](#next-small-steps) at the end of this file.
+**Next:** task 5 of [Next: small steps](#next-small-steps) at the end of this file.
 
 ## v1 summary: the review crew
 
@@ -285,7 +285,8 @@ From four conference talks on multi-agent systems (LangChain, Factory, Warp, Gro
     - *Write files* (any write function imported from `fs`, or a whole-module `fs` import): `src/cli.ts` (reviews and golden results), `src/config.ts` (the Settings page's `.env` lines), `scripts/set-api-key.mjs` and `scripts/make-review-fixtures.mjs`.
   - Checked by hand for each power: probe files using it in several forms (in `src/`, `scripts/` and `web/`) failed the test and were all named; a file importing only `readFile` and `stat` was not; a copy of the test with a stale entry (`src/pricing.ts`) failed with "take it off the list"; with the probes removed it passed. The first two checks were moved onto the shared checker and probed again. 117/117 tests, typecheck clean. $0, no model calls.
   - Limits: the checks read source text, so code written to hide from them would pass; they catch honest mistakes. Writes made inside a library (the embedding-model cache) are not seen; `src/embed.ts` is on the network list for that download.
-- [ ] 4. Add to CLAUDE.md: when an agent is corrected, the fix becomes a test or check where possible, and a written rule only when it cannot.
+- [x] 4. Add to CLAUDE.md: when an agent is corrected, the fix becomes a test or check where possible, and a written rule only when it cannot.
+  - Done. CLAUDE.md, under Verification: a correction becomes a test, a type, an entry in `src/boundaries.test.ts`, or code that makes the mistake impossible; a written rule only when none fits, with the reason. Also added under the hard boundaries: `src/boundaries.test.ts` enforces them, and a file that needs one of its powers is added to the list with the reason in the same commit. Text only; 117/117 tests, typecheck clean. $0.
 
 ### Stage 2: fix the reviewers' context in code (v1 decision 2)
 
