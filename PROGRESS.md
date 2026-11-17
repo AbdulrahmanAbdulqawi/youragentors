@@ -1,6 +1,6 @@
 # DevCrew MVP progress
 
-**Status:** v1 (review crew) is finished on branch `v1-review-crew`: all nine items are ticked and the loop has stopped. Nothing is running: the `devcrew-db-1` database and the six `devcrew-langfuse` containers were stopped at 2026-11-17 11:50 (data kept; `docker compose up -d --wait` and `docker compose -f docker-compose.langfuse.yml up -d` start them again). Last result (2026-11-17 11:50): v1 item 9 committed; a real review was read back from Langfuse as one trace with five spans. Spend this month: $21.74 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription. Nothing is pushed.
+**Status:** v1 (review crew) is finished on `v1-review-crew`. On top of it, branch `v1-web-screen` adds the local screen (`node src/cli.ts serve`, http://localhost:4400); see "The screen" at the end. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 12:19): one real review run through the screen end to end ($0.09), decision saved. Spend this month: $21.83 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription. Nothing is pushed.
 
 ## v1 summary: the review crew
 
@@ -242,3 +242,18 @@ Branch: `v1-review-crew`, from `mvp-librarian` (never pushed by the agent). The 
   - **Verified with a real review** (the golden `sql-injection` case, $0.0827, 23.9 s), read back from Langfuse's `/api/public/v2/observations`: 5 observations under one trace; `review.correctness` 4,124 in / 537 out, $0.0275, 18.6 s; `review.security` 4,191 / 570, $0.0248, 12.0 s; `review.tests` 7,156 / 981, $0.0304, 20.2 s; `review.synthesizer` 0 ms, no usage; the root 23,856 ms with `cost_usd` 0.0827. The same numbers as the terminal and as the `runs` row (15,471 in, 2,088 out, three reviewers in `detail`).
   - Langfuse 4 has no `/api/public/traces` endpoint in this mode (HTTP 404, "events_only"); find a trace through the observations endpoint by name.
   - 101/101 tests (2 new: the trace's shape, and that `runReview` sends one trace whose steps add up to the run). `agent.ts` and retrieval were not touched, so the AaMa golden set was not re-run, and the review golden set was not run this iteration.
+
+## The screen (after v1)
+
+Built on branch `v1-web-screen`, from the "Focus" design Abdulrahman chose.
+
+- **What works.** `node src/cli.ts serve` starts a page at http://localhost:4400 with four views: start a review (project, two branches, size and maximum cost before anything is spent), decide on each finding one at a time, projects (add, refresh), and history. Decisions are stored in a new `review_decisions` table. `src/web.ts` is the server (Node's `http`, no new dependency); `web/` holds the page, its script and its stylesheet, with no build step.
+- **Verified by using it** in a browser on 2026-11-17: added the scratch fixture repository as a project through the page (indexed, 10 files), reviewed `case/sql-injection` against `main` (run 212, $0.09, 16 s, one "Must fix" raised by all three reviewers), opened the code for the finding, chose "I fixed it", and saw it as decided on the summary and in History. The row is in `review_decisions`. The scratch project was removed from the project list afterwards; its reviews stay in the run log.
+- **Safety.** Suggest-only as before: nothing on the screen edits, commits, posts or applies a fix. The server binds to 127.0.0.1, answers only requests addressed to itself, and accepts changes only as JSON from its own page (so another site in the same browser cannot start a paid review). Everything a reviewer wrote reaches the page as text, never as HTML, and the page's policy allows no inline script. One job runs at a time, because reviews share the budget.
+- **Not done.** No Ask, golden-set or PR-comment views; those remain CLI commands. No container service for the screen in `docker-compose.yml` (the host setting exists for it). The page was checked at desktop width and read as text; only one partial screenshot was taken, so spacing has not been compared against the design by eye.
+- **Seen while using it, not fixed.**
+  1. The findings are in the reviewers' own technical words. The design's plain-language wording needs a change to the reviewers' instructions, and so a golden-set run.
+  2. "Costs at most" shows the budget plan's worst case ($1.64 for a two-line change that cost $0.09). It is true, and it will put people off.
+  3. `aama` was indexed from inside a container (`/repo`), so the screen lists it as "The folder cannot be found". Adding it again by its real folder fixes it.
+  4. `reelhub` shows "May be out of date" although nothing changed: the stored commit is older than the checked-out one. A refresh from the screen should clear it; not tried, to leave ReelHub's index as item 8 left it.
+- 109/109 tests (8 new, in `src/web.test.ts`), typecheck clean.
