@@ -357,6 +357,8 @@ From four conference talks on multi-agent systems (LangChain, Factory, Warp, Gro
   - **What it says:** all three models are equal on the textbook security and tests cases, so the textbook set cannot tell them apart; only the real changes can. On real code Opus is clearly ahead for tests (Sonnet never found the real missing test in four tries) and for correctness (it is the only one that keeps noticing the audio bug); Haiku misses a bug that needs reading outside the change. Security cannot be judged on real code yet: neither real change has a security problem. Sample sizes are 2 to 4 runs per cell.
   - **For Abdulrahman to decide:** keep all reviewers on Opus (the current state, and what the numbers support for correctness and tests); and whether to (a) add a real change with a real security problem to the real set, so the security reviewer can be judged before moving it to a cheaper model, and (b) let the real set's expectations accept the same problem on any changed line, which would be a change to an answer sheet after seeing results and must be recorded as one.
 
+- [ ] 12. Add a real ReelHub change with a real security problem to the real-change set, so the security reviewer is judged on real code. Write its expected answer and commit it before the first run; then run the set once on Opus. Read-only on ReelHub.
+
 ### Later (not broken into tasks yet)
 
 - Set the confidence threshold from your decisions, once task 7 has enough data.

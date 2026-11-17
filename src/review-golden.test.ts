@@ -132,6 +132,7 @@ test("the real-change set loads, and is told apart from the fixture set", async 
   assert.deepEqual(set.cases.map((c) => [c.id, c.kind, c.base, c.head]), [
     ["welcome-dm", "clean", "68d0efc9^1", "68d0efc9^2"],
     ["attachment-links", "tests", "44763ff1^1", "44763ff1^2"],
+    ["billing-revert", "security", "66198493^", "66198493"],
   ]);
   assert.equal(set.cases[0]!.forbid.length, 1);
   assert.equal(set.cases[1]!.knownMisses.length, 1);

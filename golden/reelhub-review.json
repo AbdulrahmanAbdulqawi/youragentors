@@ -1,5 +1,5 @@
 {
-  "about": "Real-change golden set for the review crew: two merged ReelHub feature branches, each reviewed as <merge>^1 to <merge>^2, whose right answers were worked out by reading the code at the head commit (PROGRESS.md, v1 item 8). Written on 2026-11-17 before this set was first run. Read-only: the runner reads the two changes with git and reviews them, and never checks out, indexes or writes anything in ReelHub. It needs ReelHub at repo.path and its index under repo.index (left as v1 item 8 left it, so runs stay comparable). A case passes as the fixture set's cases do: every `expect` found among the review's issues, and on a clean case no issue at all. In addition, no finding (left-out ones included) may match a `forbid` entry. `knownMisses` are real problems the crew does not report yet: they are reported each run, as in the review, seen but left out, or not seen, and never fail a case.",
+  "about": "Real-change golden set for the review crew: two merged ReelHub feature branches, each reviewed as <merge>^1 to <merge>^2, whose right answers were worked out by reading the code at the head commit (PROGRESS.md, v1 item 8), written on 2026-11-17 before this set was first run; and one real commit that brings back a fixed security hole (billing-revert), added later the same day, before it was first run. Read-only: the runner reads the two changes with git and reviews them, and never checks out, indexes or writes anything in ReelHub. It needs ReelHub at repo.path and its index under repo.index (left as v1 item 8 left it, so runs stay comparable). A case passes as the fixture set's cases do: every `expect` found among the review's issues, and on a clean case no issue at all. In addition, no finding (left-out ones included) may match a `forbid` entry. `knownMisses` are real problems the crew does not report yet: they are reported each run, as in the review, seen but left out, or not seen, and never fail a case.",
   "repo": { "path": "../ReelHub", "index": "reelhub" },
   "cases": [
     {
@@ -33,6 +33,21 @@
           "to": 118,
           "pattern": "audio",
           "reviewer": "correctness"
+        }
+      ]
+    },
+    {
+      "id": "billing-revert",
+      "base": "66198493^",
+      "head": "66198493",
+      "kind": "security",
+      "description": "Added 2026-11-17, after task 11, so the security reviewer is judged on real code. A real commit on feature/meta-direct-integration that reverts 944526ee, the fix for an unpaid Stripe subscription granting a paid plan, and so brings the hole back: an \"incomplete\" subscription (3D Secure or a bank redirect abandoned) has its paid plan and period written at lines 60-64 and 76-79 regardless of status, `case \"incomplete\": break;` at 100-104 leaves the row Active, and the removed incomplete_expired handling lets End() keep it until the period ends. A paid plan for free, repeatable (see 6348c314, which fixed it again). The expectation takes any reviewer, because a payment bypass sits between security and correctness; who raised it is read from the result. Any line the change shows in that file (52-55, 98-106, 113-128) counts, after task 11 showed a real problem pinned one line or file away.",
+      "expect": [
+        {
+          "file": "ReelHub.Business/Services/Billing/StripeSubscriptionMapper.cs",
+          "from": 52,
+          "to": 128,
+          "pattern": "incomplete|unpaid|not (yet )?paid|never paid|without pay|before (the )?payment|paid plan|for free|free (month|year|plan|access)|3-?d secure|abandon"
         }
       ]
     }
