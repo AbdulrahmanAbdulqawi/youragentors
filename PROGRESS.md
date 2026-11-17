@@ -2,6 +2,8 @@
 
 **Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 13:11): docs pointed at `main`. Spend this month: $23.56 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
+**Next:** task 1 of [Next: small steps](#next-small-steps) at the end of this file.
+
 ## v1 summary: the review crew
 
 **Result: `review` works end to end. Review golden set 8/8 on two runs. A review costs about $0.09 on a small change and about $0.56 on a real one (estimates).**
@@ -265,3 +267,41 @@ Built on branch `v1-web-screen`, from the "Focus" design Abdulrahman chose; merg
 - Titles before and after, same cases: "SQL injection: login-form email is concatenated into the query" became "Anyone at the login form can read or change the database"; the null-return case became "Checkout crashes when a shopper enters an unknown coupon code".
 - The technical name in brackets is also what keeps the golden set's text patterns matching (for example `injection`). If that instruction is ever removed, expect the scorer to miss findings that are still correct.
 - Checked on the screen: review 216 reads in plain words on the decide page. 109/109 tests, typecheck clean. `agent.ts` and retrieval were not touched, so the AaMa golden set was not re-run.
+
+## Next: small steps
+
+From four conference talks on multi-agent systems (LangChain, Factory, Warp, Grokbot), read on 2026-11-17. One task at a time, in order. Each task fits in one sitting and one commit, ends with what was run and what the result was, and is ticked here with a one-line note. A task that changes the reviewers' instructions re-runs the review golden set. Ideas not yet broken into tasks are under "Later"; one moves up only when the stage before it is done.
+
+### Stage 1: guardrails as tests (no model calls, $0)
+
+- [ ] 1. Only `src/agent.ts` imports the Agent SDK. A test reads every file in `src/` and fails if any other file imports `@anthropic-ai/claude-agent-sdk`, so no model call can skip the budget caps. Done when the test passes, and fails when such an import is added to another file by hand.
+- [ ] 2. `process.env` is read only in `src/config.ts`. Same kind of test, with `src/agent.ts` on an allowlist and the reason written next to it (it copies the environment for the Agent SDK subprocess and strips every `CLAUDE*` and `ANTHROPIC*` variable). A new exception fails the test.
+- [ ] 3. List which files may start a process, write files or reach the network (git, Postgres, Langfuse, the web server, the embedding-model download), and add a test that fails when any other file does.
+- [ ] 4. Add to CLAUDE.md: when an agent is corrected, the fix becomes a test or check where possible, and a written rule only when it cannot.
+
+### Stage 2: fix the reviewers' context in code (v1 decision 2)
+
+- [ ] 5. Show the titles of left-out findings in the review, one line each, in the Markdown and on the screen. No prompt change. Done when tests cover it and one review on the screen shows it.
+- [ ] 6. Tell the reviewers which files were left out of the diff as generated or binary, so they do not report them as missing. Done when the review golden set still passes 8/8 and ReelHub `68d0efc9` no longer gives the "no .Designer.cs file" finding. About $1.20 (estimate).
+
+### Stage 3: learn from your decisions
+
+- [ ] 7. A command that reports your decisions from `review_decisions`: per reviewer and per confidence band, how many findings were "I fixed it", "Not a problem" and "Look later". $0. Until there are about 20 decided findings it says the numbers are too few to act on.
+- [ ] 8. A real-change golden set from the two ReelHub changes in v1 item 8, with what is already known about them: `44763ff1` must raise the lost `RefreshUrl` test; `68d0efc9` must have nothing worth raising and no "missing generated file" finding. The audio-attachment bug is recorded as a known miss. Read-only on ReelHub.
+
+### Stage 4: the right model for each reviewer
+
+- [ ] 9. A model setting for each reviewer, defaulting to `DEVCREW_MODEL`, so nothing changes until one is set. The budget plan prices each reviewer with its own model. $0.
+- [ ] 10. Run the review golden set with a cheaper model for the tests and security reviewers, and record score, cost and time next to the current numbers. Abdulrahman decides whether to keep it.
+
+### Later (not broken into tasks yet)
+
+- Set the confidence threshold from your decisions, once task 7 has enough data.
+- Factory numbers on the History page: cost per useful finding, share of findings marked "Not a problem".
+- A finding that keeps coming back in one repository becomes a suggested guardrail (a lint rule, type or test) for that repository.
+- Loosen the budget plan so "Costs at most" is closer to the real cost (v1 decision 2).
+- v2 Implementer, in small steps of its own: a spec with a validation contract (the checks that define done, written before any code), then one implementer at a time with a written handoff, then the review crew as its validator.
+- Needs Abdulrahman's decision first, because it runs a target repository's code (in a locked-down container): the repository's own lint, typecheck and tests before the reviewers, and a behaviour check with screenshots.
+- The incident scout as the monitoring step; an observer agent that proposes fixes from decisions and traces; a starter template for new AaMa projects.
+
+Not planned: auto-merge or auto-ship, implementers working in parallel, large infrastructure, a model judging every trace.
