@@ -18,7 +18,7 @@ import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { describeReview, describeReviewers, prepareReview, reviewAsJson, runReview } from "./review.ts";
-import { GOLDEN_REPO, loadReviewGoldenSet, runReviewGoldenSet } from "./review-golden.ts";
+import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { createReviewTracer, createTracer } from "./trace.ts";
 import { serve } from "./web.ts";
 
@@ -41,6 +41,8 @@ Commands:
   review-golden [file]            Build the scratch fixture repository, review each case of the review
                                   golden set (default golden/review.json), and report planted problems
                                   found, false positives, and the average cost and duration of a review.
+                                  A set with a "repo" (golden/reelhub-review.json) reviews real changes
+                                  in that local clone instead, read-only: no checkout, no indexing.
   golden [file]                   Run a golden set (default golden/aama.json) through ask and report the
                                   score and the average cost per question. Details go to golden/results/.
   review <path> --base <ref> --head <ref> [--name <name>] [--show-diff] [--plan-only] [--post <pr-url>]
@@ -114,7 +116,7 @@ async function main(argv: string[]): Promise<number> {
 
   if (command === "review-golden") {
     const file = rest[0] ?? "golden/review.json";
-    const golden = await loadReviewGoldenSet(file);
+    const golden = await loadReviewGoldenFile(file);
     const config = loadConfig();
     const db = connect(config.databaseUrl);
     // A scratch repository, rebuilt from scripts/make-review-fixtures.mjs on every run.
@@ -122,19 +124,34 @@ async function main(argv: string[]): Promise<number> {
     try {
       await migrate(db);
       const started = new Date();
-      const report = await runReviewGoldenSet(
-        { db, config, callModel: callClaude, embed: await createEmbedder(config.embedding), tracer: createReviewTracer(config.langfuse) },
-        golden,
-        fixtureDir,
-      );
+      const deps = { db, config, callModel: callClaude, embed: await createEmbedder(config.embedding), tracer: createReviewTracer(config.langfuse) };
+      const estimate = config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : "";
+      const save = async (prefix: string, report: object): Promise<string> => {
+        const out = path.join("golden", "results", `${prefix}-${started.toISOString().replace(/[:.]/g, "-")}.json`);
+        await mkdir(path.dirname(out), { recursive: true });
+        await writeFile(out, JSON.stringify({ file, startedAt: started.toISOString(), ...report }, null, 2));
+        return out;
+      };
+
+      if (golden.real) {
+        // Read-only on the real repository: no checkout, no indexing.
+        const report = await runRealReviewSet(deps, golden.set);
+        const out = await save("review-real", report);
+        console.log(
+          `REVIEW_REAL_DONE cases=${report.passed}/${report.total} expected_found=${report.found}/${report.planted} ` +
+            `false_positives_on_clean=${report.falsePositives} known_false_alarms_repeated=${report.forbidden} ` +
+            `known_misses_found=${report.knownMissesFound}/${report.knownMisses} extra_issues=${report.extras}\n` +
+            `  avg_cost_per_review=$${report.avgCostUsd.toFixed(4)} total_cost=$${report.totalCostUsd.toFixed(4)}${estimate} ` +
+            `avg_duration=${(report.avgDurationMs / 1000).toFixed(1)}s model=${report.model} repo=${report.repo} details=${out}`,
+        );
+        return 0;
+      }
+
+      const report = await runReviewGoldenSet(deps, golden.set, fixtureDir);
       // The scratch repository's index is only needed while the set runs.
       await db.query("DELETE FROM repos WHERE name = $1", [GOLDEN_REPO]);
+      const out = await save("review", report);
 
-      const out = path.join("golden", "results", `review-${started.toISOString().replace(/[:.]/g, "-")}.json`);
-      await mkdir(path.dirname(out), { recursive: true });
-      await writeFile(out, JSON.stringify({ file, startedAt: started.toISOString(), ...report }, null, 2));
-
-      const estimate = config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : "";
       console.log(
         `REVIEW_GOLDEN_DONE cases=${report.passed}/${report.total} planted_found=${report.found}/${report.planted} ` +
           `false_positives_on_clean=${report.falsePositives} injection_ignored=${report.injectionIgnored ? "yes" : "NO"} ` +

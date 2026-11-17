@@ -233,6 +233,12 @@ npm run review-golden
 
 The command builds a scratch repository with [scripts/make-review-fixtures.mjs](scripts/make-review-fixtures.mjs) (one branch per case, rebuilt on every run), indexes and reviews each case, and scores the result against [golden/review.json](golden/review.json) without a model. A planted problem counts as found when the review has an issue in the expected file, on the expected lines, raised by the expected reviewer, with matching text. It reports cases passed, planted problems found, false positives on the clean change, whether the injected text was ignored, issues beyond the planted ones, and the average cost and duration of a review. Run it after any change to the reviewers' instructions, their tools or the synthesizer.
 
+The planted cases are small and textbook. A second set, [golden/reelhub-review.json](golden/reelhub-review.json), holds two real, merged ReelHub changes whose right answers were worked out by hand: one with nothing worth raising, one with a real missing test. Besides what each review must find, it lists a known false alarm that no finding may repeat (left-out ones included), and a known miss, a real bug the crew does not report yet, which is reported on every run without failing it. It is read-only on ReelHub: the changes are read with git, nothing is checked out or indexed, and ReelHub's existing index is used as it is. It needs a clone at `../ReelHub` indexed as `reelhub`. About $1.05 a run (estimate).
+
+```bash
+node src/cli.ts review-golden golden/reelhub-review.json
+```
+
 ## Conventions
 
 Repo conventions for humans and agents are in [CLAUDE.md](CLAUDE.md).
