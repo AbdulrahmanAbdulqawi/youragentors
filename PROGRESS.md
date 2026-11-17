@@ -1,8 +1,44 @@
 # DevCrew MVP progress
 
-**Status:** v1 (review crew) in progress on branch `v1-review-crew`; the MVP below is done. Running since 2026-11-17 10:48: the `devcrew-db-1` database and the six `devcrew-langfuse` containers (Langfuse UI at http://localhost:3100), kept up because item 9 needs both. No command in progress. Last result (2026-11-17 11:44): v1 item 8 committed; two real ReelHub changes reviewed for $0.44 and $0.68, one empty review and one with two true test gaps; ReelHub untouched. Spend this month: $21.66 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50, loop stops at $40. Auth mode: subscription, kept for all local testing. Next: v1 item 9 (tracing and logging). Nothing is pushed.
+**Status:** v1 (review crew) is finished on branch `v1-review-crew`: all nine items are ticked and the loop has stopped. Nothing is running: the `devcrew-db-1` database and the six `devcrew-langfuse` containers were stopped at 2026-11-17 11:50 (data kept; `docker compose up -d --wait` and `docker compose -f docker-compose.langfuse.yml up -d` start them again). Last result (2026-11-17 11:50): v1 item 9 committed; a real review was read back from Langfuse as one trace with five spans. Spend this month: $21.74 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription. Nothing is pushed.
 
-## Final summary
+## v1 summary: the review crew
+
+**Result: `review` works end to end. Review golden set 8/8 on two runs. A review costs about $0.09 on a small change and about $0.56 on a real one (estimates).**
+
+| | |
+| --- | --- |
+| Review golden set | 8 of 8 cases on both runs; 7 of 7 planted problems found; 0 false positives on the clean change; the injection was ignored and reported |
+| Average cost per review | $0.089 on the golden set (10 to 20 changed lines); $0.56 on two real ReelHub changes (339 and 652 added lines); $0.12 over all 32 reviews in the run log. All subscription estimates at list price |
+| Duration | 14 to 30 s per review; the three reviewers run at the same time |
+| Tests | 101 of 101, typecheck clean |
+| Spend on reviews | $3.84 of the $21.74 in the run log, none of it real billing |
+
+### What works
+
+- `node src/cli.ts review <repo> --base <ref> --head <ref>` reads the change with git (read-only), skips binary and generated files, and refuses a change too large for the $2.00 review cap before any model call.
+- Three reviewers (correctness, security, tests) read the same diff in parallel, each with a third of the budget, on the same isolated model path as the Librarian. Their only tools are `read_file` at the head commit and `search` over the index. A finding that does not point at a line in the diff is dropped and counted.
+- The synthesizer is plain code: it merges findings on the same line, keeps the highest severity, orders by severity, and leaves out anything under confidence 0.50. An empty review is a normal result.
+- The review is written to `reviews/` as Markdown and JSON, logged as one row in `runs`, and sent to Langfuse as one trace with a span per reviewer and one for the synthesizer.
+- `npm run review-golden` rebuilds a scratch repository with eight planted cases and scores the reviews without a model.
+
+### What is stubbed or not verified
+
+- **Posting is a dry run.** `--post <pr-url>` prints the exact `gh pr review --comment` command and body and runs nothing. No review has ever been posted.
+- **The real-repo check is two changes.** Both reported findings were true and the empty review was right, but the one real bug (an audio attachment that can never be matched) was left out at confidence 0.45, the same score as a false alarm. The threshold is not sorting well yet. See item 8.
+- **The security reviewer has never found anything outside the golden set.** Neither real change had a security problem that I could see, so this is untested, not good.
+- **The budget plan is much tighter than reality.** Real changes got 1 or 2 of 4 tool calls and cost 24% and 43% of the planned worst case. A change of 35 files fits the cap only with no tool calls at all.
+- **Reviewers are not told which generated files were skipped**, which caused the false alarm above.
+- The API-key path was not used for any review; every v1 number is a subscription estimate.
+
+### For you to decide
+
+1. Review `v1-review-crew` (it sits on top of `mvp-librarian`; neither is pushed) and push if you are happy.
+2. Whether to tell reviewers about skipped files, show left-out findings by title, and loosen the budget plan. Each changes the prompt or the caps, so I left them.
+3. Whether to make `--post` real. That is the first step that writes anything outside this machine.
+
+
+## MVP summary (the Librarian)
 
 **Result: the Librarian MVP works end to end. Golden set 10/10. Average cost per question $0.047 (estimate).**
 
@@ -200,4 +236,9 @@ Branch: `v1-review-crew`, from `mvp-librarian` (never pushed by the agent). The 
     1. Tell the reviewers which files were left out of the diff as generated, so they do not report them as missing.
     2. The reviewers got 1 or 2 of their 4 tool calls. The budget plan assumes the worst case; the real cost was 24% and 43% of it.
     3. Left-out findings are listed in the JSON file but only counted in the Markdown. Showing their titles in one line each would have surfaced the audio bug at no cost.
-- [ ] 9. Tracing and logging. Every review is logged in the `runs` table and sent to Langfuse as one trace with a span per reviewer and one for the synthesizer, with tokens, cost and duration each.
+- [x] 9. Tracing and logging. Every review is logged in the `runs` table and sent to Langfuse as one trace with a span per reviewer and one for the synthesizer, with tokens, cost and duration each.
+  - Done. The `runs` row already existed (kind `review`, totals in the columns, each reviewer's tokens, cost, duration, findings and tool calls in `detail`). New: `reviewToOtlp` and `createReviewTracer` in `src/trace.ts`, called at the end of `runReview`, so the `review` command and every `review-golden` case are traced. No new dependency; it is the same single HTTP request the Librarian's trace uses, and a Langfuse that is down is still only a warning.
+  - The trace is named `crew.review`. Root span: the change's refs and size in, the Markdown review out, totals in its metadata. One generation per reviewer with its own start and end, model, token usage, cost and findings. One plain span for the synthesizer: it calls no model, so its tokens and cost are recorded as zero rather than left looking like a model call. The diff is not sent.
+  - **Verified with a real review** (the golden `sql-injection` case, $0.0827, 23.9 s), read back from Langfuse's `/api/public/v2/observations`: 5 observations under one trace; `review.correctness` 4,124 in / 537 out, $0.0275, 18.6 s; `review.security` 4,191 / 570, $0.0248, 12.0 s; `review.tests` 7,156 / 981, $0.0304, 20.2 s; `review.synthesizer` 0 ms, no usage; the root 23,856 ms with `cost_usd` 0.0827. The same numbers as the terminal and as the `runs` row (15,471 in, 2,088 out, three reviewers in `detail`).
+  - Langfuse 4 has no `/api/public/traces` endpoint in this mode (HTTP 404, "events_only"); find a trace through the observations endpoint by name.
+  - 101/101 tests (2 new: the trace's shape, and that `runReview` sends one trace whose steps add up to the run). `agent.ts` and retrieval were not touched, so the AaMa golden set was not re-run, and the review golden set was not run this iteration.
