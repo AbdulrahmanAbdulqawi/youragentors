@@ -143,3 +143,27 @@ test("only the listed files use the network", () => {
       "Go through the module that already holds that connection (db.ts, trace.ts, agent.ts), or add the file to this list with its reason.",
   });
 });
+
+test("only the listed files write files", () => {
+  const fs = String.raw`["'](?:node:)?fs(?:\/promises)?["']`;
+  const writers =
+    "writeFile|appendFile|mkdir|mkdtemp|rm|rmdir|unlink|rename|copyFile|cp|symlink|link|truncate|chmod|chown|utimes|createWriteStream|open";
+  checkRule(nonTestFiles(), {
+    what: "write files",
+    patterns: [
+      new RegExp(String.raw`import\s*\{[^}]*\b(?:${writers})(?:Sync)?\b[^}]*\}\s*from\s*${fs}`), // import { writeFile } from "node:fs"
+      new RegExp(String.raw`import\s+(?:\*\s*as\s+\w+|\w+)(?:\s*,\s*\{[^}]*\})?\s+from\s*${fs}`), // import * as fs: can do anything
+      new RegExp(String.raw`\b(?:require|import)\s*\(\s*${fs}`), // require("fs"), import("node:fs")
+    ],
+    allowed: {
+      "src/cli.ts": "saves reviews to reviews/ and golden-set results to golden/results/, both in DevCrew's own folder",
+      "src/config.ts":
+        "the Settings page saves the spending and confidence limits to .env (to a temporary file first, then renamed into place)",
+      "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",
+      "scripts/make-review-fixtures.mjs":
+        "builds the scratch review-golden repository; it refuses any folder not under the system temp folder or named *review-golden*",
+    },
+    instead:
+      "DevCrew writes only its own files (reviews, results, settings), never a repository it reads. Return the text to src/cli.ts to save, or add the file to this list with its reason.",
+  });
+});
