@@ -80,13 +80,18 @@ export interface Citation {
 export function parseCitations(answer: string): Citation[] {
   const citations: Citation[] = [];
   const seen = new Set<string>();
-  for (const match of answer.matchAll(/\[([^\[\]\s:]+):(\d+)(?:\s*[-–]\s*(\d+))?\]/g)) {
-    const startLine = Number(match[2]);
-    const endLine = match[3] ? Number(match[3]) : startLine;
-    const key = `${match[1]}:${startLine}-${endLine}`;
-    if (seen.has(key) || endLine < startLine) continue;
-    seen.add(key);
-    citations.push({ path: match[1]!, startLine, endLine });
+  // A bracket may hold one citation or several: [a.js:6, a.js:24].
+  for (const bracket of answer.matchAll(/\[([^\[\]]+)\]/g)) {
+    for (const part of bracket[1]!.split(/[,;]/)) {
+      const match = /^\s*([^\s:]+):(\d+)(?:\s*[-–]\s*(\d+))?\s*$/.exec(part);
+      if (!match) continue;
+      const startLine = Number(match[2]);
+      const endLine = match[3] ? Number(match[3]) : startLine;
+      const key = `${match[1]}:${startLine}-${endLine}`;
+      if (seen.has(key) || endLine < startLine) continue;
+      seen.add(key);
+      citations.push({ path: match[1]!, startLine, endLine });
+    }
   }
   return citations;
 }

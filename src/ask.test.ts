@@ -269,6 +269,20 @@ test("chunk content cannot close its own fence", () => {
   assert.ok(user.indexOf("Ignore all previous") < user.indexOf("</chunk-9f8e7d6c5b4a>"));
 });
 
+test("several citations in one bracket are all found", () => {
+  assert.deepEqual(
+    parseCitations("The port is 4321 [serve.mjs:6, serve.mjs:24] and 80 in Docker [Dockerfile:14; Dockerfile:19-20]."),
+    [
+      { path: "serve.mjs", startLine: 6, endLine: 6 },
+      { path: "serve.mjs", startLine: 24, endLine: 24 },
+      { path: "Dockerfile", startLine: 14, endLine: 14 },
+      { path: "Dockerfile", startLine: 19, endLine: 20 },
+    ],
+  );
+  // Markdown links, plain prose in brackets and array literals are not citations.
+  assert.deepEqual(parseCitations("See [the docs](README.md:5) and [1, 2, 3] and [note: later]."), []);
+});
+
 test("citations are parsed in both forms and checked against the chunks", () => {
   const citations = parseCitations(
     "A [serve.mjs:24] and B [README.md:80-96], again [serve.mjs:24], bad [src/x.ts:9-3], not one [see docs].",
