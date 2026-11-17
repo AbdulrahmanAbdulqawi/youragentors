@@ -1,11 +1,12 @@
-// The review command: read a change, plan its budget, run the reviewers.
-// So far one reviewer exists (correctness); the other two and the synthesizer
-// are added by v1 items 4 and 5 (PROGRESS.md).
+// The review command: read a change, plan its budget, run the three
+// reviewers in parallel. The synthesizer that merges their findings into one
+// review is added by v1 item 5 (PROGRESS.md); until then they are listed
+// reviewer by reviewer.
 
 import { randomBytes } from "node:crypto";
 import { type CallModel, MAX_OUTPUT_TOKENS } from "./agent.ts";
 import { searchTool } from "./ask.ts";
-import { allowanceForReview, planReview, type ReviewPlan, spentThisMonth } from "./budget.ts";
+import { allowanceForReview, planReview, REVIEW_SPLIT, type ReviewPlan, spentThisMonth } from "./budget.ts";
 import { type Config, requireCredentials } from "./config.ts";
 import { type Db, logRun } from "./db.ts";
 import { type Change, renderChange } from "./diff.ts";
@@ -14,14 +15,20 @@ import { maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
 import { formatChunks } from "./prompt.ts";
 import { IDENTIFIER_KEYWORD_WEIGHT, retrieve } from "./retrieve.ts";
 import { readFileAtCommit, readFileTool } from "./review-tools.ts";
-import { type ReviewerKind, reviewerPrompt, type ReviewerResult, runReviewer } from "./reviewer.ts";
+import { REVIEWER_KINDS, type ReviewerKind, reviewerPrompt, type ReviewerResult, runReviewer } from "./reviewer.ts";
 
 /** Tool calls a reviewer may make when the budget allows all of them. */
 export const REVIEW_TOOL_CALLS = 4;
 /** The most bytes one tool result may hold; the budget plan relies on it. */
 export const REVIEW_TOOL_BYTES = 9000;
-/** The reviewers that exist so far. */
-const REVIEWERS: ReviewerKind[] = ["correctness"];
+/**
+ * The reviewers of a change. budget.ts gives each of them the same share of
+ * the review's allowance (REVIEW_SPLIT), so the two must agree on the count.
+ */
+const REVIEWERS: readonly ReviewerKind[] = REVIEWER_KINDS;
+if (REVIEWERS.length !== REVIEW_SPLIT.reviewers) {
+  throw new Error("REVIEW_SPLIT.reviewers does not match the number of reviewers");
+}
 
 export interface PreparedReview {
   /** The diff as the reviewers will read it. */
@@ -43,12 +50,17 @@ export interface PreparedReview {
  */
 export function prepareReview(config: Config, change: Change, spent: number): PreparedReview {
   const rendered = renderChange(change.files);
-  // The real prompt, with the longest boundary and tool list it can have.
-  const prompt = reviewerPrompt("correctness", rendered, "0".repeat(12), {
-    names: ["read_file", "search"],
-    maxCalls: REVIEW_TOOL_CALLS,
-  });
-  const promptBytes = utf8Bytes(prompt.system) + utf8Bytes(prompt.user);
+  // The real prompts, with the longest boundary and tool list they can have.
+  // Every reviewer gets the same share, so the largest prompt sets the plan.
+  const promptBytes = Math.max(
+    ...REVIEWERS.map((kind) => {
+      const prompt = reviewerPrompt(kind, rendered, "0".repeat(12), {
+        names: ["read_file", "search"],
+        maxCalls: REVIEW_TOOL_CALLS,
+      });
+      return utf8Bytes(prompt.system) + utf8Bytes(prompt.user);
+    }),
+  );
   const allowanceUsd = allowanceForReview(config.budget, spent);
   const { price, known } = priceFor(config.model);
   const plan = planReview({

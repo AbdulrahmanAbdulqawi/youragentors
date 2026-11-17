@@ -33,7 +33,7 @@ Commands:
                                   score and the average cost per question. Details go to golden/results/.
   review <path> --base <ref> --head <ref> [--name <name>] [--show-diff] [--plan-only]
                                   Review what <head> changes since it diverged from <base> in a local git
-                                  repository. Read-only. So far one reviewer runs (correctness); it can
+                                  repository. Read-only. Three reviewers run in parallel (correctness, security, tests); each can
                                   read files and, if the repository is indexed as <name>, search it.
                                   --plan-only stops after the budget plan, before any model call.
 `;

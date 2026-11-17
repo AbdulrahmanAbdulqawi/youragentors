@@ -11,7 +11,8 @@ import { ModelError } from "./agent.ts";
 import type { Credentials } from "./config.ts";
 import { type Change, shownLines } from "./diff.ts";
 
-export type ReviewerKind = "correctness";
+export const REVIEWER_KINDS = ["correctness", "security", "tests"] as const;
+export type ReviewerKind = (typeof REVIEWER_KINDS)[number];
 export type Severity = "blocker" | "should-fix" | "nit";
 
 export interface Finding {
@@ -44,6 +45,30 @@ const BRIEFS: Record<ReviewerKind, Brief> = {
     notItsJob:
       "security weaknesses and missing tests (other reviewers cover those), and style, naming, " +
       "formatting or refactoring preferences.",
+  },
+  security: {
+    job:
+      "security weaknesses: ways someone could misuse this code. Untrusted input reaching a query, a " +
+      "shell command, a file path, HTML or a URL without being made safe (injection, path traversal, " +
+      "XSS, SSRF); a missing or wrong authentication or permission check, including one user reaching " +
+      "another's data; secrets, tokens or passwords written in code, logs, errors or responses; weak " +
+      "or misused cryptography and randomness; and unsafe defaults such as a check that fails open. " +
+      "Say who could exploit it and what they would gain.",
+    notItsJob:
+      "ordinary bugs with no security consequence and missing tests (other reviewers cover those), " +
+      "style, and general hardening advice that does not point at a concrete weakness in this change.",
+  },
+  tests: {
+    job:
+      "the tests for this change. Behaviour the change adds or alters that no test covers, where a " +
+      "regression would go unnoticed; a test that was deleted or weakened to make the change pass; and " +
+      "tests in the change that cannot fail or do not check what they claim (no assertion, asserting on " +
+      "a mock's own return value, a condition that is always true, an error swallowed). Before saying a " +
+      "test is missing, look for existing tests of that code with your tools. Point the finding at the " +
+      "changed line whose behaviour is untested, and name the case a test should cover.",
+    notItsJob:
+      "bugs and security weaknesses in the code itself (other reviewers cover those), test style or " +
+      "naming, and asking for tests of trivial code such as constants, wiring or generated files.",
   },
 };
 
