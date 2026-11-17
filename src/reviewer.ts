@@ -194,6 +194,8 @@ export interface ReviewerResult {
   dropped: DroppedFinding[];
   /** The tool calls the reviewer made, in order, as "name(arguments)". */
   toolCalls: string[];
+  /** The models the SDK reports the call ran on; absent when no call completed. */
+  modelsUsed?: string[];
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -262,6 +264,7 @@ export async function runReviewer(
     outputTokens: response.outputTokens,
     costUsd: response.costUsd,
     durationMs: Date.now() - started,
+    modelsUsed: response.modelsUsed,
   };
   try {
     return { ...base, ok: true, ...parseFindings(kind, response.text, change), ...usage };

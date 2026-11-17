@@ -290,6 +290,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
       reviewers: reviewers.map((r) => ({
         reviewer: r.reviewer,
         model: prepared.plans[r.reviewer].model,
+        modelsUsed: r.modelsUsed,
         ok: r.ok,
         error: r.error,
         findings: r.findings,

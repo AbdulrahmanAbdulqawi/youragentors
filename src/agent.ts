@@ -47,6 +47,8 @@ export interface ModelResponse {
   apiDurationMs: number;
   /** The credential the SDK says it used, e.g. "ANTHROPIC_API_KEY" or "oauth". */
   credentialSource?: string;
+  /** The models the SDK reports this call ran on, from its per-model usage. */
+  modelsUsed?: string[];
 }
 
 export class ModelError extends Error {
@@ -60,6 +62,21 @@ export class ModelError extends Error {
 }
 
 export type CallModel = (request: ModelRequest) => Promise<ModelResponse>;
+
+/**
+ * Checks that a call ran on the model it asked for, and on no other. The
+ * budget priced that model and the review names it, so a different one, or an
+ * extra one, stops the run instead of being logged under the wrong name. The
+ * SDK reports usage per model by plain name (seen: ["claude-haiku-5-5"]).
+ */
+export function checkModelsUsed(requested: string, used: string[], costUsd = 0): void {
+  if (used.length === 1 && used[0] === requested) return;
+  throw new ModelError(
+    `Model call failed: asked for ${requested}, but the SDK reports the call ran on ` +
+      `${used.length > 0 ? used.join(", ") : "no model"}. Its answer was not used.`,
+    costUsd,
+  );
+}
 
 /**
  * The model's output limit per turn. Thinking counts as output, so this bounds
@@ -226,6 +243,8 @@ export const callClaude: CallModel = async (request) => {
             : `${message.subtype}${"errors" in message ? `: ${message.errors.join("; ")}` : ""}`;
       throw new ModelError(`Model call failed: ${reason}`, costUsd);
     }
+    const modelsUsed = Object.keys(message.modelUsage).sort();
+    checkModelsUsed(request.model, modelsUsed, costUsd);
     return {
       text: message.result.trim(),
       inputTokens,
@@ -233,6 +252,7 @@ export const callClaude: CallModel = async (request) => {
       costUsd,
       apiDurationMs: message.duration_api_ms,
       credentialSource,
+      modelsUsed,
     };
   }
   throw new ModelError("Model call ended without a result");

@@ -76,6 +76,8 @@ export interface AskResult {
   costUsd: number;
   /** Which credential the SDK reports it used; undefined when no call was made. */
   credentialSource?: string;
+  /** The models the SDK reports the call ran on; undefined when no call was made. */
+  modelsUsed?: string[];
   durationMs: number;
 }
 
@@ -117,6 +119,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
         budget: result.budget,
         chunksShown: result.hits.length,
         answer: result.answer,
+        modelsUsed: result.modelsUsed,
       },
     });
     await deps.tracer?.({
@@ -260,6 +263,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
     outputTokens: response.outputTokens,
     costUsd: response.costUsd,
     credentialSource: response.credentialSource,
+    modelsUsed: response.modelsUsed,
   };
   const all = parseCitations(response.text);
   const citations = all.filter((citation) => isGrounded(citation, hits));

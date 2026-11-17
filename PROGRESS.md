@@ -2,7 +2,7 @@
 
 **Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 15:56): stages 1 to 3 merged into `main` on this machine (12 commits ahead of GitHub, not pushed); small-steps tasks 9 and 10 done on branch `stage-4-model-per-reviewer`, which finishes the small-steps list. Sonnet for the tests reviewer failed the real-change set; nothing was switched (`.env` has no reviewer models). Spend this month: about $26.97 in the run log (task 6 added $1.18, task 8 $1.04, task 10 $1.19), of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
-**Next:** the ten small steps are done. Next is choosing what to break into small tasks from "Later" in [Next: small steps](#next-small-steps).
+**Next:** task 11 of [Next: small steps](#next-small-steps): Opus, Sonnet and Haiku compared.
 
 ## v1 summary: the review crew
 
@@ -332,6 +332,10 @@ From four conference talks on multi-agent systems (LangChain, Factory, Warp, Gro
   - **Security on Sonnet** found every planted security problem in the textbook set and correctly raised nothing on the real changes, but neither real change has a security problem, so it is not tested on real code.
   - The extra issues were read by hand and are fair; the one new one, "Failed notifications are silently treated as sent" (Opus correctness, 0.85), is true: the planted notify code never checks the webhook's answer. The faster textbook times are not a fair comparison: an earlier all-Opus run took 15.5 s per review.
   - **Read with care:** one run of each. Sonnet roughly halves the cost of the two reviewers it replaced and missed the real set's one expected problem; one more run would show whether that miss repeats. **For Abdulrahman to decide:** keep all reviewers on Opus (the current state); or put only the security reviewer on Sonnet (about $0.10 less per real review, untested on real security problems); or run the real set again with Sonnet before deciding (about $0.70).
+
+### Stage 5: Opus, Sonnet and Haiku compared (asked for after task 10)
+
+- [ ] 11. Compare three whole crews (all Opus, all Sonnet, all Haiku) on both review golden sets, so each model is seen in each reviewer's job: two runs of each set for Sonnet and Haiku, one more of each for Opus. First make DevCrew record the model the SDK actually ran and fail loudly when it is not the one asked for. Report, per job and model: problems found, missed, false alarms, and cost per review. `.env` is not changed. About $3.75 (estimate).
 
 ### Later (not broken into tasks yet)
 
