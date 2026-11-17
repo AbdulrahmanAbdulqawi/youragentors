@@ -39,3 +39,44 @@ test("only src/agent.ts talks to Claude", () => {
       "Pass a ModelRequest to callClaude (or take a CallModel as a dependency) instead.",
   );
 });
+
+/** Files besides src/config.ts that may read process.env, each with its reason. */
+const SETTINGS_EXCEPTIONS: Record<string, string> = {
+  "src/agent.ts":
+    "copies the environment for the Agent SDK's subprocess, removes every CLAUDE* and ANTHROPIC* variable and puts back exactly one credential",
+  "scripts/make-review-fixtures.mjs":
+    "passes the environment on to git, with fixed commit dates so the fixture repository is the same on every run",
+};
+
+test("only src/config.ts reads settings, apart from the listed exceptions", () => {
+  const readsSettings = [
+    /\bprocess\s*\.\s*env\b/, // process.env
+    /\bprocess\s*\[\s*["'`]env["'`]\s*\]/, // process["env"]
+    /\{[^}]*\benv\b[^}]*\}\s*=\s*process\b/, // const { env } = process
+    /\bimport\s*\{[^}]*\benv\b[^}]*\}\s*from\s*["'](?:node:)?process["']/, // import { env } from "node:process"
+  ];
+  const reads = (source: string) => readsSettings.some((pattern) => pattern.test(source));
+  // Test files are skipped: they quote code as text (the diff fixtures contain
+  // `process.env.PORT`), and they are not part of a run.
+  const files = codeFiles().filter((f) => !/\.test\.[a-z]+$/.test(f.path));
+
+  const config = files.find((f) => f.path === "src/config.ts");
+  assert.ok(config && reads(config.source), "src/config.ts was not found or no longer reads process.env");
+
+  // An exception that no longer reads settings is taken off the list, so the list stays honest.
+  for (const path of Object.keys(SETTINGS_EXCEPTIONS)) {
+    const file = files.find((f) => f.path === path);
+    assert.ok(file && reads(file.source), `${path} no longer reads process.env: remove it from SETTINGS_EXCEPTIONS`);
+  }
+
+  const offenders = files
+    .filter((f) => f.path !== "src/config.ts" && !(f.path in SETTINGS_EXCEPTIONS) && reads(f.source))
+    .map((f) => f.path);
+  assert.deepEqual(
+    offenders,
+    [],
+    `${offenders.join(", ")} reads process.env directly. Settings are read only in src/config.ts, where they ` +
+      "are checked and secrets are masked: add the setting to config.ts and pass it in. If a file really must " +
+      "copy the environment (as src/agent.ts does for its subprocess), add it to SETTINGS_EXCEPTIONS with the reason.",
+  );
+});
