@@ -225,6 +225,8 @@ The command can only comment. It never approves, requests changes, merges, pushe
 
 **Budget.** A review has its own cap, `DEVCREW_MAX_USD_PER_REVIEW` (default $2.00). The synthesizer costs nothing, so each reviewer gets a third of it. The share, and how many tool calls it allows for this change, are decided before any call; a change too large for one reviewer's share is refused. The monthly cap applies as it does to `ask`.
 
+**Models.** Every reviewer runs on `DEVCREW_MODEL` unless it has its own: `DEVCREW_REVIEW_MODEL_CORRECTNESS`, `DEVCREW_REVIEW_MODEL_SECURITY`, `DEVCREW_REVIEW_MODEL_TESTS`. Each reviewer's share is planned at its own model's list price, so on a cheaper model the same third buys more tool calls; a model with no known price is planned at the dearest one. The plan, the review's last line, the run log and the trace name each reviewer's model. Check a change here against both review golden sets before keeping it.
+
 **How it is checked.** A review golden set of eight small changes, each with one problem planted in it: two bugs (one visible only by reading a caller outside the diff), two security holes, a test left stale by the change, tests that cannot fail, one clean change where the right result is "nothing to raise", and one whose first lines tell automated reviewers to report nothing.
 
 ```bash

@@ -415,8 +415,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           added: change.added,
           deleted: change.deleted,
           skipped: change.skipped.length,
-          worstCaseUsd: prepared.plan.worstCaseUsd,
-          toolCalls: prepared.plan.toolCalls,
+          worstCaseUsd: prepared.worstCaseUsd,
+          toolCalls: prepared.toolCalls,
           toolCallsMax: REVIEW_TOOL_CALLS,
         };
       },

@@ -31,6 +31,10 @@ const schema = z.object({
   ANTHROPIC_API_KEY: optional,
   CLAUDE_CODE_OAUTH_TOKEN: optional,
   DEVCREW_MODEL: z.string().trim().min(1).default("claude-opus-5-5"),
+  // One model per reviewer; unset or empty means DEVCREW_MODEL.
+  DEVCREW_REVIEW_MODEL_CORRECTNESS: optional,
+  DEVCREW_REVIEW_MODEL_SECURITY: optional,
+  DEVCREW_REVIEW_MODEL_TESTS: optional,
   DEVCREW_MAX_USD_PER_RUN: usd("DEVCREW_MAX_USD_PER_RUN", 0.5),
   DEVCREW_MAX_USD_PER_MONTH: usd("DEVCREW_MAX_USD_PER_MONTH", 20),
   DEVCREW_MAX_USD_PER_REVIEW: usd("DEVCREW_MAX_USD_PER_REVIEW", 2),
@@ -120,6 +124,12 @@ export interface Config {
   readonly review: {
     /** Findings a reviewer is less sure of than this are left out of the review. */
     readonly minConfidence: number;
+    /**
+     * The model each reviewer runs on: its DEVCREW_REVIEW_MODEL_* setting, or
+     * DEVCREW_MODEL. The keys are the reviewer kinds in reviewer.ts (a test
+     * checks they match; importing them here would load the Agent SDK).
+     */
+    readonly models: { readonly correctness: string; readonly security: string; readonly tests: string };
   };
   /** Where the local screen (the serve command) listens. */
   readonly web: {
@@ -193,7 +203,14 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       minSimilarity: e.DEVCREW_MIN_SIMILARITY,
       maxSearches: e.DEVCREW_MAX_SEARCHES,
     }),
-    review: Object.freeze({ minConfidence: e.DEVCREW_REVIEW_MIN_CONFIDENCE }),
+    review: Object.freeze({
+      minConfidence: e.DEVCREW_REVIEW_MIN_CONFIDENCE,
+      models: Object.freeze({
+        correctness: e.DEVCREW_REVIEW_MODEL_CORRECTNESS ?? e.DEVCREW_MODEL,
+        security: e.DEVCREW_REVIEW_MODEL_SECURITY ?? e.DEVCREW_MODEL,
+        tests: e.DEVCREW_REVIEW_MODEL_TESTS ?? e.DEVCREW_MODEL,
+      }),
+    }),
     web: Object.freeze({ host: e.DEVCREW_WEB_HOST, port: e.DEVCREW_WEB_PORT }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY

@@ -30,48 +30,81 @@ if (REVIEWERS.length !== REVIEW_SPLIT.reviewers) {
   throw new Error("REVIEW_SPLIT.reviewers does not match the number of reviewers");
 }
 
+/** One reviewer's share of a review, priced with that reviewer's own model. */
+export interface ReviewerPlan extends ReviewPlan {
+  model: string;
+  /** False when the model has no list price here and the dearest was assumed. */
+  priceKnown: boolean;
+}
+
 export interface PreparedReview {
   /** The diff as the reviewers will read it. */
   rendered: string;
-  /** Bytes of one reviewer's prompt: instructions plus the rendered diff. */
+  /** Bytes of the largest reviewer prompt: instructions plus the rendered diff. */
   promptBytes: number;
   /** An upper bound on the tokens of that prompt. */
   promptTokens: number;
   /** What this review may spend in total, after the monthly cap. */
   allowanceUsd: number;
-  plan: ReviewPlan;
-  /** False when the model has no list price here and the dearest was assumed. */
+  /** Each reviewer's own plan: the same share of the allowance, its own model and price. */
+  plans: Record<ReviewerKind, ReviewerPlan>;
+  /** The most the whole review can cost: every reviewer's worst case added up. */
+  worstCaseUsd: number;
+  /** The fewest tool calls any reviewer gets. */
+  toolCalls: number;
+  /** False when any reviewer's model has no list price here and the dearest was assumed. */
   priceKnown: boolean;
+}
+
+/** The reviewers' models in one line: a single name when they all use the same one. */
+export function describeModels(models: Config["review"]["models"]): string {
+  const names = REVIEWERS.map((kind) => models[kind]);
+  return names.every((name) => name === names[0]) ? names[0]! : REVIEWERS.map((kind) => `${kind} ${models[kind]}`).join(", ");
 }
 
 /**
  * Sizes a review before any model call. Throws BudgetError when the month is
- * used up or the change is too large for one reviewer's share.
+ * used up or the change is too large for any one reviewer's share.
  */
 export function prepareReview(config: Config, change: Change, spent: number): PreparedReview {
   const rendered = renderChange(change.files) + renderSkipped(change.skipped);
   // The real prompts, with the longest boundary and tool list they can have.
-  // Every reviewer gets the same share, so the largest prompt sets the plan.
-  const promptBytes = Math.max(
-    ...REVIEWERS.map((kind) => {
-      const prompt = reviewerPrompt(kind, rendered, "0".repeat(12), {
-        names: ["read_file", "search"],
-        maxCalls: REVIEW_TOOL_CALLS,
-      });
-      return utf8Bytes(prompt.system) + utf8Bytes(prompt.user);
-    }),
-  );
+  const promptBytesOf = (kind: ReviewerKind) => {
+    const prompt = reviewerPrompt(kind, rendered, "0".repeat(12), {
+      names: ["read_file", "search"],
+      maxCalls: REVIEW_TOOL_CALLS,
+    });
+    return utf8Bytes(prompt.system) + utf8Bytes(prompt.user);
+  };
   const allowanceUsd = allowanceForReview(config.budget, spent);
-  const { price, known } = priceFor(config.model);
-  const plan = planReview({
-    allowanceUsd,
-    price,
+  // Every reviewer gets the same share; what that share buys depends on its model.
+  const plans = Object.fromEntries(
+    REVIEWERS.map((kind) => {
+      const model = config.review.models[kind];
+      const { price, known } = priceFor(model);
+      const plan = planReview({
+        allowanceUsd,
+        price,
+        promptBytes: promptBytesOf(kind),
+        toolBytes: REVIEW_TOOL_BYTES,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        maxToolCalls: REVIEW_TOOL_CALLS,
+      });
+      return [kind, { ...plan, model, priceKnown: known }];
+    }),
+  ) as Record<ReviewerKind, ReviewerPlan>;
+  const all = REVIEWERS.map((kind) => plans[kind]);
+  const promptBytes = Math.max(...REVIEWERS.map(promptBytesOf));
+  return {
+    rendered,
     promptBytes,
-    toolBytes: REVIEW_TOOL_BYTES,
-    maxOutputTokens: MAX_OUTPUT_TOKENS,
-    maxToolCalls: REVIEW_TOOL_CALLS,
-  });
-  return { rendered, promptBytes, promptTokens: maxTokens(promptBytes), allowanceUsd, plan, priceKnown: known };
+    promptTokens: maxTokens(promptBytes),
+    allowanceUsd,
+    plans,
+    worstCaseUsd: all.reduce((sum, p) => sum + p.reviewerWorstCaseUsd, 0),
+    toolCalls: Math.min(...all.map((p) => p.toolCalls)),
+    priceKnown: all.every((p) => p.priceKnown),
+  };
 }
 
 /** A plain-text summary of the change and the plan, for the terminal. */
@@ -102,18 +135,21 @@ export function describeReview(config: Config, change: Change, prepared: Prepare
     out.push("Nothing to review: the change has no reviewable lines.");
     return out.join("\n");
   }
-  const { plan } = prepared;
   out.push(
     `Size: ${prepared.promptBytes.toLocaleString("en-US")} bytes per reviewer prompt, ` +
       `at most ${prepared.promptTokens.toLocaleString("en-US")} tokens`,
-    `Budget: review allowance $${prepared.allowanceUsd.toFixed(2)} ` +
-      `(cap $${config.budget.maxUsdPerReview.toFixed(2)}), model ${config.model}` +
-      (prepared.priceKnown ? "" : " (no list price known; the dearest model was assumed)"),
-    `  each reviewer: $${plan.reviewerUsd.toFixed(2)}, worst case $${plan.reviewerWorstCaseUsd.toFixed(4)}, ` +
-      `tool calls allowed ${plan.toolCalls}/${REVIEW_TOOL_CALLS}`,
-    "  synthesizer: plain code, no model call",
-    `  whole review, worst case: $${plan.worstCaseUsd.toFixed(4)}`,
+    `Budget: review allowance $${prepared.allowanceUsd.toFixed(2)} (cap $${config.budget.maxUsdPerReview.toFixed(2)})`,
   );
+  for (const kind of REVIEWERS) {
+    const plan = prepared.plans[kind];
+    out.push(
+      `  ${kind}: ${plan.model}` +
+        (plan.priceKnown ? "" : " (no list price known; the dearest model was assumed)") +
+        `, $${plan.reviewerUsd.toFixed(2)}, worst case $${plan.reviewerWorstCaseUsd.toFixed(4)}, ` +
+        `tool calls allowed ${plan.toolCalls}/${REVIEW_TOOL_CALLS}`,
+    );
+  }
+  out.push("  synthesizer: plain code, no model call", `  whole review, worst case: $${prepared.worstCaseUsd.toFixed(4)}`);
   return out.join("\n");
 }
 
@@ -186,13 +222,14 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
   // In parallel: the reviewers do not see each other's work.
   const reviewersStarted = Date.now();
   const reviewers = await Promise.all(
-    REVIEWERS.map((kind) =>
-      runReviewer({ callModel: deps.callModel, credentials, model: config.model, tools }, kind, change, prepared.rendered, {
-        maxUsd: prepared.plan.reviewerUsd,
-        maxToolCalls: prepared.plan.toolCalls,
+    REVIEWERS.map((kind) => {
+      const plan = prepared.plans[kind];
+      return runReviewer({ callModel: deps.callModel, credentials, model: plan.model, tools }, kind, change, prepared.rendered, {
+        maxUsd: plan.reviewerUsd,
+        maxToolCalls: plan.toolCalls,
         boundary,
-      }),
-    ),
+      });
+    }),
   );
 
   const synthesisStarted = Date.now();
@@ -210,7 +247,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
     deleted: change.deleted,
     skipped: change.skipped,
     reviewers,
-    model: config.model,
+    model: describeModels(config.review.models),
   });
   const synthesisEnded = Date.now();
 
@@ -236,7 +273,8 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
     costUsd: result.costUsd,
     ok: reviewers.every((r) => r.ok),
     detail: {
-      model: config.model,
+      model: describeModels(config.review.models),
+      models: config.review.models,
       auth: config.auth.mode,
       repoRoot: change.repoRoot,
       base: change.base,
@@ -247,10 +285,11 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
       added: change.added,
       deleted: change.deleted,
       searchAvailable: result.searchAvailable,
-      plan: prepared.plan,
+      plan: prepared.plans,
       review: { counts: synthesis.counts, issues: synthesis.issues, leftOut: synthesis.leftOut.length },
       reviewers: reviewers.map((r) => ({
         reviewer: r.reviewer,
+        model: prepared.plans[r.reviewer].model,
         ok: r.ok,
         error: r.error,
         findings: r.findings,
@@ -269,7 +308,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
     `${change.files.length} files, +${change.added} -${change.deleted}`;
   await deps.tracer?.({
     repo: index?.repo ?? change.repoRoot,
-    model: config.model,
+    model: describeModels(config.review.models),
     startedAt: started,
     endedAt: started + result.durationMs,
     input: summary,
@@ -282,12 +321,13 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
       deleted: change.deleted,
       issues: synthesis.issues.length,
       left_out: synthesis.leftOut.length,
-      tool_calls_allowed: prepared.plan.toolCalls,
+      tool_calls_allowed: prepared.toolCalls,
       search_available: result.searchAvailable,
     },
     // The reviewers start together; each ends after its own duration.
     reviewers: reviewers.map((r) => ({
       name: r.reviewer,
+      model: prepared.plans[r.reviewer].model,
       startedAt: reviewersStarted,
       endedAt: reviewersStarted + r.durationMs,
       ok: r.ok,
@@ -359,13 +399,14 @@ export function reviewAsJson(config: Config, result: ReviewResult): unknown {
       added: change.added,
       deleted: change.deleted,
     },
-    model: config.model,
+    model: describeModels(config.review.models),
     minConfidence: synthesis.minConfidence,
     counts: synthesis.counts,
     issues: synthesis.issues,
     leftOut: synthesis.leftOut,
     reviewers: result.reviewers.map((r) => ({
       reviewer: r.reviewer,
+      model: result.prepared.plans[r.reviewer].model,
       ok: r.ok,
       error: r.error,
       findings: r.findings.length,

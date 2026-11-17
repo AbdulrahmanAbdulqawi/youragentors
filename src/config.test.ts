@@ -22,7 +22,10 @@ test("applies defaults when only the API key is set", () => {
   assert.equal(config.databaseUrl, "postgres://devcrew:devcrew@localhost:5434/devcrew");
   assert.equal(config.langfuse, undefined);
   assert.deepEqual(config.retrieval, { topK: 10, minSimilarity: 0.8, maxSearches: 3 });
-  assert.deepEqual(config.review, { minConfidence: 0.5 });
+  assert.deepEqual(config.review, {
+    minConfidence: 0.5,
+    models: { correctness: "claude-opus-5-5", security: "claude-opus-5-5", tests: "claude-opus-5-5" },
+  });
   assert.deepEqual(config.embedding, {
     model: "Xenova/multilingual-e5-small",
     cacheDir: ".cache/models",
@@ -41,6 +44,21 @@ test("reads overrides and treats empty values as unset", () => {
   assert.equal(config.budget.maxUsdPerRun, 0.1);
   assert.equal(config.budget.maxUsdPerMonth, 20);
   assert.equal(config.langfuse, undefined);
+});
+
+test("each reviewer can have its own model; unset or empty means DEVCREW_MODEL", () => {
+  const config = parseConfig({
+    DEVCREW_MODEL: "claude-opus-5-5",
+    DEVCREW_REVIEW_MODEL_SECURITY: " claude-sonnet-5-5 ",
+    DEVCREW_REVIEW_MODEL_TESTS: "claude-haiku-5-5",
+    DEVCREW_REVIEW_MODEL_CORRECTNESS: "",
+  });
+  assert.deepEqual(config.review.models, { correctness: "claude-opus-5-5", security: "claude-sonnet-5-5", tests: "claude-haiku-5-5" });
+  assert.deepEqual(parseConfig({ DEVCREW_MODEL: "claude-sonnet-5-5" }).review.models, {
+    correctness: "claude-sonnet-5-5",
+    security: "claude-sonnet-5-5",
+    tests: "claude-sonnet-5-5",
+  });
 });
 
 test("the API key is optional to load but required to call Claude", () => {

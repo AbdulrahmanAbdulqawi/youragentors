@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 15:36): stages 1 and 2 merged into `main` on this machine (9 commits ahead of GitHub, not pushed); small-steps tasks 7 and 8 done on branch `stage-3-decisions`, which finishes stage 3. Spend this month: about $25.78 in the run log (task 6 added $1.18, task 8 $1.04), of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
+**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 15:45): stages 1 to 3 merged into `main` on this machine (12 commits ahead of GitHub, not pushed); small-steps task 9 done on branch `stage-4-model-per-reviewer`. Spend this month: about $25.78 in the run log (task 6 added $1.18, task 8 $1.04), of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
-**Next:** task 9 of [Next: small steps](#next-small-steps) at the end of this file.
+**Next:** task 10 of [Next: small steps](#next-small-steps) at the end of this file.
 
 ## v1 summary: the review crew
 
@@ -312,7 +312,10 @@ From four conference talks on multi-agent systems (LangChain, Factory, Warp, Gro
 
 ### Stage 4: the right model for each reviewer
 
-- [ ] 9. A model setting for each reviewer, defaulting to `DEVCREW_MODEL`, so nothing changes until one is set. The budget plan prices each reviewer with its own model. $0.
+- [x] 9. A model setting for each reviewer, defaulting to `DEVCREW_MODEL`, so nothing changes until one is set. The budget plan prices each reviewer with its own model. $0.
+  - Done. `DEVCREW_REVIEW_MODEL_CORRECTNESS`, `_SECURITY` and `_TESTS` (empty or unset means `DEVCREW_MODEL`), read into `config.review.models`; `.env.example` lists them empty. `prepareReview` now makes one plan per reviewer (`plans`), each with the same third of the review's allowance, priced at that reviewer's model and sized on that reviewer's own prompt (before, all three were sized on the largest prompt; the difference is a few hundred bytes); `worstCaseUsd` is the three worst cases added up, `toolCalls` the fewest any reviewer gets (the screen shows both). Each reviewer is called with its own model. The plan in the terminal, the review's last line ("Written by DevCrew's reviewers (…)"), the run log (`detail.models`, and `model` per reviewer) and the Langfuse generation per reviewer name each reviewer's model; with one model for all, they read as before. A model with no known price is planned at the dearest price and the plan says so.
+  - Checked with `review --plan-only` on ReelHub `44763ff1` (no model call): unchanged without the settings (Opus for all three, 1 of 4 tool calls each, worst case $1.61); with `DEVCREW_REVIEW_MODEL_SECURITY` and `_TESTS` set to `claude-sonnet-5-5` for that command only, those two get 3 of 4 tool calls in the same $0.67 share, correctness is unchanged. `.env` was not touched. 132/132 tests (4 new: the settings and their default, the keys matching the reviewers, a mixed crew planned, run, described and traced with each reviewer's model, an unknown model planned at the dearest price with fewer tool calls), typecheck clean. $0.
+  - Worth knowing for task 10: a cheaper model does not lower the worst case the plan shows, because each reviewer keeps the same share and the plan spends it on tool calls. What it should lower is the real cost; task 10 measures that.
 - [ ] 10. Run the review golden set with a cheaper model for the tests and security reviewers, and record score, cost and time next to the current numbers. Abdulrahman decides whether to keep it.
 
 ### Later (not broken into tasks yet)

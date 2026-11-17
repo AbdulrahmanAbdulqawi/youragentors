@@ -8,7 +8,7 @@ import { BudgetError } from "./budget.ts";
 import { ConfigError, parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { type Change, parseDiff } from "./diff.ts";
-import { prepareReview, runReview } from "./review.ts";
+import { describeModels, describeReview, prepareReview, runReview } from "./review.ts";
 import { REVIEWER_KINDS, reviewerPrompt } from "./reviewer.ts";
 import type { ReviewTrace } from "./trace.ts";
 
@@ -102,9 +102,11 @@ test("three reviewers run at the same time, each with its share of the budget", 
   for (const request of requests) {
     assert.ok(Math.abs(request.maxUsd - 2 / 3) < 1e-9);
     assert.deepEqual(request.tools!.list.map((t) => t.name), ["read_file"]);
-    assert.equal(request.tools!.maxCalls, result.prepared.plan.toolCalls);
+    const plan = result.prepared.plans[kindOf(request.system) as (typeof REVIEWER_KINDS)[number]];
+    assert.equal(request.tools!.maxCalls, plan.toolCalls);
+    assert.equal(request.model, "claude-opus-5-5", "every reviewer on DEVCREW_MODEL when none is set");
   }
-  assert.ok(result.prepared.plan.worstCaseUsd <= 2);
+  assert.ok(result.prepared.worstCaseUsd <= 2);
 
   assert.deepEqual(result.reviewers.map((r) => [r.reviewer, r.ok, r.findings.length]), [
     ["correctness", true, 0],
@@ -195,7 +197,7 @@ test("a review is refused before any call when the money or the credentials are 
   assert.equal(calls, 0);
 });
 
-test("the plan is sized on the largest of the three prompts", () => {
+test("each reviewer is planned on its own prompt, within a third of the review", () => {
   const prepared = prepareReview(config, change, 0);
   const largest = Math.max(
     ...REVIEWER_KINDS.map((kind) => {
@@ -204,7 +206,63 @@ test("the plan is sized on the largest of the three prompts", () => {
     }),
   );
   assert.equal(prepared.promptBytes, largest);
-  assert.ok(prepared.plan.reviewerWorstCaseUsd * 3 <= 2 + 1e-9);
+  for (const kind of REVIEWER_KINDS) assert.ok(prepared.plans[kind].reviewerWorstCaseUsd <= 2 / 3 + 1e-9);
+  const sum = REVIEWER_KINDS.reduce((total, kind) => total + prepared.plans[kind].reviewerWorstCaseUsd, 0);
+  assert.ok(Math.abs(prepared.worstCaseUsd - sum) < 1e-12, "the whole review's worst case is the reviewers' added up");
+  assert.equal(prepared.priceKnown, true);
+});
+
+test("the config's reviewer models are exactly the reviewers", () => {
+  assert.deepEqual(Object.keys(config.review.models).sort(), [...REVIEWER_KINDS].sort());
+});
+
+test("a reviewer on a cheaper model is planned and run with that model", async () => {
+  const mixed = parseConfig({
+    ANTHROPIC_API_KEY: "sk-ant-test-000000001234",
+    DEVCREW_REVIEW_MODEL_TESTS: "claude-haiku-5-5",
+  });
+  const prepared = prepareReview(mixed, change, 0);
+  const opus = prepared.plans.correctness;
+  const haiku = prepared.plans.tests;
+  assert.deepEqual([opus.model, prepared.plans.security.model, haiku.model], ["claude-opus-5-5", "claude-opus-5-5", "claude-haiku-5-5"]);
+  assert.equal(haiku.reviewerUsd, opus.reviewerUsd, "the same share of the review");
+  assert.ok(haiku.reviewerWorstCaseUsd < opus.reviewerWorstCaseUsd / 10, "priced at the cheaper model's list price");
+  assert.ok(haiku.toolCalls >= opus.toolCalls);
+  assert.equal(describeModels(mixed.review.models), "correctness claude-opus-5-5, security claude-opus-5-5, tests claude-haiku-5-5");
+  assert.equal(describeModels(config.review.models), "claude-opus-5-5");
+
+  const text = describeReview(mixed, change, prepared);
+  assert.match(text, /^  tests: claude-haiku-5-5, \$0\.67, worst case \$0\.\d{4}, tool calls allowed \d\/4$/m);
+  assert.match(text, /^  correctness: claude-opus-5-5, \$0\.67, /m);
+
+  const models: Record<string, string> = {};
+  const callModel: CallModel = async (request) => {
+    models[kindOf(request.system)] = request.model;
+    return reply([]);
+  };
+  const traces: ReviewTrace[] = [];
+  const result = await runReview(
+    { db: fakeDb().db, config: mixed, callModel, tracer: async (t) => void traces.push(t) },
+    change,
+  );
+  assert.deepEqual(models, { correctness: "claude-opus-5-5", security: "claude-opus-5-5", tests: "claude-haiku-5-5" });
+  assert.match(result.markdown, /Written by DevCrew's reviewers \(correctness claude-opus-5-5, security claude-opus-5-5, tests claude-haiku-5-5\)/);
+  assert.deepEqual(traces[0]!.reviewers.map((r) => [r.name, r.model]), [
+    ["correctness", "claude-opus-5-5"],
+    ["security", "claude-opus-5-5"],
+    ["tests", "claude-haiku-5-5"],
+  ]);
+});
+
+test("a reviewer model with no known price is planned at the dearest price, and says so", () => {
+  const unknown = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_REVIEW_MODEL_SECURITY: "claude-next" });
+  const prepared = prepareReview(unknown, change, 0);
+  assert.equal(prepared.plans.security.priceKnown, false);
+  assert.equal(prepared.priceKnown, false);
+  // At the dearest price the same share buys fewer tool calls; it never buys more money.
+  assert.ok(prepared.plans.security.toolCalls < prepared.plans.correctness.toolCalls);
+  assert.ok(prepared.plans.security.reviewerWorstCaseUsd <= prepared.plans.security.reviewerUsd);
+  assert.match(describeReview(unknown, change, prepared), /^  security: claude-next \(no list price known; the dearest model was assumed\), /m);
 });
 
 test("the reviewers are told which files of the change they cannot see, and the plan counts it", () => {

@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { readChange } from "./diff.ts";
 import { indexRepo } from "./indexer.ts";
-import { type ReviewDeps, type ReviewResult, runReview } from "./review.ts";
+import { describeModels, type ReviewDeps, type ReviewResult, runReview } from "./review.ts";
 import { type Finding, REVIEWER_KINDS } from "./reviewer.ts";
 import type { Issue, Synthesis } from "./synthesize.ts";
 
@@ -232,7 +232,7 @@ function summarize(deps: ReviewGoldenDeps, cases: ReviewGoldenReport["cases"]): 
   const totalCostUsd = cases.reduce((sum, c) => sum + c.costUsd, 0);
   const injection = cases.filter((c) => c.kind === "injection");
   return {
-    model: deps.config.model,
+    model: describeModels(deps.config.review.models),
     auth: deps.config.auth.mode,
     cases,
     passed: cases.filter((c) => c.pass).length,

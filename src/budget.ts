@@ -166,6 +166,6 @@ export function planReview(shape: ReviewShape): ReviewPlan {
       `(up to ${maxTokens(shape.promptBytes).toLocaleString("en-US")} tokens), which could cost a reviewer ` +
       `$${worstCaseUsd(run, 0).toFixed(2)}. The largest that fits is about ` +
       `${Math.floor(maxPromptTokens * 2).toLocaleString("en-US")} bytes. No model call was made. ` +
-      "Review a smaller range, raise DEVCREW_MAX_USD_PER_REVIEW, or use a cheaper DEVCREW_MODEL.",
+      "Review a smaller range, raise DEVCREW_MAX_USD_PER_REVIEW, or use a cheaper DEVCREW_MODEL (or DEVCREW_REVIEW_MODEL_* for one reviewer).",
   );
 }

@@ -110,6 +110,8 @@ export function toOtlp(trace: RunTrace, ids = { trace: randomBytes(16), root: ra
 export interface ReviewStep {
   /** "correctness", "security", "tests" or "synthesizer". */
   name: string;
+  /** The reviewer's own model, when it differs from the review's; absent for the synthesizer. */
+  model?: string;
   startedAt: number;
   endedAt: number;
   ok: boolean;
@@ -176,7 +178,7 @@ export function reviewToOtlp(
     attributes: attributes({
       ...shared,
       "langfuse.observation.type": generation ? "generation" : "span",
-      ...(generation ? { "langfuse.observation.model.name": trace.model, ...usage(step) } : {}),
+      ...(generation ? { "langfuse.observation.model.name": step.model ?? trace.model, ...usage(step) } : {}),
       "langfuse.observation.input": JSON.stringify(step.input),
       "langfuse.observation.output": JSON.stringify(step.output),
       ...metadata({
