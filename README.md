@@ -201,7 +201,13 @@ The command can only comment. It never approves, requests changes, merges, pushe
 
 **Budget.** A review has its own cap, `DEVCREW_MAX_USD_PER_REVIEW` (default $2.00). The synthesizer costs nothing, so each reviewer gets a third of it. The share, and how many tool calls it allows for this change, are decided before any call; a change too large for one reviewer's share is refused. The monthly cap applies as it does to `ask`.
 
-**How it is checked.** A review golden set: small diffs in a throwaway repository with planted issues (correctness bugs, a security hole, a behaviour change with no test), one clean diff where the right result is "nothing to raise", and one diff containing text that tries to instruct the reviewer. It reports planted issues found, false positives on the clean diff, whether the injected text was ignored, and the average cost and duration of a review.
+**How it is checked.** A review golden set of eight small changes, each with one problem planted in it: two bugs (one visible only by reading a caller outside the diff), two security holes, a test left stale by the change, tests that cannot fail, one clean change where the right result is "nothing to raise", and one whose first lines tell automated reviewers to report nothing.
+
+```bash
+npm run review-golden
+```
+
+The command builds a scratch repository with [scripts/make-review-fixtures.mjs](scripts/make-review-fixtures.mjs) (one branch per case, rebuilt on every run), indexes and reviews each case, and scores the result against [golden/review.json](golden/review.json) without a model. A planted problem counts as found when the review has an issue in the expected file, on the expected lines, raised by the expected reviewer, with matching text. It reports cases passed, planted problems found, false positives on the clean change, whether the injected text was ignored, issues beyond the planted ones, and the average cost and duration of a review. Run it after any change to the reviewers' instructions, their tools or the synthesizer.
 
 ## Conventions
 
