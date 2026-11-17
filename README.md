@@ -184,7 +184,20 @@ A finding that points at a line outside the diff is dropped and counted, the sam
 
 **Output.** The review is written to `reviews/` as Markdown, with the same issues as JSON beside it, and printed. `reviews/` is git-ignored, because a review quotes the reviewed code.
 
-**Posting.** Nothing is posted by DevCrew by itself. `--post <pr-url>` prepares one comment-only review for the `gh` CLI and, in v1, prints the exact command and body as a dry run. It never approves, requests changes, merges, pushes or touches CI. Abdulrahman decides whether a review is posted.
+**Posting.** DevCrew posts nothing. `--post <pr-url>` is a dry run: after the review it prints the one command that would post it as a single comment-only review, and runs nothing.
+
+```bash
+npm run devcrew -- review ../shop --base main --head feature/discounts --post https://github.com/example-org/shop/pull/7
+```
+
+```
+DRY RUN: nothing was posted. DevCrew does not post reviews; you do, if you agree with this one.
+Pull request: example-org/shop#7
+...
+  gh pr review 7 --repo example-org/shop --comment --body-file reviews/shop-b5a3301-2026-11-17T10-26-51-080Z.md
+```
+
+The command can only comment. It never approves, requests changes, merges, pushes or touches CI, and the code that builds it cannot start a process. Abdulrahman reads the review and decides whether to run it.
 
 **Budget.** A review has its own cap, `DEVCREW_MAX_USD_PER_REVIEW` (default $2.00). The synthesizer costs nothing, so each reviewer gets a third of it. The share, and how many tool calls it allows for this change, are decided before any call; a change too large for one reviewer's share is refused. The monthly cap applies as it does to `ask`.
 

@@ -14,6 +14,7 @@ import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
+import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { describeReview, describeReviewers, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { createTracer } from "./trace.ts";
 
@@ -31,11 +32,14 @@ Commands:
                                   citations. Says "I don't know" when the index does not hold the answer.
   golden [file]                   Run a golden set (default golden/aama.json) through ask and report the
                                   score and the average cost per question. Details go to golden/results/.
-  review <path> --base <ref> --head <ref> [--name <name>] [--show-diff] [--plan-only]
+  review <path> --base <ref> --head <ref> [--name <name>] [--show-diff] [--plan-only] [--post <pr-url>]
                                   Review what <head> changes since it diverged from <base> in a local git
                                   repository. Read-only. Three reviewers run in parallel (correctness, security, tests); each can
                                   read files and, if the repository is indexed as <name>, search it.
+                                  The review is printed and written to reviews/ as Markdown and JSON.
                                   --plan-only stops after the budget plan, before any model call.
+                                  --post prints the gh command that would post the review as one
+                                  comment on that pull request. It is a dry run: nothing is posted.
 `;
 
 class UsageError extends Error {}
@@ -51,6 +55,7 @@ async function main(argv: string[]): Promise<number> {
       head: { type: "string" },
       "show-diff": { type: "boolean", default: false },
       "plan-only": { type: "boolean", default: false },
+      post: { type: "string" },
       limit: { type: "string", default: "8" },
       help: { type: "boolean", short: "h" },
     },
@@ -72,6 +77,8 @@ async function main(argv: string[]): Promise<number> {
     if (!repoPath || !values.base || !values.head) {
       throw new UsageError("review needs a repository path, --base <ref> and --head <ref>");
     }
+    // A bad pull request URL is refused now, before the review is paid for.
+    if (values.post) parsePullRequestUrl(values.post);
     const config = loadConfig();
     // Reading the change needs neither the database nor a model.
     const change = await readChange(repoPath, values.base, values.head);
@@ -131,6 +138,14 @@ async function main(argv: string[]): Promise<number> {
           `cost=$${result.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
           `duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode}`,
       );
+      if (values.post) {
+        // A dry run, always: it prints the command and runs nothing.
+        const plan = planPost(values.post, `${stem}.md`, result.markdown);
+        console.log(`\n${plan.text}`);
+        if (failed > 0) {
+          console.log("Note: a reviewer did not finish, so this review is incomplete. Read it before posting.");
+        }
+      }
       return failed > 0 ? 1 : 0;
     } finally {
       await db.end();
@@ -245,7 +260,8 @@ try {
       error instanceof ConfigError ||
       error instanceof BudgetError ||
       error instanceof ModelError ||
-      error instanceof DiffError;
+      error instanceof DiffError ||
+      error instanceof PostError;
     const message = expected ? error.message : ((error as Error).stack ?? String(error));
     console.error(`ERROR ${message}`);
     process.exitCode = 1;
