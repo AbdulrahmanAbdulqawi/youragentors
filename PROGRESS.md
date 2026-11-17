@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 13:11): docs pointed at `main`. Spend this month: $23.56 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
+**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 13:23): small-steps task 1 done on branch `stage-1-guardrails` (not pushed). Spend this month: $23.56 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
-**Next:** task 1 of [Next: small steps](#next-small-steps) at the end of this file.
+**Next:** task 2 of [Next: small steps](#next-small-steps) at the end of this file.
 
 ## v1 summary: the review crew
 
@@ -274,7 +274,8 @@ From four conference talks on multi-agent systems (LangChain, Factory, Warp, Gro
 
 ### Stage 1: guardrails as tests (no model calls, $0)
 
-- [ ] 1. Only `src/agent.ts` imports the Agent SDK. A test reads every file in `src/` and fails if any other file imports `@anthropic-ai/claude-agent-sdk`, so no model call can skip the budget caps. Done when the test passes, and fails when such an import is added to another file by hand.
+- [x] 1. Only `src/agent.ts` imports the Agent SDK. A test reads every file in `src/` and fails if any other file imports `@anthropic-ai/claude-agent-sdk`, so no model call can skip the budget caps. Done when the test passes, and fails when such an import is added to another file by hand.
+  - Done. `src/boundaries.test.ts` reads every code file in `src/`, `scripts/` and `web/` and fails if any file other than `src/agent.ts` mentions an `@anthropic-ai/` package (the Agent SDK or the plain SDK) or `api.anthropic.com`. Its failure message names the files and says to call `callClaude` instead. It also fails if `src/agent.ts` is not found, so it cannot pass by scanning nothing. Checked by hand: with two probe files added (`src/zz-probe.ts` importing the SDK, `scripts/zz-probe.mjs` fetching the API) the test failed and named both; with them removed it passed. 113/113 tests, typecheck clean. $0, no model calls.
 - [ ] 2. `process.env` is read only in `src/config.ts`. Same kind of test, with `src/agent.ts` on an allowlist and the reason written next to it (it copies the environment for the Agent SDK subprocess and strips every `CLAUDE*` and `ANTHROPIC*` variable). A new exception fails the test.
 - [ ] 3. List which files may start a process, write files or reach the network (git, Postgres, Langfuse, the web server, the embedding-model download), and add a test that fails when any other file does.
 - [ ] 4. Add to CLAUDE.md: when an agent is corrected, the fix becomes a test or check where possible, and a written rule only when it cannot.
