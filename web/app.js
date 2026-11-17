@@ -31,6 +31,20 @@ function fill(el, ...children) {
 }
 
 /** "A", "A and B", "A, B and C". */
+/**
+ * A reviewer's sentence with its `code` spans shown as code. Each piece stays
+ * text (textContent), never HTML. An unpaired backtick is left as it is.
+ */
+function withCode(text) {
+  const parts = String(text ?? "").split("`");
+  // An odd number of backticks: the last one has no partner, so it and what
+  // follows it stay plain text.
+  const tail = parts.length % 2 === 0 ? `\`${parts.pop()}` : "";
+  const out = parts.map((part, i) => (i % 2 === 1 ? h("code", { class: "inline" }, part) : part));
+  if (tail) out.push(tail);
+  return out.filter((part) => part !== "");
+}
+
 const listed = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 async function api(path, body) {
@@ -319,9 +333,9 @@ async function decideView(id, wanted) {
         h("span", { class: `tag ${item.tag.tone}` }, item.tag.label),
         h("span", { class: "muted" }, `Found by ${item.by} · ${item.sure}`)),
       h("h2", { class: "title" }, item.title),
-      h("p", { class: "body" }, item.why),
-      item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, item.fix)),
-      item.others.map((note) => h("p", { class: "also muted" }, `${REVIEWER[note.reviewer] ?? note.reviewer} also said: ${note.explanation}`)),
+      h("p", { class: "body" }, withCode(item.why)),
+      item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix))),
+      item.others.map((note) => h("p", { class: "also muted" }, `${REVIEWER[note.reviewer] ?? note.reviewer} also said: `, withCode(note.explanation))),
       h("div", {},
         h("button", {
           class: "linkbtn",
