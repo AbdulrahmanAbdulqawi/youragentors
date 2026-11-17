@@ -131,6 +131,12 @@ The screen has no sign-in, so it listens on `127.0.0.1` only (`DEVCREW_WEB_HOST`
 
 Not on the screen yet: asking questions, the golden sets, and the dry-run PR comment. Those are still CLI commands.
 
+What your decisions say about the reviewers: how many findings were fixed, had their fix copied, were not a problem or were left for later, per reviewer and per confidence band. No model call. Until there are about 20 verdicts it says the numbers are too few to act on.
+
+```bash
+node src/cli.ts decisions
+```
+
 ### Tracing with Langfuse
 
 Tracing is optional. When `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set, every `ask` run (and so every golden-set case) is sent to Langfuse as one trace: the question, the answer, the model, tokens, estimated cost, duration, outcome and the searches the model ran. It goes over Langfuse's OpenTelemetry endpoint with one HTTP request per run; there is no SDK. A Langfuse that is down or refuses the trace produces a warning and never fails the run.

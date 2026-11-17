@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 14:44): stage 1 merged into `main` on this machine (7 commits ahead of GitHub, not pushed); small-steps tasks 5 and 6 done on branch `stage-2-reviewer-context`. Spend this month: about $24.74 in the run log (task 6 added $1.18), of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
+**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 15:15): stages 1 and 2 merged into `main` on this machine (9 commits ahead of GitHub, not pushed); small-steps task 7 done on branch `stage-3-decisions`. Spend this month: about $24.74 in the run log (task 6 added $1.18), of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
-**Next:** task 7 of [Next: small steps](#next-small-steps) at the end of this file.
+**Next:** task 8 of [Next: small steps](#next-small-steps) at the end of this file.
 
 ## v1 summary: the review crew
 
@@ -301,7 +301,10 @@ From four conference talks on multi-agent systems (LangChain, Factory, Warp, Gro
 
 ### Stage 3: learn from your decisions
 
-- [ ] 7. A command that reports your decisions from `review_decisions`: per reviewer and per confidence band, how many findings were "I fixed it", "Not a problem" and "Look later". $0. Until there are about 20 decided findings it says the numbers are too few to act on.
+- [x] 7. A command that reports your decisions from `review_decisions`: per reviewer and per confidence band, how many findings were "I fixed it", "Not a problem" and "Look later". $0. Until there are about 20 decided findings it says the numbers are too few to act on.
+  - Done. `node src/cli.ts decisions` (new module `src/decisions.ts`, no model call). It joins each decision with the findings its review stored for that line, and counts fixed, copied ("Copy the fix", a fourth choice the screen has), not a problem and later, per reviewer and per confidence band (0.90 and above, 0.70 to 0.89, 0.50 to 0.69, below 0.50), with "useful" = fixed or copied out of those with a verdict. A line raised by several reviewers counts once for each; a reviewer repeating itself on a line counts once, with its surer finding; a decision with no stored finding is counted as unmatched and said, not guessed; an unknown choice fails loudly. Below 20 verdicts it says the numbers are too few to act on. `CHOICES` moved from `src/web.ts` to `src/decisions.ts`, unchanged.
+  - **First real report (4 decisions in 3 reviews, 0.8 s): 3 verdicts, all useful (1 fixed, 2 copied), 1 for later, no "not a problem" yet, so nothing to learn about false alarms.** Checked against the table by hand: the fixed SQL-injection line was raised by all three reviewers and counts once for each; both copied fixes were security findings; the "later" one is the tests reviewer's. Says "Too few to act on".
+  - 124/124 tests (4 new: counting by reviewer and band, a line with no finding, the too-few message and its threshold, loading from the database). Typecheck clean. $0.
 - [ ] 8. A real-change golden set from the two ReelHub changes in v1 item 8, with what is already known about them: `44763ff1` must raise the lost `RefreshUrl` test; `68d0efc9` must have nothing worth raising and no "missing generated file" finding. The audio-attachment bug is recorded as a known miss. Read-only on ReelHub.
 
 ### Stage 4: the right model for each reviewer

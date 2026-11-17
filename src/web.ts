@@ -22,6 +22,7 @@ import type { Db } from "./db.ts";
 import { DiffError, readChange } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
 import { indexRepo } from "./indexer.ts";
+import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
 import { prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
@@ -29,9 +30,6 @@ import type { Finding, ReviewerResult } from "./reviewer.ts";
 import { type Issue, renderReview, synthesize } from "./synthesize.ts";
 import type { ReviewTracer } from "./trace.ts";
 
-/** What a person can decide about a finding. DevCrew acts on none of them. */
-export const CHOICES = ["copied", "fixed", "not_a_problem", "later"] as const;
-export type Choice = (typeof CHOICES)[number];
 
 export interface WebDeps {
   db: Db;

@@ -10,6 +10,7 @@ import { ask, BudgetError } from "./ask.ts";
 import { spentThisMonth } from "./budget.ts";
 import { ConfigError, loadConfig, redactConfig } from "./config.ts";
 import { connect, migrate } from "./db.ts";
+import { decisionReport, loadDecisions, renderDecisionReport } from "./decisions.ts";
 import { DiffError, readChange } from "./diff.ts";
 import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
@@ -35,6 +36,8 @@ Commands:
                                   citations. Says "I don't know" when the index does not hold the answer.
   serve                           Open the local screen (http://localhost:4400 by default): projects,
                                   reviews, findings and your decisions in a browser. Runs until stopped.
+  decisions                       Count your decisions on review findings (fixed, copied, not a problem,
+                                  later) per reviewer and per confidence band. No model call.
   review-golden [file]            Build the scratch fixture repository, review each case of the review
                                   golden set (default golden/review.json), and report planted problems
                                   found, false positives, and the average cost and duration of a review.
@@ -95,6 +98,18 @@ async function main(argv: string[]): Promise<number> {
     console.log(`SERVE_READY ${url} (auth: ${config.auth.mode}; Ctrl+C stops it)`);
     // Runs until the process is stopped.
     return await new Promise<number>(() => {});
+  }
+
+  if (command === "decisions") {
+    const config = loadConfig();
+    const db = connect(config.databaseUrl);
+    try {
+      await migrate(db);
+      process.stdout.write(renderDecisionReport(decisionReport(await loadDecisions(db))));
+    } finally {
+      await db.end();
+    }
+    return 0;
   }
 
   if (command === "review-golden") {
