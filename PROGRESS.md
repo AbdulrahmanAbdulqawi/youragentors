@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 15:56): stages 1 to 3 merged into `main` on this machine (12 commits ahead of GitHub, not pushed); small-steps tasks 9 and 10 done on branch `stage-4-model-per-reviewer`, which finishes the small-steps list. Sonnet for the tests reviewer failed the real-change set; nothing was switched (`.env` has no reviewer models). Spend this month: about $26.97 in the run log (task 6 added $1.18, task 8 $1.04, task 10 $1.19), of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
+**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 16:30): stages 1 to 3 merged into `main` on this machine (12 commits ahead of GitHub, not pushed); small-steps tasks 9 to 11 done on branch `stage-4-model-per-reviewer`. Task 11 compared Opus, Sonnet and Haiku crews: Opus is ahead on real code for correctness and tests; nothing was switched (`.env` has no reviewer models). Spend this month: $34.33 in the run log (task 11 cost $7.28, about double its estimate; see task 11), of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
-**Next:** task 11 of [Next: small steps](#next-small-steps): Opus, Sonnet and Haiku compared.
+**Next:** task 11 is done; Abdulrahman decides the reviewer models and whether to add a real security case (see task 11 in [Next: small steps](#next-small-steps)).
 
 ## v1 summary: the review crew
 
@@ -335,7 +335,27 @@ From four conference talks on multi-agent systems (LangChain, Factory, Warp, Gro
 
 ### Stage 5: Opus, Sonnet and Haiku compared (asked for after task 10)
 
-- [ ] 11. Compare three whole crews (all Opus, all Sonnet, all Haiku) on both review golden sets, so each model is seen in each reviewer's job: two runs of each set for Sonnet and Haiku, one more of each for Opus. First make DevCrew record the model the SDK actually ran and fail loudly when it is not the one asked for. Report, per job and model: problems found, missed, false alarms, and cost per review. `.env` is not changed. About $3.75 (estimate).
+- [x] 11. Compare three whole crews (all Opus, all Sonnet, all Haiku) on both review golden sets, so each model is seen in each reviewer's job: two runs of each set for Sonnet and Haiku, one more of each for Opus. First make DevCrew record the model the SDK actually ran and fail loudly when it is not the one asked for. Report, per job and model: problems found, missed, false alarms, and cost per review. `.env` is not changed. About $3.75 (estimate).
+  - **Model check** (`0f5a16b`, fixed in `7952f0c`): every call records the models the SDK reports (`modelsUsed`, and `costByModel` per reviewer) and stops when the requested model is not among them, or when another one costs more or has no known price. The first version demanded exactly one model and was wrong: **the SDK does small helper work of its own on Haiku**, so Sonnet and Opus calls report `["claude-haiku-5-5", "claude-sonnet-5-5"]` (or `…opus…`). It was only tried on a Haiku call before the experiment started.
+  - **Two mistakes made this cost $7.28 instead of $3.75 (estimates, subscription):** the too-strict check threw away the answers of 13 Sonnet reviews ($1.05); and stopping that first attempt ended only the outer shell, so the experiment script kept running alongside the restarted one from 15:16 to about 15:23 UTC, adding 11 unplanned but valid reviews ($1.97; run 383 is one of them). Its textbook run shared the scratch fixture repository and the `review-golden` index with the restarted Sonnet textbook runs, so **those two Sonnet textbook runs may have been disturbed** (both still scored 8/8). Its two real-set runs only read ReelHub and ran the fixed code, so they are counted. ReelHub was unchanged before and after.
+  - **Scored by reading every finding, not only by the answer sheet:** the real set's expectation for attachment-links is too strict about where the problem is pinned. Opus (15:25 run) and Haiku (one run) both reported the untested `RefreshUrl` fallback in so many words but on another changed line (`PublicApiErrors.cs:75`, `ConversationAttachmentsV1Tests.cs:150`), so the scorer counted them as misses. The table counts them as found. The answer sheet was not changed.
+
+    | Job | What | Opus | Sonnet | Haiku |
+    | --- | --- | --- | --- | --- |
+    | correctness | textbook bugs (off-by-one, null return seen only by reading a caller) | 4/4 | 4/4 | **2/4**: missed the null return both times |
+    | correctness | real audio bug (known miss) | noticed 3/3 (in the review once, at 0.50) | noticed 1/3 (0.35) | 0/2 |
+    | security | textbook (injection, missing admin check, hard-coded token) | 6/6 | 6/6 | 6/6 |
+    | security | real changes (no security problem in either) | no false alarm | no false alarm | no false alarm |
+    | tests | textbook (stale test, tests that cannot fail) | 4/4 | 4/4 | 4/4 |
+    | tests | real untested fallback | **2/3** | **0/4** (task 10 included) | 1/2 |
+    | tests | real hollow missing-token test (bonus) | 1/3 | 0/4 | 0/2 |
+    | all | false alarms on the clean changes | 1 borderline nit at 0.50 on welcome-dm, in 1 of 3 runs | 0 | 0 |
+    | all | cost per review, textbook / real | $0.097 / $0.53 | $0.046 / $0.26 | $0.003 / $0.021 |
+    | all | time per review, textbook / real | 23 s / 19 s | 17 s / 13 s | 25 s / 29 s |
+
+    Runs counted: Opus 2 textbook (task 6, this task) and 3 real (task 8, this task, the left-over run); Sonnet 2 textbook and 3 real (plus task 10's tests reviewer); Haiku 2 and 2. Per reviewer on a real change: Opus about $0.16 to $0.19, Sonnet about $0.08, Haiku under $0.01.
+  - **What it says:** all three models are equal on the textbook security and tests cases, so the textbook set cannot tell them apart; only the real changes can. On real code Opus is clearly ahead for tests (Sonnet never found the real missing test in four tries) and for correctness (it is the only one that keeps noticing the audio bug); Haiku misses a bug that needs reading outside the change. Security cannot be judged on real code yet: neither real change has a security problem. Sample sizes are 2 to 4 runs per cell.
+  - **For Abdulrahman to decide:** keep all reviewers on Opus (the current state, and what the numbers support for correctness and tests); and whether to (a) add a real change with a real security problem to the real set, so the security reviewer can be judged before moving it to a cheaper model, and (b) let the real set's expectations accept the same problem on any changed line, which would be a change to an answer sheet after seeing results and must be recorded as one.
 
 ### Later (not broken into tasks yet)
 
