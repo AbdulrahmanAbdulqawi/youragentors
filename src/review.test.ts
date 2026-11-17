@@ -206,3 +206,13 @@ test("the plan is sized on the largest of the three prompts", () => {
   assert.equal(prepared.promptBytes, largest);
   assert.ok(prepared.plan.reviewerWorstCaseUsd * 3 <= 2 + 1e-9);
 });
+
+test("the reviewers are told which files of the change they cannot see, and the plan counts it", () => {
+  const plain = prepareReview(config, change, 0);
+  assert.ok(!plain.rendered.includes("=== Not shown"), "no section when nothing was skipped");
+
+  const withSkipped = prepareReview(config, { ...change, skipped: [{ path: "Migrations/X.Designer.cs", reason: "generated" }] }, 0);
+  assert.ok(withSkipped.rendered.startsWith(plain.rendered), "the diff itself is unchanged");
+  assert.match(withSkipped.rendered, /=== Not shown: .+ ===\n  Migrations\/X\.Designer\.cs \(generated code\)\n$/);
+  assert.ok(withSkipped.promptBytes > plain.promptBytes, "the budget plan is sized on the prompt with the list");
+});

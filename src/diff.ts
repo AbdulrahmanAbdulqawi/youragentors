@@ -279,3 +279,25 @@ export function renderChange(files: DiffFile[]): string {
   }
   return out.join("\n");
 }
+
+const SKIP_LABELS: Record<DiffSkip, string> = {
+  binary: "binary file",
+  extension: "lock file, image, font or other non-source file",
+  generated: "generated code",
+  deleted: "deleted",
+};
+
+/**
+ * The files of the change the reviewers cannot see, for after the diff. They
+ * cannot read them with their tools either, so without this list a reviewer
+ * that looks for an EF migration's generated .Designer.cs, say, finds nothing
+ * and reports it as missing.
+ */
+export function renderSkipped(skipped: Change["skipped"]): string {
+  if (skipped.length === 0) return "";
+  return [
+    "=== Not shown: part of this change, but left out of what you can read ===",
+    ...skipped.map((s) => `  ${s.path} (${SKIP_LABELS[s.reason]})`),
+    "",
+  ].join("\n");
+}

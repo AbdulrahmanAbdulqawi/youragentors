@@ -7,7 +7,7 @@ import { searchTool } from "./ask.ts";
 import { allowanceForReview, planReview, REVIEW_SPLIT, type ReviewPlan, spentThisMonth } from "./budget.ts";
 import { type Config, requireCredentials } from "./config.ts";
 import { type Db, logRun } from "./db.ts";
-import { type Change, renderChange } from "./diff.ts";
+import { type Change, renderChange, renderSkipped } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
 import { maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
 import { formatChunks } from "./prompt.ts";
@@ -49,7 +49,7 @@ export interface PreparedReview {
  * used up or the change is too large for one reviewer's share.
  */
 export function prepareReview(config: Config, change: Change, spent: number): PreparedReview {
-  const rendered = renderChange(change.files);
+  const rendered = renderChange(change.files) + renderSkipped(change.skipped);
   // The real prompts, with the longest boundary and tool list they can have.
   // Every reviewer gets the same share, so the largest prompt sets the plan.
   const promptBytes = Math.max(

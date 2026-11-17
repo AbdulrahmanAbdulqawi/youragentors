@@ -167,7 +167,7 @@ The crew reviews one code change and produces one review that a person can act o
 npm run devcrew -- review <repo-path> --base <ref> --head <ref>
 ```
 
-The diff is read with git, read-only. It is not fetched from GitHub, so no token is needed. Binary and generated files are left out, the same ones the indexer skips. A diff too large to review within the budget is refused before any model call. The repository should be indexed first, so the reviewers can look things up.
+The diff is read with git, read-only. It is not fetched from GitHub, so no token is needed. Binary and generated files are left out, the same ones the indexer skips; the reviewers get their names after the diff, so they do not report them as missing. A diff too large to review within the budget is refused before any model call. The repository should be indexed first, so the reviewers can look things up.
 
 **Three reviewers, one job each.** They read the same diff in parallel and do not see each other's work.
 

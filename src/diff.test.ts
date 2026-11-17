@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { planReview } from "./budget.ts";
-import { addedLines, DiffError, parseDiff, readChange, renderChange, shownLines } from "./diff.ts";
+import { addedLines, DiffError, parseDiff, readChange, renderChange, renderSkipped, shownLines } from "./diff.ts";
 import { priceFor } from "./pricing.ts";
 
 const modified = `diff --git a/src/port.js b/src/port.js
@@ -143,6 +143,26 @@ test("the rendered change numbers only lines that exist in the new file", () => 
   assert.match(text, /^     2 \+ const port = Number\(process\.env\.PORT\) \|\| 4321;$/m);
   assert.match(text, /^       - const port = 4321;$/m);
   assert.match(text, /^     4   $/m);
+});
+
+test("files left out of the diff are listed for the reviewers, with why", () => {
+  assert.equal(renderSkipped([]), "", "nothing is added when nothing was left out");
+  assert.equal(
+    renderSkipped([
+      { path: "Migrations/20261101_Unique.Designer.cs", reason: "generated" },
+      { path: "package-lock.json", reason: "extension" },
+      { path: "logo.png", reason: "binary" },
+      { path: "src/old.js", reason: "deleted" },
+    ]),
+    [
+      "=== Not shown: part of this change, but left out of what you can read ===",
+      "  Migrations/20261101_Unique.Designer.cs (generated code)",
+      "  package-lock.json (lock file, image, font or other non-source file)",
+      "  logo.png (binary file)",
+      "  src/old.js (deleted)",
+      "",
+    ].join("\n"),
+  );
 });
 
 function git(cwd: string, ...args: string[]): string {
