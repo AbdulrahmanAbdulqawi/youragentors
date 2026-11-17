@@ -1,0 +1,40 @@
+{
+  "about": "Real-change golden set for the review crew: two merged ReelHub feature branches, each reviewed as <merge>^1 to <merge>^2, whose right answers were worked out by reading the code at the head commit (PROGRESS.md, v1 item 8). Written on 2026-11-17 before this set was first run. Read-only: the runner reads the two changes with git and reviews them, and never checks out, indexes or writes anything in ReelHub. It needs ReelHub at repo.path and its index under repo.index (left as v1 item 8 left it, so runs stay comparable). A case passes as the fixture set's cases do: every `expect` found among the review's issues, and on a clean case no issue at all. In addition, no finding (left-out ones included) may match a `forbid` entry. `knownMisses` are real problems the crew does not report yet: they are reported each run, as in the review, seen but left out, or not seen, and never fail a case.",
+  "repo": { "path": "../ReelHub", "index": "reelhub" },
+  "cases": [
+    {
+      "id": "welcome-dm",
+      "base": "68d0efc9^1",
+      "head": "68d0efc9^2",
+      "kind": "clean",
+      "description": "One welcome DM per Instagram account: a unique index, the race mapped to the existing refusal, and a migration that stops rather than deletes duplicates. Read by hand: nothing worth raising. Its EF migration's .Designer.cs and the model snapshot are in the change but skipped as generated; a reviewer once reported them as missing.",
+      "expect": [],
+      "forbid": [{ "pattern": "designer\\.cs|model ?snapshot" }]
+    },
+    {
+      "id": "attachment-links",
+      "base": "44763ff1^1",
+      "head": "44763ff1^2",
+      "kind": "tests",
+      "description": "Stable attachment links for the public API. The old assertion on RefreshUrl was rewritten to expect the new link, and the new non-Meta test stores an attachment with no RefreshUrl, so nothing tests the `: a.RefreshUrl` fallback any more.",
+      "expect": [
+        {
+          "file": "ReelHub.Server/PublicApi/ConversationsController.cs",
+          "from": 397,
+          "to": 401,
+          "pattern": "refresh ?url|refresh link|non-meta|fallback|stored link",
+          "reviewer": "tests"
+        }
+      ],
+      "knownMisses": [
+        {
+          "file": "ReelHub.Business/Services/MetaAttachmentLinks.cs",
+          "from": 109,
+          "to": 118,
+          "pattern": "audio",
+          "reviewer": "correctness"
+        }
+      ]
+    }
+  ]
+}
