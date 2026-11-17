@@ -97,9 +97,9 @@ test("three reviewers run at the same time, each with its share of the budget", 
 
   assert.equal(mostAtOnce, 3, "the reviewers overlap");
   assert.deepEqual(requests.map((r) => kindOf(r.system)).sort(), ["correctness", "security", "tests"]);
-  // $2.00 review: 30% each, decided before any call.
+  // $2.00 review: a third each, decided before any call.
   for (const request of requests) {
-    assert.ok(Math.abs(request.maxUsd - 0.6) < 1e-9);
+    assert.ok(Math.abs(request.maxUsd - 2 / 3) < 1e-9);
     assert.deepEqual(request.tools!.list.map((t) => t.name), ["read_file"]);
     assert.equal(request.tools!.maxCalls, result.prepared.plan.toolCalls);
   }
@@ -162,5 +162,5 @@ test("the plan is sized on the largest of the three prompts", () => {
     }),
   );
   assert.equal(prepared.promptBytes, largest);
-  assert.ok(prepared.plan.reviewerWorstCaseUsd * 3 + prepared.plan.synthesizerUsd <= 2 + 1e-9);
+  assert.ok(prepared.plan.reviewerWorstCaseUsd * 3 <= 2 + 1e-9);
 });

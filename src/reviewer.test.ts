@@ -76,34 +76,10 @@ test("the reply may be fenced or wrapped in prose, but must hold a findings list
   assert.throws(() => parseFindings("correctness", '{"approved": true}', change), /no "findings" list/);
 });
 
-test("HTML-escaped code in a finding is restored, unless the change itself contains the entity", () => {
-  const escaped = finding({
-    title: "Loop uses &lt;= where &lt; is needed",
-    explanation: "`i &lt;= items.length &amp;&amp; ok` reads past the end; &quot;x&quot;.",
-    suggestion: "Use `i &lt; items.length`.",
-  });
-  const [restored] = parseFindings("correctness", JSON.stringify({ findings: [escaped] }), change).findings;
-  assert.equal(restored!.title, "Loop uses <= where < is needed");
-  assert.equal(restored!.explanation, '`i <= items.length && ok` reads past the end; "x".');
-  assert.equal(restored!.suggestion, "Use `i < items.length`.");
-
-  // In a template that really contains "&lt;", that entity is left alone.
-  const html = {
-    files: parseDiff(`diff --git a/page.html b/page.html
-index 1..2 100644
---- a/page.html
-+++ b/page.html
-@@ -1 +1 @@
--<p>a</p>
-+<p>a &lt; b</p>
-`),
-  } as Change;
-  const [kept] = parseFindings(
-    "correctness",
-    JSON.stringify({ findings: [finding({ file: "page.html", line: 1, title: "&lt; is shown literally; use &gt; too" })] }),
-    html,
-  ).findings;
-  assert.equal(kept!.title, "&lt; is shown literally; use > too");
+test("a finding's text is kept exactly as the reviewer wrote it", () => {
+  const text = { title: "Use < not <=, and &lt; in HTML", explanation: "`a < b && c > d`; \"x\"", suggestion: "<b>" };
+  const [kept] = parseFindings("correctness", JSON.stringify({ findings: [finding(text)] }), change).findings;
+  assert.deepEqual([kept!.title, kept!.explanation, kept!.suggestion], [text.title, text.explanation, text.suggestion]);
 });
 
 test("a flood of findings is cut off", () => {

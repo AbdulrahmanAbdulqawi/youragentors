@@ -1,7 +1,5 @@
 // The review command: read a change, plan its budget, run the three
-// reviewers in parallel. The synthesizer that merges their findings into one
-// review is added by v1 item 5 (PROGRESS.md); until then they are listed
-// reviewer by reviewer.
+// reviewers in parallel, and merge what they found into one review.
 
 import { randomBytes } from "node:crypto";
 import { type CallModel, MAX_OUTPUT_TOKENS } from "./agent.ts";
@@ -16,6 +14,7 @@ import { formatChunks } from "./prompt.ts";
 import { IDENTIFIER_KEYWORD_WEIGHT, retrieve } from "./retrieve.ts";
 import { readFileAtCommit, readFileTool } from "./review-tools.ts";
 import { REVIEWER_KINDS, type ReviewerKind, reviewerPrompt, type ReviewerResult, runReviewer } from "./reviewer.ts";
+import { renderReview, type Synthesis, synthesize } from "./synthesize.ts";
 
 /** Tool calls a reviewer may make when the budget allows all of them. */
 export const REVIEW_TOOL_CALLS = 4;
@@ -111,7 +110,7 @@ export function describeReview(config: Config, change: Change, prepared: Prepare
       (prepared.priceKnown ? "" : " (no list price known; the dearest model was assumed)"),
     `  each reviewer: $${plan.reviewerUsd.toFixed(2)}, worst case $${plan.reviewerWorstCaseUsd.toFixed(4)}, ` +
       `tool calls allowed ${plan.toolCalls}/${REVIEW_TOOL_CALLS}`,
-    `  synthesizer: $${plan.synthesizerUsd.toFixed(2)} held back`,
+    "  synthesizer: plain code, no model call",
     `  whole review, worst case: $${plan.worstCaseUsd.toFixed(4)}`,
   );
   return out.join("\n");
@@ -134,6 +133,10 @@ export interface ReviewResult {
   reviewers: ReviewerResult[];
   /** Whether the reviewers had the search tool. */
   searchAvailable: boolean;
+  /** The reviewers' findings merged into one review. */
+  synthesis: Synthesis;
+  /** The review as Markdown. */
+  markdown: string;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -188,12 +191,31 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
     ),
   );
 
+  const synthesis = synthesize(
+    reviewers.flatMap((r) => r.findings),
+    config.review.minConfidence,
+  );
+  const markdown = renderReview(synthesis, {
+    base: change.base,
+    head: change.head,
+    baseCommit: change.baseCommit,
+    headCommit: change.headCommit,
+    files: change.files.length,
+    added: change.added,
+    deleted: change.deleted,
+    skipped: change.skipped,
+    reviewers,
+    model: config.model,
+  });
+
   const sum = (pick: (r: ReviewerResult) => number) => reviewers.reduce((total, r) => total + pick(r), 0);
   const result: ReviewResult = {
     change,
     prepared,
     reviewers,
     searchAvailable: index !== undefined,
+    synthesis,
+    markdown,
     inputTokens: sum((r) => r.inputTokens),
     outputTokens: sum((r) => r.outputTokens),
     costUsd: sum((r) => r.costUsd),
@@ -220,6 +242,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
       deleted: change.deleted,
       searchAvailable: result.searchAvailable,
       plan: prepared.plan,
+      review: { counts: synthesis.counts, issues: synthesis.issues, leftOut: synthesis.leftOut.length },
       reviewers: reviewers.map((r) => ({
         reviewer: r.reviewer,
         ok: r.ok,
@@ -237,8 +260,11 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
   return result;
 }
 
-/** The reviewers' findings as plain text, until the synthesizer exists. */
-export function describeFindings(result: ReviewResult): string {
+/**
+ * What each reviewer did, one block per reviewer: for the person running the
+ * review, not part of the review itself.
+ */
+export function describeReviewers(result: ReviewResult): string {
   const out: string[] = [];
   for (const reviewer of result.reviewers) {
     out.push(
@@ -246,14 +272,14 @@ export function describeFindings(result: ReviewResult): string {
         (reviewer.ok
           ? `${reviewer.findings.length} finding${reviewer.findings.length === 1 ? "" : "s"}` +
             (reviewer.dropped.length > 0 ? `, ${reviewer.dropped.length} dropped` : "")
-          : `FAILED: ${reviewer.error}`),
+          : `FAILED: ${reviewer.error}`) +
+        `, ${reviewer.inputTokens} in / ${reviewer.outputTokens} out tokens, $${reviewer.costUsd.toFixed(4)}, ` +
+        `${(reviewer.durationMs / 1000).toFixed(1)}s`,
     );
     for (const finding of reviewer.findings) {
       out.push(
         `  [${finding.severity}] ${finding.file}:${finding.line}  ${finding.title}  (confidence ${finding.confidence.toFixed(2)})`,
-        `      ${finding.explanation.replace(/\s+/g, " ")}`,
       );
-      if (finding.suggestion) out.push(`      Suggested: ${finding.suggestion.replace(/\s+/g, " ")}`);
     }
     for (const dropped of reviewer.dropped) {
       out.push(`  dropped (${dropped.reason}): ${JSON.stringify(dropped.raw).slice(0, 200)}`);
@@ -261,4 +287,43 @@ export function describeFindings(result: ReviewResult): string {
     if (reviewer.toolCalls.length > 0) out.push(`  tool calls: ${reviewer.toolCalls.join("; ").slice(0, 400)}`);
   }
   return out.join("\n");
+}
+
+/** The whole review as data: what was reviewed, the merged issues, and what was left out. */
+export function reviewAsJson(config: Config, result: ReviewResult): unknown {
+  const { change, synthesis } = result;
+  return {
+    change: {
+      repoRoot: change.repoRoot,
+      base: change.base,
+      head: change.head,
+      baseCommit: change.baseCommit,
+      headCommit: change.headCommit,
+      mergeBase: change.mergeBase,
+      files: change.files.map((file) => ({ path: file.path, status: file.status, oldPath: file.oldPath })),
+      skipped: change.skipped,
+      added: change.added,
+      deleted: change.deleted,
+    },
+    model: config.model,
+    minConfidence: synthesis.minConfidence,
+    counts: synthesis.counts,
+    issues: synthesis.issues,
+    leftOut: synthesis.leftOut,
+    reviewers: result.reviewers.map((r) => ({
+      reviewer: r.reviewer,
+      ok: r.ok,
+      error: r.error,
+      findings: r.findings.length,
+      dropped: r.dropped,
+      toolCalls: r.toolCalls,
+      inputTokens: r.inputTokens,
+      outputTokens: r.outputTokens,
+      costUsd: r.costUsd,
+      durationMs: r.durationMs,
+    })),
+    searchAvailable: result.searchAvailable,
+    costUsd: result.costUsd,
+    durationMs: result.durationMs,
+  };
 }

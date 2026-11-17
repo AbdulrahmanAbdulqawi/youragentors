@@ -109,10 +109,10 @@ export function allowanceForReview(
 }
 
 /**
- * How a review's allowance is divided. Three reviewers read the diff; a tenth
- * is held back for the synthesizer.
+ * How a review's allowance is divided: equally between the three reviewers.
+ * The synthesizer is plain code and costs nothing, so it has no share.
  */
-export const REVIEW_SPLIT = { reviewers: 3, reviewerShare: 0.3, synthesizerShare: 0.1 } as const;
+export const REVIEW_SPLIT = { reviewers: 3, reviewerShare: 1 / 3 } as const;
 
 export interface ReviewShape {
   /** The most this review may cost, from allowanceForReview. */
@@ -130,8 +130,6 @@ export interface ReviewShape {
 export interface ReviewPlan {
   /** What each reviewer may spend. */
   reviewerUsd: number;
-  /** What is held back for the synthesizer. */
-  synthesizerUsd: number;
   /** Tool calls each reviewer gets; fewer than configured when the budget is tight. */
   toolCalls: number;
   /** The most one reviewer can cost with every tool call and full output on every turn. */
@@ -147,17 +145,15 @@ export interface ReviewPlan {
  */
 export function planReview(shape: ReviewShape): ReviewPlan {
   const reviewerUsd = shape.allowanceUsd * REVIEW_SPLIT.reviewerShare;
-  const synthesizerUsd = shape.allowanceUsd * REVIEW_SPLIT.synthesizerShare;
   const run = { ...shape, searchBytes: shape.toolBytes };
   for (let toolCalls = shape.maxToolCalls; toolCalls >= 0; toolCalls--) {
     const worst = worstCaseUsd(run, toolCalls);
     if (worst <= reviewerUsd) {
       return {
         reviewerUsd,
-        synthesizerUsd,
         toolCalls,
         reviewerWorstCaseUsd: worst,
-        worstCaseUsd: worst * REVIEW_SPLIT.reviewers + synthesizerUsd,
+        worstCaseUsd: worst * REVIEW_SPLIT.reviewers,
       };
     }
   }

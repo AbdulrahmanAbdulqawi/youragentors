@@ -82,9 +82,6 @@ const findingSchema = z.object({
   confidence: z.number().min(0).max(1),
 });
 
-const ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'" };
-const ENTITY = /&(?:lt|gt|amp|quot|#39);/g;
-
 /** More than this from one reviewer on one change is noise, not review. */
 const MAX_FINDINGS = 25;
 
@@ -126,8 +123,7 @@ Confidence, from 0 to 1: 0.9 and above when you traced the code and it is wrong;
 
 Reply with only a JSON object, with no text before or after it and no code fence:
 {"findings": [{"file": "path/as/shown", "line": 12, "severity": "blocker", "title": "one line", "explanation": "what is wrong and why it matters", "suggestion": "how to fix it", "confidence": 0.9}]}
-When there is nothing to report, reply with {"findings": []}.
-Write code and symbols as they are (<, >, &, quotes): the text is read as plain text, so do not HTML-escape anything.`;
+When there is nothing to report, reply with {"findings": []}.`;
 
   const user = `Review this change.\n\n<${diffTag}>\n${rendered}\n</${diffTag}>\n\nReply with the JSON object only.`;
   return { system, user };
@@ -166,19 +162,6 @@ export function parseFindings(
   if (!Array.isArray(list)) throw new Error('the reply has no "findings" list');
 
   const shown = new Map(change.files.map((file) => [file.path, shownLines(file)]));
-  // The model tends to write "<" as "&lt;" when the prompt wraps code in tags,
-  // even when told not to. Undo that, except for an entity the change itself
-  // contains: in an HTML file "&lt;" may be exactly what the finding is about.
-  const inChange = new Set<string>();
-  for (const file of change.files) {
-    for (const hunk of file.hunks) {
-      for (const line of hunk.lines) {
-        for (const entity of line.text.match(ENTITY) ?? []) inChange.add(entity);
-      }
-    }
-  }
-  const plain = (text: string) =>
-    text.replace(ENTITY, (entity) => (inChange.has(entity) ? entity : (ENTITIES[entity] ?? entity)));
   const findings: Finding[] = [];
   const dropped: DroppedFinding[] = [];
   for (const raw of list) {
@@ -192,16 +175,7 @@ export function parseFindings(
     if (!lines) dropped.push({ reason: "file not in the change", raw });
     else if (!lines.has(result.data.line)) dropped.push({ reason: "line not in the diff", raw });
     else if (findings.length >= MAX_FINDINGS) dropped.push({ reason: "too many findings", raw });
-    else {
-      findings.push({
-        reviewer: kind,
-        ...result.data,
-        file,
-        title: plain(result.data.title),
-        explanation: plain(result.data.explanation),
-        suggestion: plain(result.data.suggestion),
-      });
-    }
+    else findings.push({ reviewer: kind, ...result.data, file });
   }
   return { findings, dropped };
 }

@@ -8,5 +8,8 @@ dist/
 # Golden-set run details (answers, per-question cost)
 golden/results/
 
+# Reviews written by the review command (they quote the reviewed code)
+reviews/
+
 # Downloaded embedding model
 .cache/

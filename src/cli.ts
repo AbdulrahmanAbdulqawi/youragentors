@@ -14,7 +14,7 @@ import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
-import { describeFindings, describeReview, prepareReview, runReview } from "./review.ts";
+import { describeReview, describeReviewers, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { createTracer } from "./trace.ts";
 
 const usage = `Usage: npm run devcrew -- <command>
@@ -108,12 +108,25 @@ async function main(argv: string[]): Promise<number> {
         },
         change,
       );
-      console.log(`\n${describeFindings(result)}`);
+      // The review itself: one Markdown document, and the same findings as
+      // JSON beside it. reviews/ is git-ignored.
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const stem = path.join("reviews", `${repo}-${result.change.headCommit.slice(0, 7)}-${stamp}`);
+      await mkdir("reviews", { recursive: true });
+      await writeFile(`${stem}.md`, result.markdown);
+      await writeFile(`${stem}.json`, JSON.stringify(reviewAsJson(config, result), null, 2));
+
+      console.log(`\n${"=".repeat(72)}\n${result.markdown}${"=".repeat(72)}`);
+      // What each reviewer did, for the person running it (not part of the review).
+      console.log(`\n${describeReviewers(result)}`);
       const findings = result.reviewers.reduce((n, r) => n + r.findings.length, 0);
       const dropped = result.reviewers.reduce((n, r) => n + r.dropped.length, 0);
       const failed = result.reviewers.filter((r) => !r.ok).length;
+      const { counts } = result.synthesis;
       console.log(
-        `\nREVIEW_DONE reviewers=${result.reviewers.length} failed=${failed} findings=${findings} dropped=${dropped} ` +
+        `\nREVIEW_DONE issues=${result.synthesis.issues.length} blockers=${counts.blocker} should_fix=${counts["should-fix"]} ` +
+          `nits=${counts.nit} left_out=${result.synthesis.leftOut.length} file=${stem}.md\n` +
+          `  reviewers=${result.reviewers.length} failed=${failed} findings=${findings} dropped=${dropped} ` +
           `tokens_in=${result.inputTokens} tokens_out=${result.outputTokens} ` +
           `cost=$${result.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
           `duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode}`,

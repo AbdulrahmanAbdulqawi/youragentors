@@ -205,8 +205,7 @@ test("a review plan gives each reviewer a share and refuses a diff that is too l
   const shape = { allowanceUsd: 2, price: opus, toolBytes: 9000, maxOutputTokens: 3000, maxToolCalls: 4 };
 
   const small = planReview({ ...shape, promptBytes: 12_000 });
-  assert.ok(Math.abs(small.reviewerUsd - 0.6) < 1e-9);
-  assert.ok(Math.abs(small.synthesizerUsd - 0.2) < 1e-9);
+  assert.ok(Math.abs(small.reviewerUsd - 2 / 3) < 1e-9, "a third of the review each");
   assert.ok(small.toolCalls >= 1 && small.toolCalls <= 4);
   assert.ok(small.reviewerWorstCaseUsd <= small.reviewerUsd);
   assert.ok(small.worstCaseUsd <= 2);

@@ -174,13 +174,19 @@ Each reviewer runs on the same isolated path as the Librarian: none of the SDK's
 
 A finding that points at a line outside the diff is dropped and counted, the same way the Librarian withholds an answer with no valid citation.
 
-**Synthesizer.** It merges the three lists into one review: duplicates are removed, the highest severity is kept when reviewers agree, findings are ordered by severity, and findings below a confidence threshold are dropped. When nothing is worth raising, the review says so. An empty review is a valid result; it is never padded.
+**Synthesizer.** It merges the three lists into one review, and it is plain code, not a model call: its job is grouping, ranking and filtering, and code doing that cannot invent a finding, lose one, or be swayed by text in the change.
 
-**Output.** The review is written to `reviews/` as Markdown, with the findings as JSON beside it, and printed. `reviews/` is git-ignored.
+- A finding below `DEVCREW_REVIEW_MIN_CONFIDENCE` (default 0.5) is left out.
+- Findings on the same file and line become one issue. It takes the highest severity any reviewer gave it and keeps each reviewer's note, because a bug and a missing test on one line are both worth reading. A reviewer repeating itself on a line keeps only its stronger note.
+- Issues are ordered by severity, then confidence, then position.
+- When nothing is worth raising, the review says so in its first line. An empty review is a valid result; it is never padded.
+- A reviewer that did not finish, findings that were left out, and files that were not reviewed are all stated in the review, so nothing is silently missing.
+
+**Output.** The review is written to `reviews/` as Markdown, with the same issues as JSON beside it, and printed. `reviews/` is git-ignored, because a review quotes the reviewed code.
 
 **Posting.** Nothing is posted by DevCrew by itself. `--post <pr-url>` prepares one comment-only review for the `gh` CLI and, in v1, prints the exact command and body as a dry run. It never approves, requests changes, merges, pushes or touches CI. Abdulrahman decides whether a review is posted.
 
-**Budget.** A review has its own cap, `DEVCREW_MAX_USD_PER_REVIEW` (default $2.00), covering the three reviewers and the synthesizer. Each reviewer's share is decided before any call, and the monthly cap applies as it does to `ask`.
+**Budget.** A review has its own cap, `DEVCREW_MAX_USD_PER_REVIEW` (default $2.00). The synthesizer costs nothing, so each reviewer gets a third of it. The share, and how many tool calls it allows for this change, are decided before any call; a change too large for one reviewer's share is refused. The monthly cap applies as it does to `ask`.
 
 **How it is checked.** A review golden set: small diffs in a throwaway repository with planted issues (correctness bugs, a security hole, a behaviour change with no test), one clean diff where the right result is "nothing to raise", and one diff containing text that tries to instruct the reviewer. It reports planted issues found, false positives on the clean diff, whether the injected text was ignored, and the average cost and duration of a review.
 

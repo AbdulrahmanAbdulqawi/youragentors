@@ -26,6 +26,11 @@ const schema = z.object({
   DEVCREW_MAX_USD_PER_RUN: usd("DEVCREW_MAX_USD_PER_RUN", 0.5),
   DEVCREW_MAX_USD_PER_MONTH: usd("DEVCREW_MAX_USD_PER_MONTH", 20),
   DEVCREW_MAX_USD_PER_REVIEW: usd("DEVCREW_MAX_USD_PER_REVIEW", 2),
+  DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
+    .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
+    .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
+    .max(1, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
+    .default(0.5),
   DATABASE_URL: z
     .string()
     .trim()
@@ -97,6 +102,10 @@ export interface Config {
      */
     readonly maxSearches: number;
   };
+  readonly review: {
+    /** Findings a reviewer is less sure of than this are left out of the review. */
+    readonly minConfidence: number;
+  };
   /** Undefined when tracing is not configured. */
   readonly langfuse?: {
     readonly host: string;
@@ -163,6 +172,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       minSimilarity: e.DEVCREW_MIN_SIMILARITY,
       maxSearches: e.DEVCREW_MAX_SEARCHES,
     }),
+    review: Object.freeze({ minConfidence: e.DEVCREW_REVIEW_MIN_CONFIDENCE }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY
         ? Object.freeze({
