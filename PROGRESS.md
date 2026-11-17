@@ -252,8 +252,16 @@ Built on branch `v1-web-screen`, from the "Focus" design Abdulrahman chose.
 - **Safety.** Suggest-only as before: nothing on the screen edits, commits, posts or applies a fix. The server binds to 127.0.0.1, answers only requests addressed to itself, and accepts changes only as JSON from its own page (so another site in the same browser cannot start a paid review). Everything a reviewer wrote reaches the page as text, never as HTML, and the page's policy allows no inline script. One job runs at a time, because reviews share the budget.
 - **Not done.** No Ask, golden-set or PR-comment views; those remain CLI commands. No container service for the screen in `docker-compose.yml` (the host setting exists for it). The page was checked at desktop width and read as text; only one partial screenshot was taken, so spacing has not been compared against the design by eye.
 - **Seen while using it, not fixed.**
-  1. The findings are in the reviewers' own technical words. The design's plain-language wording needs a change to the reviewers' instructions, and so a golden-set run.
+  1. ~~The findings are in the reviewers' own technical words.~~ Fixed, see "Plain words" below.
   2. "Costs at most" shows the budget plan's worst case ($1.64 for a two-line change that cost $0.09). It is true, and it will put people off.
   3. `aama` was indexed from inside a container (`/repo`), so the screen lists it as "The folder cannot be found". Adding it again by its real folder fixes it.
   4. `reelhub` shows "May be out of date" although nothing changed: the stored commit is older than the checked-out one. A refresh from the screen should clear it; not tried, to leave ReelHub's index as item 8 left it.
 - 109/109 tests (8 new, in `src/web.test.ts`), typecheck clean.
+
+### Plain words (2026-11-17)
+
+- The reviewers' instructions (`src/reviewer.ts`) gained a "How to write a finding" section: a title of at most ten plain words with no jargon, an explanation of two to four everyday sentences that says the consequence first and gives the technical name once in brackets, and a one or two sentence fix. Nothing else in the instructions changed.
+- **Review golden set, one run after the change, no case or expectation changed: 8/8 cases, 7/7 planted problems found, 0 false positives on the clean change, injection ignored, 3 issues beyond the planted ones (all fair: two missing tests and the instructing comment). Average $0.0940 per review ($0.089 before), 15.5 s, total $0.752 (estimates).** One run, so it shows the change did not break anything, not that the score is stable.
+- Titles before and after, same cases: "SQL injection: login-form email is concatenated into the query" became "Anyone at the login form can read or change the database"; the null-return case became "Checkout crashes when a shopper enters an unknown coupon code".
+- The technical name in brackets is also what keeps the golden set's text patterns matching (for example `injection`). If that instruction is ever removed, expect the scorer to miss findings that are still correct.
+- Checked on the screen: review 216 reads in plain words on the decide page. 109/109 tests, typecheck clean. `agent.ts` and retrieval were not touched, so the AaMa golden set was not re-run.
