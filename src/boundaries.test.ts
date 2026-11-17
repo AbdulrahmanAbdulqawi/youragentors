@@ -117,3 +117,29 @@ test("only the listed files start other programs", () => {
     instead: "Read a repository through gitRead in src/repo.ts, or add the file to this list with its reason.",
   });
 });
+
+test("only the listed files use the network", () => {
+  checkRule(nonTestFiles(), {
+    what: "use the network",
+    patterns: [
+      /["'](?:node:)?(?:http|https|http2|net|tls|dgram|dns)["']/,
+      /\bfetch\s*\(/,
+      /\bnew\s+(?:WebSocket|EventSource|XMLHttpRequest)\b/,
+      /["']pg["']/, // Postgres
+      /["']@huggingface\/transformers["']/, // downloads the embedding model
+      /@anthropic-ai\//, // Claude
+    ],
+    allowed: {
+      "src/agent.ts": "Claude, through the Agent SDK",
+      "src/db.ts": "Postgres: the index and the run log",
+      "src/embed.ts": "downloads the embedding model from Hugging Face on first use, into the model cache",
+      "src/trace.ts": "sends one trace per run to the self-hosted Langfuse, when it is configured",
+      "src/web.ts": "serves the local screen on 127.0.0.1",
+      "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
+      "scripts/make-review-fixtures.mjs":
+        "makes no network call of its own: `fetch(` is only sample code inside the planted injection case",
+    },
+    instead:
+      "Go through the module that already holds that connection (db.ts, trace.ts, agent.ts), or add the file to this list with its reason.",
+  });
+});
