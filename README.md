@@ -9,7 +9,7 @@ This repository is private and internal. It is not a product.
 | Stage   | What                                                                                              | Status      |
 | ------- | ------------------------------------------------------------------------------------------------- | ----------- |
 | **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
-| v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built on `v1-review-crew`, posting is a dry run; see [v1 design](#v1-design-the-review-crew) |
+| v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built, with a local screen; posting is a dry run. See [v1 design](#v1-design-the-review-crew) |
 | v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Planned     |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
@@ -157,7 +157,7 @@ The web UI is at http://localhost:3100; the sign-in is in the Compose file. Ever
 
 ## v1 design: the review crew
 
-> All of this section is built, on the `v1-review-crew` branch. [PROGRESS.md](PROGRESS.md) has the results and what is still a stub (posting is a dry run).
+> All of this section is built. [PROGRESS.md](PROGRESS.md) has the results and what is still a stub (posting is a dry run).
 
 The crew reviews one code change and produces one review that a person can act on. It suggests; a person decides.
 

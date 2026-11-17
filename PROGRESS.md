@@ -1,6 +1,6 @@
 # DevCrew MVP progress
 
-**Status:** v1 (review crew) is finished on `v1-review-crew`. On top of it, branch `v1-web-screen` adds the local screen (`node src/cli.ts serve`, http://localhost:4400); see "The screen" at the end. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 12:19): one real review run through the screen end to end ($0.09), decision saved. Spend this month: $21.83 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription. Nothing is pushed.
+**Status:** The MVP (Librarian), v1 (review crew) and the local screen (`node src/cli.ts serve`, http://localhost:4400, with Settings) are all on `main`, pushed to GitHub on 2026-11-17 at `383e925`; the branches they were built on were merged and deleted. New work starts on a branch from `main`. Running since 2026-11-17 12:10: the `devcrew-db-1` database, for the screen. Langfuse is stopped. Last result (2026-11-17 13:11): docs pointed at `main`. Spend this month: $23.56 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50. Auth mode: subscription.
 
 ## v1 summary: the review crew
 
@@ -33,7 +33,7 @@
 
 ### For you to decide
 
-1. Review `v1-review-crew` (it sits on top of `mvp-librarian`; neither is pushed) and push if you are happy.
+1. ~~Review `v1-review-crew` and push if you are happy.~~ Done: everything was merged into `main` and pushed on 2026-11-17.
 2. Whether to tell reviewers about skipped files, show left-out findings by title, and loosen the budget plan. Each changes the prompt or the caps, so I left them.
 3. Whether to make `--post` real. That is the first step that writes anything outside this machine.
 
@@ -87,7 +87,7 @@ All dollar figures are the SDK's API-equivalent estimates. The runs used the Cla
 - The Status line above always says what is running right now, since when, and the last result.
 - Containers started for a check are stopped at the end of the iteration unless the next item needs them.
 
-Branch: `mvp-librarian` (never pushed by the agent; Abdulrahman reviews and pushes).
+Built on branch `mvp-librarian`; merged into `main` on 2026-11-17.
 
 Each loop iteration does the next unchecked item fully, verifies it, commits it, and ticks it here with a one-line note.
 
@@ -152,7 +152,7 @@ Each loop iteration does the next unchecked item fully, verifies it, commits it,
 
 ## v1: review crew
 
-Branch: `v1-review-crew`, from `mvp-librarian` (never pushed by the agent). The loop rules above still apply. Design: README, "v1 design: the review crew".
+Built on branch `v1-review-crew`, from `mvp-librarian`; merged into `main` on 2026-11-17. The loop rules above still apply. Design: README, "v1 design: the review crew".
 
 - [x] 1. Design note. Write a short "v1 design" section in README.md: the input (a diff between two refs of a LOCAL git repo), the three reviewers, the finding format, the synthesizer, what is posted and by whom. Keep it to what will actually be built. Update the roadmap table.
   - Done. Docs only, nothing to run. The README section covers input, the three reviewers and their two read-only tools, the finding fields, the synthesizer, output to `reviews/`, posting as a dry run only, the $2.00 review cap and how v1 is checked. It is marked as a description of what will be built. The roadmap row for v1 now says "In progress".
@@ -245,7 +245,7 @@ Branch: `v1-review-crew`, from `mvp-librarian` (never pushed by the agent). The 
 
 ## The screen (after v1)
 
-Built on branch `v1-web-screen`, from the "Focus" design Abdulrahman chose.
+Built on branch `v1-web-screen`, from the "Focus" design Abdulrahman chose; merged into `main` on 2026-11-17.
 
 - **What works.** `node src/cli.ts serve` starts a page at http://localhost:4400 with four views: start a review (project, two branches, size and maximum cost before anything is spent), decide on each finding one at a time, projects (add, refresh), and history. Decisions are stored in a new `review_decisions` table. `src/web.ts` is the server (Node's `http`, no new dependency); `web/` holds the page, its script and its stylesheet, with no build step.
 - **Verified by using it** in a browser on 2026-11-17: added the scratch fixture repository as a project through the page (indexed, 10 files), reviewed `case/sql-injection` against `main` (run 212, $0.09, 16 s, one "Must fix" raised by all three reviewers), opened the code for the finding, chose "I fixed it", and saw it as decided on the summary and in History. The row is in `review_decisions`. The scratch project was removed from the project list afterwards; its reviews stay in the run log.
