@@ -1,6 +1,6 @@
 # DevCrew MVP progress
 
-**Status:** v1 (review crew) in progress on branch `v1-review-crew`; the MVP below is done. Running since 2026-11-17 10:48: the `devcrew-db-1` database and the six `devcrew-langfuse` containers (Langfuse UI at http://localhost:3100). No command in progress. Last result (2026-11-17 11:38): v1 item 7 committed; the review golden set scored 8/8 on two runs, $0.089 per review. Spend this month: $19.81 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50, loop stops at $40. Auth mode: subscription, kept for all local testing. Next: v1 item 8 (two real ReelHub changes). Nothing is pushed.
+**Status:** v1 (review crew) in progress on branch `v1-review-crew`; the MVP below is done. Running since 2026-11-17 10:48: the `devcrew-db-1` database and the six `devcrew-langfuse` containers (Langfuse UI at http://localhost:3100), kept up because item 9 needs both. No command in progress. Last result (2026-11-17 11:44): v1 item 8 committed; two real ReelHub changes reviewed for $0.44 and $0.68, one empty review and one with two true test gaps; ReelHub untouched. Spend this month: $21.66 in the run log, of which $0.40 is real API billing and the rest subscription estimates; cap $50, loop stops at $40. Auth mode: subscription, kept for all local testing. Next: v1 item 9 (tracing and logging). Nothing is pushed.
 
 ## Final summary
 
@@ -173,5 +173,31 @@ Branch: `v1-review-crew`, from `mvp-librarian` (never pushed by the agent). The 
   - The issues beyond the planted ones, read by hand: new functions with no tests (fair, three times); the instructing comment (fair, twice); a possible half-cent rounding error in a discount (true but minor, marked a nit); and a missing `Content-Type` header on a JSON request, at confidence 0.55 both times (marginal: true of the code, arguably not worth a review line). None is wrong; the last is the kind of thing a higher confidence threshold would drop.
   - 99/99 tests (6 for the scorer). No model-call or retrieval code changed, so the AaMa golden set was not re-run.
   - **Read the score with care.** Eight cases of 10 to 20 changed lines each, in one small JavaScript project, written by the same author as the reviewers' instructions. The planted problems are textbook ones, and each change contains little else, so there is not much for a reviewer to get wrong. It shows the pipeline works and gives a baseline to compare against; it does not show how the crew does on a real 300-line change. That is item 8.
-- [ ] 8. Real-repo check. Run `review` on two real, already-merged commit ranges in `C:\Users\Abdulrahman\Documents\personal\ReelHub` (read-only; index it incrementally first). Record cost, duration, number of findings per reviewer, and an honest read of whether the findings are useful or noise. Do not change anything in ReelHub.
+- [x] 8. Real-repo check. Run `review` on two real, already-merged commit ranges in ReelHub (read-only; index it incrementally first). Record cost, duration, number of findings per reviewer, and an honest read of whether the findings are useful or noise. Do not change anything in ReelHub.
+  - Done, no code changed. The incremental index took 4.1 s (2,678 files unchanged, nothing embedded). Each change was reviewed as `<merge>^1` to `<merge>^2`, so the review saw exactly what the feature branch added. Three merges were planned without a model call; the third (`e4e2a9b5`, 35 files, +1255) fits the $2.00 cap only with no tool calls at all, so the two that left room for some were run.
+  - **ReelHub was not touched:** `git status --porcelain` hashed the same before and after, still on `dev` at `8d9f2fe9`.
+
+    | | `68d0efc9` welcome DM + /developers CSP | `44763ff1` attachment links |
+    | --- | --- | --- |
+    | Size | 10 files, +339 -54 | 11 files, +652 -26 |
+    | Tool calls allowed by the budget | 2 of 4 | 1 of 4 |
+    | Correctness: findings / cost / time | 1 / $0.20 / 25.3 s | 1 / $0.22 / 23.9 s |
+    | Security: findings / cost / time | 0 / $0.12 / 7.3 s | 0 / $0.20 / 9.7 s |
+    | Tests: findings / cost / time | 0 / $0.12 / 7.7 s | 2 / $0.26 / 27.1 s |
+    | In the review / left out (confidence < 0.50) | 0 / 1 | 2 / 1 |
+    | Cost (estimate, subscription) | $0.4434 | $0.6780 |
+    | Duration | 25.4 s | 29.9 s |
+    | Worst case planned before the calls | $1.86 | $1.59 |
+
+  - **My read, having checked each finding against the code at the head commit:**
+    - `68d0efc9`: the review said "nothing worth raising". I read the diff myself and agree; it is a careful change (a unique index, the race mapped to the existing refusal, a migration that stops rather than deletes). The one finding left out was **wrong, and DevCrew caused it**: the correctness reviewer said the migration "seems to have no .Designer.cs file and no model snapshot update" (blocker, confidence 0.45). Both files are in the change; DevCrew skips them as generated, in the diff and in the index, and the reviewer's two searches for them came back empty. The confidence threshold kept it out of the review, but only just, and it was marked a blocker.
+    - `44763ff1`, should-fix, tests, 0.85: "The RefreshUrl fallback for non-Meta accounts lost its only test". **True and useful.** The old assertion on `RefreshUrl` was rewritten to expect the new link, and the new non-Meta test stores an attachment with no `RefreshUrl`, so nothing checks the `: a.RefreshUrl` branch any more.
+    - `44763ff1`, nit, tests, 0.70: "The https-only guard on the redirect target is untested". **True**, fairly rated as a nit: no test returns a non-https link.
+    - `44763ff1`, left out, correctness, nit at 0.45: an audio attachment can never be found when the two lists have different counts. **True as far as the code shows:** `audio` is in the refreshable kinds, but the list built from Meta's answer only ever has the kinds `image`, `video` and `file`, so the same-kind fallback in `Pick` cannot match audio and the endpoint would answer 404. It needs an audio message whose counts differ, so it is an edge case, but it is the only real bug in either change and the threshold hid it.
+    - Security raised nothing on either change. I did not find anything it should have raised (the second change's redirect is restricted to https and to the caller's own conversation), but two changes is not evidence that it would.
+  - **Verdict: useful, not noise, but thin.** Two of two reported findings were true, none was padding, and the empty review was the right answer. Against that: every reported finding came from the tests reviewer; the one real bug was left out and the one false alarm was nearly let in, both at confidence 0.45, so the threshold of 0.50 is doing less sorting than it looks like; and a review a person can act on in a minute cost about $0.56, six times the golden set's $0.089, almost all of it input tokens (108k and 170k) because three reviewers each read the whole diff.
+  - **Things this showed that are not fixed here** (each changes the reviewers' prompt, so it needs the golden set re-run, and is a decision):
+    1. Tell the reviewers which files were left out of the diff as generated, so they do not report them as missing.
+    2. The reviewers got 1 or 2 of their 4 tool calls. The budget plan assumes the worst case; the real cost was 24% and 43% of it.
+    3. Left-out findings are listed in the JSON file but only counted in the Markdown. Showing their titles in one line each would have surfaced the audio bug at no cost.
 - [ ] 9. Tracing and logging. Every review is logged in the `runs` table and sent to Langfuse as one trace with a span per reviewer and one for the synthesizer, with tokens, cost and duration each.
