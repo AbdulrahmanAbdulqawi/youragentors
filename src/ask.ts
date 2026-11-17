@@ -2,7 +2,8 @@
 // citations, say "I don't know" when retrieval is weak, and log every run.
 
 import { randomBytes } from "node:crypto";
-import { type CallModel, MAX_OUTPUT_TOKENS, ModelError } from "./agent.ts";
+import { z } from "zod";
+import { type CallModel, MAX_OUTPUT_TOKENS, ModelError, type ModelTool } from "./agent.ts";
 import { allowanceForRun, BudgetError, planRun, spentThisMonth } from "./budget.ts";
 import { priceFor, utf8Bytes } from "./pricing.ts";
 import type { Tracer } from "./trace.ts";
@@ -19,6 +20,15 @@ import {
   saysDontKnow,
 } from "./prompt.ts";
 import { type Hit, IDENTIFIER_KEYWORD_WEIGHT, keywordQuery, retrieve } from "./retrieve.ts";
+
+/** The search tool as the model sees it. Reviewers use the same definition. */
+export const searchTool = (run: (query: string) => Promise<string>): ModelTool => ({
+  name: "search",
+  description:
+    "Search the indexed repository for more chunks. Give a short query: a few words, or an identifier, class, function or file name. Returns numbered chunks you can cite.",
+  input: { query: z.string().min(1).max(300) },
+  run: (args) => run(String(args.query)),
+});
 
 /** New chunks returned to the model per search, at most. */
 const SEARCH_RESULTS = 6;
@@ -217,7 +227,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
       model: config.model,
       ...prompt,
       maxUsd,
-      search: maxSearches > 0 ? { max: maxSearches, run: runSearch } : undefined,
+      tools: maxSearches > 0 ? { maxCalls: maxSearches, list: [searchTool(runSearch)] } : undefined,
     });
   } catch (error) {
     // A failed call can still have cost money; it counts against the month.

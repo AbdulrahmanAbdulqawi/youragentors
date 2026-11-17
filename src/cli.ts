@@ -14,7 +14,7 @@ import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
-import { describeReview, prepareReview } from "./review.ts";
+import { describeFindings, describeReview, prepareReview, runReview } from "./review.ts";
 import { createTracer } from "./trace.ts";
 
 const usage = `Usage: npm run devcrew -- <command>
@@ -31,9 +31,11 @@ Commands:
                                   citations. Says "I don't know" when the index does not hold the answer.
   golden [file]                   Run a golden set (default golden/aama.json) through ask and report the
                                   score and the average cost per question. Details go to golden/results/.
-  review <path> --base <ref> --head <ref> [--show-diff]
-                                  Read what <head> changes since it diverged from <base> in a local git
-                                  repository, and plan the review's budget. (Reviewers: not built yet.)
+  review <path> --base <ref> --head <ref> [--name <name>] [--show-diff] [--plan-only]
+                                  Review what <head> changes since it diverged from <base> in a local git
+                                  repository. Read-only. So far one reviewer runs (correctness); it can
+                                  read files and, if the repository is indexed as <name>, search it.
+                                  --plan-only stops after the budget plan, before any model call.
 `;
 
 class UsageError extends Error {}
@@ -48,6 +50,7 @@ async function main(argv: string[]): Promise<number> {
       base: { type: "string" },
       head: { type: "string" },
       "show-diff": { type: "boolean", default: false },
+      "plan-only": { type: "boolean", default: false },
       limit: { type: "string", default: "8" },
       help: { type: "boolean", short: "h" },
     },
@@ -82,10 +85,40 @@ async function main(argv: string[]): Promise<number> {
       const prepared = prepareReview(config, change, await spentThisMonth(db));
       console.log(describeReview(config, change, prepared));
       if (values["show-diff"]) console.log(`\n${prepared.rendered}`);
+      if (values["plan-only"]) {
+        console.log("\nREVIEW_PLANNED --plan-only: nothing was sent to a model.");
+        return 0;
+      }
+
+      // The search tool needs the repository's index; without one the
+      // reviewers still have read_file.
+      const repo = values.name ?? path.basename(change.repoRoot).toLowerCase();
+      const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       console.log(
-        "\nREVIEW_PLANNED The reviewers are not built yet (v1 items 3 to 5): nothing was sent to a model.",
+        indexed
+          ? `Index: "${repo}" (reviewers can search it; it reflects the working tree when it was last indexed)`
+          : `Index: none for "${repo}", so reviewers have read_file only. Index the repository to give them search.`,
       );
-      return 0;
+      const result = await runReview(
+        {
+          db,
+          config,
+          callModel: callClaude,
+          index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
+        },
+        change,
+      );
+      console.log(`\n${describeFindings(result)}`);
+      const findings = result.reviewers.reduce((n, r) => n + r.findings.length, 0);
+      const dropped = result.reviewers.reduce((n, r) => n + r.dropped.length, 0);
+      const failed = result.reviewers.filter((r) => !r.ok).length;
+      console.log(
+        `\nREVIEW_DONE reviewers=${result.reviewers.length} failed=${failed} findings=${findings} dropped=${dropped} ` +
+          `tokens_in=${result.inputTokens} tokens_out=${result.outputTokens} ` +
+          `cost=$${result.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
+          `duration=${(result.durationMs / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode}`,
+      );
+      return failed > 0 ? 1 : 0;
     } finally {
       await db.end();
     }

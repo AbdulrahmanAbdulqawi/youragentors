@@ -1,0 +1,120 @@
+// The reviewers' read-only tools. A reviewer can look at more of the
+// repository than the diff shows, and nothing else: it cannot write, run
+// anything, or read outside the repository.
+
+import { z } from "zod";
+import type { ModelTool } from "./agent.ts";
+import { utf8Bytes } from "./pricing.ts";
+import { gitRead, skippedByName } from "./repo.ts";
+
+/**
+ * A repository path as the model wrote it, checked and normalised. Returns
+ * the reason when it is refused.
+ *
+ * The file is then read from git's object store at the head commit, not from
+ * disk. A path can therefore only ever name something inside that commit's
+ * tree: there is no file system to climb out of. The checks here turn the
+ * obvious attempts into clear messages instead of git errors.
+ */
+export function checkRepoPath(input: string): { path: string } | { refused: string } {
+  const path = input.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  if (path === "" || /[\0\n\r]/.test(path)) return { refused: "the path is empty or malformed" };
+  if (path.startsWith("/") || /^[a-zA-Z]:/.test(path) || path.startsWith("~")) {
+    return { refused: "the path must be relative to the repository root" };
+  }
+  if (path.split("/").some((part) => part === ".." || part === ".git")) {
+    return { refused: "the path may not leave the repository or enter .git" };
+  }
+  return { path };
+}
+
+export interface FileRead {
+  /** The text handed to the model: the fenced, numbered lines, or a refusal. */
+  text: string;
+  ok: boolean;
+}
+
+/**
+ * Reads lines of one file as it is at `commit`. Never throws for a bad
+ * request: the model gets a sentence it can act on.
+ */
+export async function readFileAtCommit(
+  repoRoot: string,
+  commit: string,
+  requested: string,
+  options: { startLine?: number; endLine?: number; maxBytes: number; boundary: string },
+): Promise<FileRead> {
+  const refuse = (why: string): FileRead => ({ text: `Cannot read "${requested}": ${why}.`, ok: false });
+
+  const checked = checkRepoPath(requested);
+  if ("refused" in checked) return refuse(checked.refused);
+  const { path } = checked;
+
+  // What the path is at that commit: "<mode> <type> <sha>\t<path>", or nothing.
+  let entry: string;
+  try {
+    entry = (await gitRead(repoRoot, ["ls-tree", commit, "--", path])).trim();
+  } catch {
+    return refuse("it could not be looked up");
+  }
+  const match = /^(\d{6}) (\w+) ([0-9a-f]+)\t/.exec(entry);
+  if (!match || entry.includes("\n")) {
+    return refuse("there is no such file in the reviewed version (directories cannot be read)");
+  }
+  const [, mode, type, sha] = match;
+  if (mode === "120000") return refuse("it is a symbolic link, and links are not followed");
+  if (type !== "blob") return refuse("it is not a file");
+  if (skippedByName(path)) return refuse("binary, lock and generated files are not read");
+
+  const content = await gitRead(repoRoot, ["cat-file", "blob", sha!]);
+  if (content.slice(0, 8000).includes("\0")) return refuse("it is a binary file");
+
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const total = lines.length;
+  const start = Math.max(1, Math.floor(options.startLine ?? 1));
+  const end = Math.min(total, Math.floor(options.endLine ?? total));
+  if (start > total || end < start) {
+    return refuse(`it has ${total} lines, so lines ${start}-${options.endLine ?? total} do not exist`);
+  }
+
+  const tag = `file-${options.boundary}`;
+  const open = (last: number) => `<${tag} path=${JSON.stringify(path)} lines="${start}-${last}" of="${total}">`;
+  const close = `</${tag}>`;
+  const body: string[] = [];
+  let bytes = utf8Bytes(open(end)) + utf8Bytes(close) + 200; // room for the note below
+  let last = start - 1;
+  for (let n = start; n <= end; n++) {
+    const line = `${n}: ${lines[n - 1]}`;
+    bytes += utf8Bytes(line) + 1;
+    if (bytes > options.maxBytes) break;
+    body.push(line);
+    last = n;
+  }
+  if (last < start) return refuse("its first requested line is too long to show");
+  const note =
+    last < end
+      ? `\n(Stopped at line ${last} of ${total}: the result is size-limited. Ask again with start_line=${last + 1} for more.)`
+      : "";
+  return { text: `${open(last)}\n${body.join("\n")}\n${close}${note}`, ok: true };
+}
+
+/** The read_file tool as the model sees it. */
+export const readFileTool = (
+  run: (path: string, startLine?: number, endLine?: number) => Promise<string>,
+): ModelTool => ({
+  name: "read_file",
+  description:
+    "Read a file of the repository as it is after the change, with line numbers. Give the path from the repository root, as the diff shows it. Use start_line and end_line to read part of a long file. Read-only.",
+  input: {
+    path: z.string().min(1).max(500),
+    start_line: z.number().int().min(1).optional(),
+    end_line: z.number().int().min(1).optional(),
+  },
+  run: (args) =>
+    run(
+      String(args.path),
+      typeof args.start_line === "number" ? args.start_line : undefined,
+      typeof args.end_line === "number" ? args.end_line : undefined,
+    ),
+});

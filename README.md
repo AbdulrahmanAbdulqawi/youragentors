@@ -165,7 +165,7 @@ Each reviewer runs on the same isolated path as the Librarian: none of the SDK's
 
 | Field | Meaning |
 | --- | --- |
-| `file`, `line` | Where; the line must be one the diff adds or changes |
+| `file`, `line` | Where; the line must be one the diff shows with a number: an added line or its unchanged context. Removed lines have no number and cannot be cited |
 | `severity` | `blocker`, `should-fix` or `nit` |
 | `title` | One line |
 | `explanation` | What is wrong and why it matters |

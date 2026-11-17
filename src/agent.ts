@@ -1,15 +1,24 @@
 // The one place that calls Claude, through the Claude Agent SDK.
 //
-// The Librarian gets none of the SDK's built-in tools: it cannot read files,
-// run commands or reach the network. The only tool it may have is `search`,
-// which we define here and which can do one thing: look up more chunks in the
-// index. That is how "suggest-only" and "repo content is data" are enforced,
-// not just requested.
+// An agent gets none of the SDK's built-in tools: it cannot read files, run
+// commands or reach the network. The only tools it may have are the ones a
+// caller defines and passes in here, each a plain function that returns text
+// (the Librarian's `search`, a reviewer's `read_file`). That is how
+// "suggest-only" and "repo content is data" are enforced, not just requested.
 
 import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
-import { z } from "zod";
+import type { z } from "zod";
 import type { Credentials } from "./config.ts";
 import { costOf, maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
+
+/** A read-only tool the model may call. It returns the text the model sees. */
+export interface ModelTool {
+  name: string;
+  description: string;
+  /** The tool's arguments, as zod types by name. */
+  input: Record<string, z.ZodType>;
+  run: (args: Record<string, unknown>) => Promise<string>;
+}
 
 export interface ModelRequest {
   credentials: Credentials;
@@ -18,16 +27,16 @@ export interface ModelRequest {
   user: string;
   /** Hard cap for this call, in USD. */
   maxUsd: number;
-  /** When set, the model may call a read-only search tool up to `max` times. */
-  search?: {
-    max: number;
-    /** Runs one search and returns the text shown to the model. */
-    run: (query: string) => Promise<string>;
+  /** When set, the model may make up to `maxCalls` tool calls in total. */
+  tools?: {
+    maxCalls: number;
+    list: ModelTool[];
   };
 }
 
-const SEARCH_SERVER = "librarian";
-const SEARCH_TOOL = `mcp__${SEARCH_SERVER}__search`;
+const TOOL_SERVER = "devcrew";
+export const TOOL_LIMIT_REACHED =
+  "Tool limit reached: you have no tool calls left. Finish from what you have.";
 
 export interface ModelResponse {
   text: string;
@@ -89,26 +98,28 @@ function subprocessEnv(credentials: Credentials): Record<string, string | undefi
 }
 
 export const callClaude: CallModel = async (request) => {
-  const { search } = request;
+  const tools = request.tools && request.tools.list.length > 0 ? request.tools : undefined;
   const { price } = priceFor(request.model);
   const abort = new AbortController();
   /** Bytes of everything we have put in front of the model so far. */
   let sentBytes = utf8Bytes(request.system) + utf8Bytes(request.user);
-  const searchServer = search
+  let toolCalls = 0;
+  const toolServer = tools
     ? createSdkMcpServer({
-        name: SEARCH_SERVER,
-        tools: [
-          tool(
-            "search",
-            "Search the indexed repository for more chunks. Give a short query: a few words, or an identifier, class, function or file name. Returns numbered chunks you can cite.",
-            { query: z.string().min(1).max(300) },
-            async (args) => {
-              const text = await search.run(args.query);
-              sentBytes += utf8Bytes(text);
-              return { content: [{ type: "text", text }] };
-            },
-          ),
-        ],
+        name: TOOL_SERVER,
+        tools: tools.list.map((definition) =>
+          tool(definition.name, definition.description, definition.input, async (args) => {
+            // The limit is enforced here, not left to the prompt: the budget
+            // plan counted on at most this many tool results.
+            toolCalls++;
+            const text =
+              toolCalls > tools.maxCalls
+                ? TOOL_LIMIT_REACHED
+                : await definition.run(args as Record<string, unknown>);
+            sentBytes += utf8Bytes(text);
+            return { content: [{ type: "text" as const, text }] };
+          }),
+        ),
       })
     : undefined;
 
@@ -118,11 +129,11 @@ export const callClaude: CallModel = async (request) => {
       model: request.model,
       systemPrompt: request.system,
       tools: [], // no built-in tools
-      mcpServers: searchServer ? { [SEARCH_SERVER]: searchServer } : {},
-      allowedTools: searchServer ? [SEARCH_TOOL] : [],
-      // One turn per search plus the turn that answers: the same count the
+      mcpServers: toolServer ? { [TOOL_SERVER]: toolServer } : {},
+      allowedTools: tools ? tools.list.map((t) => `mcp__${TOOL_SERVER}__${t.name}`) : [],
+      // One turn per tool call plus the turn that answers: the same count the
       // worst-case estimate in budget.ts is built on.
-      maxTurns: search ? search.max + 1 : 1,
+      maxTurns: tools ? tools.maxCalls + 1 : 1,
       maxBudgetUsd: request.maxUsd,
       permissionMode: "dontAsk", // anything not pre-approved is denied
       settingSources: [], // ignore CLAUDE.md and settings files on this machine

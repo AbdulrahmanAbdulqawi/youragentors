@@ -1,21 +1,27 @@
-// The review command. So far it reads the change and plans the budget; the
-// reviewers and the synthesizer are added by v1 items 3 to 5 (PROGRESS.md).
+// The review command: read a change, plan its budget, run the reviewers.
+// So far one reviewer exists (correctness); the other two and the synthesizer
+// are added by v1 items 4 and 5 (PROGRESS.md).
 
-import { MAX_OUTPUT_TOKENS } from "./agent.ts";
-import { allowanceForReview, planReview, type ReviewPlan } from "./budget.ts";
-import type { Config } from "./config.ts";
+import { randomBytes } from "node:crypto";
+import { type CallModel, MAX_OUTPUT_TOKENS } from "./agent.ts";
+import { searchTool } from "./ask.ts";
+import { allowanceForReview, planReview, type ReviewPlan, spentThisMonth } from "./budget.ts";
+import { type Config, requireCredentials } from "./config.ts";
+import { type Db, logRun } from "./db.ts";
 import { type Change, renderChange } from "./diff.ts";
+import type { Embedder } from "./embed.ts";
 import { maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
+import { formatChunks } from "./prompt.ts";
+import { IDENTIFIER_KEYWORD_WEIGHT, retrieve } from "./retrieve.ts";
+import { readFileAtCommit, readFileTool } from "./review-tools.ts";
+import { type ReviewerKind, reviewerPrompt, type ReviewerResult, runReviewer } from "./reviewer.ts";
 
 /** Tool calls a reviewer may make when the budget allows all of them. */
 export const REVIEW_TOOL_CALLS = 4;
 /** The most bytes one tool result may hold; the budget plan relies on it. */
 export const REVIEW_TOOL_BYTES = 9000;
-/**
- * Room reserved for a reviewer's instructions when sizing a review. The real
- * prompt is measured once the reviewers exist; until then this stands in.
- */
-const INSTRUCTION_BYTES = 6000;
+/** The reviewers that exist so far. */
+const REVIEWERS: ReviewerKind[] = ["correctness"];
 
 export interface PreparedReview {
   /** The diff as the reviewers will read it. */
@@ -35,10 +41,15 @@ export interface PreparedReview {
  * Sizes a review before any model call. Throws BudgetError when the month is
  * used up or the change is too large for one reviewer's share.
  */
-export function prepareReview(config: Config, change: Change, spentThisMonth: number): PreparedReview {
+export function prepareReview(config: Config, change: Change, spent: number): PreparedReview {
   const rendered = renderChange(change.files);
-  const promptBytes = INSTRUCTION_BYTES + utf8Bytes(rendered);
-  const allowanceUsd = allowanceForReview(config.budget, spentThisMonth);
+  // The real prompt, with the longest boundary and tool list it can have.
+  const prompt = reviewerPrompt("correctness", rendered, "0".repeat(12), {
+    names: ["read_file", "search"],
+    maxCalls: REVIEW_TOOL_CALLS,
+  });
+  const promptBytes = utf8Bytes(prompt.system) + utf8Bytes(prompt.user);
+  const allowanceUsd = allowanceForReview(config.budget, spent);
   const { price, known } = priceFor(config.model);
   const plan = planReview({
     allowanceUsd,
@@ -91,5 +102,151 @@ export function describeReview(config: Config, change: Change, prepared: Prepare
     `  synthesizer: $${plan.synthesizerUsd.toFixed(2)} held back`,
     `  whole review, worst case: $${plan.worstCaseUsd.toFixed(4)}`,
   );
+  return out.join("\n");
+}
+
+export interface ReviewDeps {
+  db: Db;
+  config: Config;
+  callModel: CallModel;
+  /**
+   * Gives the reviewers a `search` tool over the repository's index. Absent
+   * when the repository is not indexed; they then have `read_file` only.
+   */
+  index?: { repo: string; embed: Embedder };
+}
+
+export interface ReviewResult {
+  change: Change;
+  prepared: PreparedReview;
+  reviewers: ReviewerResult[];
+  /** Whether the reviewers had the search tool. */
+  searchAvailable: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  durationMs: number;
+}
+
+/** Runs the reviewers on a change and logs the run. */
+export async function runReview(deps: ReviewDeps, change: Change): Promise<ReviewResult> {
+  const { db, config } = deps;
+  const started = Date.now();
+  // Fail before any work if the credentials are missing, the month is used
+  // up, or the change is too large for the budget.
+  const credentials = requireCredentials(config);
+  const prepared = prepareReview(config, change, await spentThisMonth(db));
+  const boundary = randomBytes(6).toString("hex");
+
+  const tools = [
+    readFileTool(async (path, startLine, endLine) => {
+      const read = await readFileAtCommit(change.repoRoot, change.headCommit, path, {
+        startLine,
+        endLine,
+        maxBytes: REVIEW_TOOL_BYTES,
+        boundary,
+      });
+      return read.text;
+    }),
+  ];
+  const { index } = deps;
+  if (index) {
+    tools.push(
+      searchTool(async (query) => {
+        const hits = await retrieve(db, index.embed, index.repo, query, 6, IDENTIFIER_KEYWORD_WEIGHT);
+        // Take chunks while they fit: the budget plan counted on this size.
+        const kept = [];
+        for (const hit of hits) {
+          if (utf8Bytes(formatChunks([...kept, hit], boundary)) > REVIEW_TOOL_BYTES) break;
+          kept.push(hit);
+        }
+        return kept.length > 0 ? formatChunks(kept, boundary) : "No chunks found for that query.";
+      }),
+    );
+  }
+
+  // In parallel: the reviewers do not see each other's work.
+  const reviewers = await Promise.all(
+    REVIEWERS.map((kind) =>
+      runReviewer({ callModel: deps.callModel, credentials, model: config.model, tools }, kind, change, prepared.rendered, {
+        maxUsd: prepared.plan.reviewerUsd,
+        maxToolCalls: prepared.plan.toolCalls,
+        boundary,
+      }),
+    ),
+  );
+
+  const sum = (pick: (r: ReviewerResult) => number) => reviewers.reduce((total, r) => total + pick(r), 0);
+  const result: ReviewResult = {
+    change,
+    prepared,
+    reviewers,
+    searchAvailable: index !== undefined,
+    inputTokens: sum((r) => r.inputTokens),
+    outputTokens: sum((r) => r.outputTokens),
+    costUsd: sum((r) => r.costUsd),
+    durationMs: Date.now() - started,
+  };
+  await logRun(db, {
+    kind: "review",
+    repo: index?.repo,
+    durationMs: result.durationMs,
+    inputTokens: result.inputTokens,
+    outputTokens: result.outputTokens,
+    costUsd: result.costUsd,
+    ok: reviewers.every((r) => r.ok),
+    detail: {
+      model: config.model,
+      auth: config.auth.mode,
+      repoRoot: change.repoRoot,
+      base: change.base,
+      head: change.head,
+      baseCommit: change.baseCommit,
+      headCommit: change.headCommit,
+      files: change.files.length,
+      added: change.added,
+      deleted: change.deleted,
+      searchAvailable: result.searchAvailable,
+      plan: prepared.plan,
+      reviewers: reviewers.map((r) => ({
+        reviewer: r.reviewer,
+        ok: r.ok,
+        error: r.error,
+        findings: r.findings,
+        dropped: r.dropped,
+        toolCalls: r.toolCalls,
+        inputTokens: r.inputTokens,
+        outputTokens: r.outputTokens,
+        costUsd: r.costUsd,
+        durationMs: r.durationMs,
+      })),
+    },
+  });
+  return result;
+}
+
+/** The reviewers' findings as plain text, until the synthesizer exists. */
+export function describeFindings(result: ReviewResult): string {
+  const out: string[] = [];
+  for (const reviewer of result.reviewers) {
+    out.push(
+      `${reviewer.reviewer} reviewer: ` +
+        (reviewer.ok
+          ? `${reviewer.findings.length} finding${reviewer.findings.length === 1 ? "" : "s"}` +
+            (reviewer.dropped.length > 0 ? `, ${reviewer.dropped.length} dropped` : "")
+          : `FAILED: ${reviewer.error}`),
+    );
+    for (const finding of reviewer.findings) {
+      out.push(
+        `  [${finding.severity}] ${finding.file}:${finding.line}  ${finding.title}  (confidence ${finding.confidence.toFixed(2)})`,
+        `      ${finding.explanation.replace(/\s+/g, " ")}`,
+      );
+      if (finding.suggestion) out.push(`      Suggested: ${finding.suggestion.replace(/\s+/g, " ")}`);
+    }
+    for (const dropped of reviewer.dropped) {
+      out.push(`  dropped (${dropped.reason}): ${JSON.stringify(dropped.raw).slice(0, 200)}`);
+    }
+    if (reviewer.toolCalls.length > 0) out.push(`  tool calls: ${reviewer.toolCalls.join("; ").slice(0, 400)}`);
+  }
   return out.join("\n");
 }
