@@ -10,7 +10,7 @@ v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 
 
 Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billing in the cloud run log: $2.34 in 32 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
 
-**Next:** v3 (D1 to D8 approved 2026-11-18). 1.2 to 1.4 are done and run for real: `implement` now runs the project's tests in the sandbox and needs them to pass (fixture: 5/5 before, 8/8 after; golden 6/6). Next: 1.5, a real run on yemeni-breeze with `dotnet test` (needs the image `devcrew-test/yemeni-breeze` built). Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
+**Next:** v3 stage 1 is done: on yemeni-breeze, `implement` now runs `dotnet test` offline in the sandbox and was ready with 142/142 (139 before), and a proposal without its fix is judged "failed" with the three tests named. Next: 2.1, the fix-loop design (D3 approved). Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
 
 ## v3: professional multi-agent
 
@@ -92,7 +92,22 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
 
     The proposal page showed the same in Chromium, with no errors. The golden set (no test setup) scored **6/6**, $0.306.
   - Spent this run: $0.50 ($0.11 for the run that found the missing folder, $0.09, $0.31).
-- [ ] 1.5 **Real run on yemeni-breeze** (blocked on 1.4). Re-run one of the three yemeni-breeze tickets with `dotnet test` in the sandbox. Done when the proposal is "ready" only with the tests green, and the run is recorded (cost, time, test time). `[~]` if Docker is not available where the loop runs.
+- [x] 1.5 **Real run on yemeni-breeze** (blocked on 1.4). Re-run one of the three yemeni-breeze tickets with `dotnet test` in the sandbox. Done when the proposal is "ready" only with the tests green, and the run is recorded (cost, time, test time). `[~]` if Docker is not available where the loop runs.
+  - **Done 2026-11-18, with Docker in the cloud session.**
+  - **The image (option (a)).** `devcrew-test/yemeni-breeze` was built from `mcr.microsoft.com/dotnet/sdk:10.0` plus the project's NuGet packages, 2.9 GB, 36 s. One package floats (`AWSSDK.S3 4.0.10*`), so the image makes the bundled packages NuGet's only source as well as its package folder, and restore works with no network. The Dockerfile, as Abdulrahman would keep it:
+
+    ```dockerfile
+    FROM mcr.microsoft.com/dotnet/sdk:10.0
+    COPY nuget /opt/nuget            # a copy of ~/.nuget/packages after one dotnet restore
+    RUN chmod -R a+rX /opt/nuget
+    ENV NUGET_PACKAGES=/opt/nuget RestoreSources=/opt/nuget DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+    ```
+
+    Then `docker build -t devcrew-test/yemeni-breeze <folder>`, and the test setup from 1.3.
+  - **The base, offline in the sandbox:** 139/139 from the TRX report, 29.6 s, $0.
+  - **The real run:** `implement` on the team-member ticket (its saved spec). **Ready "and the project's tests pass": base 139/139, proposal 142/142, 25.7 s and 25.5 s.** 5/5 contract checks, 1 tool call, $0.269, 60.7 s in all.
+  - **The red side, $0:** only that proposal's new tests, without the fix, judged "failed", 139/142. It named exactly the three new tests, after one retry; 53 s in all.
+  - Spent this run: $0.27.
 
 **Stage 2: the fix loop.** The implementer sees what failed and gets another try.
 
