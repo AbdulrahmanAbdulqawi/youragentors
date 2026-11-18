@@ -556,7 +556,11 @@ Asked for by Abdulrahman, who chose the scope: a new branch and a draft pull req
 
   Skipping the question failed 2 of them. 195/195 tests, typecheck clean. $0.
 - **Checked for real with `--plan-only`** on the yemeni-breeze proposal: it read `main` from GitHub and planned `devcrew/post-api-contact-answers-400-with-a-clea-20261118-1150` into `main`, pushing nothing. The fixture's proposal was refused (no `origin`).
-- **Not run for real:** an actual push and pull request. That needs push access to the target and gh signed in on the machine that runs it.
+- **Run for real on yemeni-breeze** (2026-11-18, cloud session, Abdulrahman asked for it; "yes" typed on his instruction):
+  - **The push worked.** `open-pr` pushed `devcrew/post-api-contact-answers-400-with-a-clea-20261118-1153` at `c751d0b`: one commit on `d505ee1`, its diff identical to the proposal's `change.patch`. It came from a shallow clone through the session's git proxy. `main` and the local clone were unchanged.
+  - **The pull request failed, as designed for that case.** `gh pr create` failed because this cloud session blocks GitHub's GraphQL API, which gh uses. `open-pr` stopped with "the branch … was pushed, but the pull request could not be opened" and exit 1.
+  - **The draft PR was then opened by hand**, with the session's GitHub tool and the description `open-pr` built: [yemeni-breeze#19](https://github.com/AbdulrahmanAbdulqawi/yemeni-breeze/pull/19). On Abdulrahman's machine, where gh is signed in, `open-pr` does this step itself.
+  - **Seen in the description:** the review names the scratch repository's commit (`842993a`), not the pushed one (`c751d0b`). Same change, different commit; worth replacing when the description is built.
 
 #### Open decisions
 
