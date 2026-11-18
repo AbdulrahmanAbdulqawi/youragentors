@@ -10,7 +10,7 @@ v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 
 
 Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billing in the cloud run log: $2.34 in 32 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
 
-**Next:** v3, with decisions D1 to D8 approved by Abdulrahman on 2026-11-18. The loop continues with item 1.2 (the sandbox runner). Its real Docker runs need Abdulrahman's machine; this cloud container has no Docker. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
+**Next:** v3 (D1 to D8 approved 2026-11-18). Item 1.2, the sandbox runner, is done and was run for real with Docker here: no network, no secrets, the fixture's tests green on the proposal and red without the fix. Next: 1.3, the test command per project. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
 
 ## v3: professional multi-agent
 
@@ -40,7 +40,7 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
 
   Done when: the design is written with options and a recommendation, and D1 lists what to approve.
   - Done 2026-11-18: [Sandbox design](#sandbox-design-item-11-for-decision-d1) below, and D1 now lists the seven points to approve. Its main finding is that dependencies cannot be downloaded with the network off. The recommendation is a prepared image per project, built by Abdulrahman from a Dockerfile he controls; a restore step with the network on would run target code online. Nothing was run; $0.
-- [ ] 1.2 **The runner** (blocked on D1). `src/sandbox.ts` runs one command on a copy of a commit plus a patch under the limits, and returns the exit code, the output's tail and the duration. Done when tests show:
+- [x] 1.2 **The runner** (blocked on D1). `src/sandbox.ts` runs one command on a copy of a commit plus a patch under the limits, and returns the exit code, the output's tail and the duration. Done when tests show:
   - no network inside the container;
   - no env passed in;
   - the target folder byte-for-byte unchanged;
@@ -48,6 +48,29 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
   - Docker missing gives a clear error;
 
   and it runs a real `node --test` on the implement fixture: green on the reference solution, red on the base.
+  - **Done 2026-11-18.** `src/sandbox.ts`:
+    - `runInSandbox` copies a commit (and optionally a patch, through `withPatchCommit`) with `git archive`, never the target folder, into a temp folder;
+    - it runs one `docker run`: `--network none`, `--pull never`, `--read-only`, user 1000, `--cap-drop ALL`, `no-new-privileges`, and limits on processes, CPUs, memory, time and output;
+    - it keeps the output's tail, reads `.devcrew-results/` reports, and removes the copy.
+    - `checkRequest` refuses programs and images not on the allowlists. `checkDocker` refuses when Docker or the image is missing, with the `docker pull` or `docker build` command; it never pulls.
+    - New settings `DEVCREW_SANDBOX_TIMEOUT_S`, `_CPUS` and `_MEMORY_MB` (600 s, 2, 2048 MB). The boundaries lists name `src/sandbox.ts`.
+  - **Tests (5), fake docker, real copy:**
+    - the allowlists;
+    - every isolation flag, and no env from DevCrew;
+    - the copy holds the commit plus the patch, without uncommitted work, `.env` or `.git`;
+    - reports are read back, the target is byte-for-byte unchanged, and every copy is removed;
+    - Docker or the image missing;
+    - time (the container killed by name), output, memory (137) and copy size.
+
+    Breaking `--network none`, or skipping the removal, failed them.
+  - **Real runs, Docker 29.10 in this cloud container** (the daemon started by hand; images from Microsoft's registry, since Docker Hub answered 429). On the review fixture (`a9be953`) with `mcr.microsoft.com/devcontainers/javascript-node:24` and `node --test`, with the real coupon proposal:
+    - base: green, 5/5;
+    - base plus the proposal: green, 8/8;
+    - base plus only its new test: red, 7/8, the unknown-coupon test failing.
+
+    About 0.4 s each.
+  - **Inside the container:** user 1000, no DevCrew setting or secret in the environment, root file system read-only (`EROFS`), network unreachable (`EAI_AGAIN`). A container that never ends was killed at the 3 s limit. No copy or container was left behind. $0.
+  - **Not verified:** Docker Desktop on Windows (`tar` and the volume path there); official images are allowed by name, not yet pinned by digest.
 - [ ] 1.3 **The test command per project** (blocked on D1). It is stored with the project (CLI flag and screen field), picked from an allowlist (`node --test`, `npm test`, `dotnet test`, `pytest` and so on), never from the repository's own files. Done when the CLI and the screen can set it and an unknown command is refused.
 - [ ] 1.4 **`implement` runs the tests** (blocked on 1.2 and 1.3). It runs the tests on the base and on the proposal. "Ready" also needs no new failure. The result, the proposal page and `result.json` show the outcome. Done when tests with a fake sandbox cover pass, a new failure, a failure that was already there, a timeout and no test command, and the implement golden set still scores 6/6.
 - [ ] 1.5 **Real run on yemeni-breeze** (blocked on 1.4). Re-run one of the three yemeni-breeze tickets with `dotnet test` in the sandbox. Done when the proposal is "ready" only with the tests green, and the run is recorded (cost, time, test time). `[~]` if Docker is not available where the loop runs.

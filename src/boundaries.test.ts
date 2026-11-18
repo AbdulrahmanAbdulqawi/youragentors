@@ -113,6 +113,8 @@ test("only the listed files start other programs", () => {
         "runs git to build an implementer's proposal as a commit in its own scratch repository under the system temp folder; the target repository is only read",
       "src/open-pr.ts":
         "after a person types yes, runs git push (a new devcrew/* branch, never forced) and gh pr create --draft; see the push and merge rules below",
+      "src/sandbox.ts":
+        "decision D1 (v3): runs git archive and tar to copy a commit into its own temp folder, and docker to run a project's test command there with no network, no env, no root and hard limits; never pulls or builds images",
       "src/implement-golden.ts":
         "runs scripts/make-implement-fixtures.mjs to build the scratch implement-golden repository; implement only reads it",
       "src/review-golden.ts":
@@ -166,6 +168,8 @@ test("only the listed files write files", () => {
     allowed: {
       "src/cli.ts":
         "saves reviews to reviews/ and golden-set results to golden/results/, all in DevCrew's own folder, and a drafted spec to the new file named by --out (never overwriting one)",
+      "src/sandbox.ts":
+        "makes, opens up (chmod) and removes its own throwaway copy under the system temp folder for a sandboxed test run; never the target folder",
       "src/proposals.ts":
         "creates a new folder under DevCrew's own proposals/ (never overwriting one) holding an implement run's result, for the command line and the screen",
       "src/config.ts":

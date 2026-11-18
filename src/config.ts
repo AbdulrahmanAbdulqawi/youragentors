@@ -72,6 +72,24 @@ const schema = z.object({
     .min(0, "DEVCREW_MAX_SEARCHES must be between 0 and 6")
     .max(6, "DEVCREW_MAX_SEARCHES must be between 0 and 6")
     .default(3),
+  // The test sandbox (v3, decision D1): limits on each run of a target's tests in Docker.
+  DEVCREW_SANDBOX_TIMEOUT_S: z.coerce
+    .number({ error: "DEVCREW_SANDBOX_TIMEOUT_S must be a number" })
+    .int("DEVCREW_SANDBOX_TIMEOUT_S must be a whole number of seconds")
+    .min(10, "DEVCREW_SANDBOX_TIMEOUT_S must be between 10 and 3600")
+    .max(3600, "DEVCREW_SANDBOX_TIMEOUT_S must be between 10 and 3600")
+    .default(600),
+  DEVCREW_SANDBOX_CPUS: z.coerce
+    .number({ error: "DEVCREW_SANDBOX_CPUS must be a number" })
+    .min(0.5, "DEVCREW_SANDBOX_CPUS must be between 0.5 and 16")
+    .max(16, "DEVCREW_SANDBOX_CPUS must be between 0.5 and 16")
+    .default(2),
+  DEVCREW_SANDBOX_MEMORY_MB: z.coerce
+    .number({ error: "DEVCREW_SANDBOX_MEMORY_MB must be a number" })
+    .int("DEVCREW_SANDBOX_MEMORY_MB must be a whole number")
+    .min(256, "DEVCREW_SANDBOX_MEMORY_MB must be between 256 and 32768")
+    .max(32768, "DEVCREW_SANDBOX_MEMORY_MB must be between 256 and 32768")
+    .default(2048),
   DEVCREW_WEB_HOST: z.string().trim().min(1).default("127.0.0.1"),
   DEVCREW_WEB_PORT: z.coerce
     .number({ error: "DEVCREW_WEB_PORT must be a number" })
@@ -137,6 +155,12 @@ export interface Config {
      * checks they match; importing them here would load the Agent SDK).
      */
     readonly models: { readonly correctness: string; readonly security: string; readonly tests: string };
+  };
+  /** Limits on each run of a target's tests in the sandbox (v3). */
+  readonly sandbox: {
+    readonly timeoutS: number;
+    readonly cpus: number;
+    readonly memoryMb: number;
   };
   /** Where the local screen (the serve command) listens. */
   readonly web: {
@@ -223,6 +247,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
         tests: e.DEVCREW_REVIEW_MODEL_TESTS ?? e.DEVCREW_MODEL,
       }),
     }),
+    sandbox: Object.freeze({ timeoutS: e.DEVCREW_SANDBOX_TIMEOUT_S, cpus: e.DEVCREW_SANDBOX_CPUS, memoryMb: e.DEVCREW_SANDBOX_MEMORY_MB }),
     web: Object.freeze({ host: e.DEVCREW_WEB_HOST, port: e.DEVCREW_WEB_PORT }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY
