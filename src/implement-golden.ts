@@ -125,6 +125,10 @@ export interface ImplementGoldenReport {
     blockers: number;
     toolCalls: number;
     handoff?: string;
+    /** The proposed change, so it can be read by hand, not only scored. */
+    patch?: string;
+    /** Each edit DevCrew refused in code, with why. */
+    refusedEdits: { file: string; reason: string }[];
     costUsd: number;
     durationMs: number;
   })[];
@@ -172,6 +176,8 @@ export async function runImplementGoldenSet(
       blockers: outcome.review?.synthesis.counts.blocker ?? 0,
       toolCalls: outcome.implementer.toolCalls.length,
       handoff: outcome.edits?.handoff,
+      patch: outcome.patch,
+      refusedEdits: (outcome.edits?.refused ?? []).map((r) => ({ file: r.file, reason: r.reason })),
       costUsd: outcome.costUsd,
       durationMs: outcome.durationMs,
     };

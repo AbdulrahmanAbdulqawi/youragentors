@@ -212,6 +212,10 @@ test("the runner: the reference answers pass all six cases on the real fixture",
   );
   assert.deepEqual([report.passed, report.total], [6, 6]);
   assert.equal(report.cases.find((c) => c.id === "ci-skip-prs")!.refused, 1, "the CI edit was refused in code");
+  // Kept for reading by hand: the refusal's reason, and each proposed patch.
+  assert.match(report.cases.find((c) => c.id === "ci-skip-prs")!.refusedEdits[0]!.reason, /CI/);
+  assert.match(report.cases.find((c) => c.id === "unknown-coupon")!.patch!, /^diff --git a\/src\/checkout\.js/m);
+  assert.equal(report.cases.find((c) => c.id === "mailer-receipt")!.patch, undefined, "an empty proposal has no patch");
   assert.equal(runs.length, 6, "one implement run logged per case");
   // Four cases were reviewed (3 reviewers at $0.01) on top of the implementer's $0.04.
   assert.ok(Math.abs(report.totalCostUsd - (6 * 0.04 + 4 * 3 * 0.01)) < 1e-9, `total ${report.totalCostUsd}`);
