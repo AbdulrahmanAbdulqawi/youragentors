@@ -249,7 +249,7 @@ node src/cli.ts review-golden golden/reelhub-review.json
 
 ## v2 design: the implementer
 
-> Partly built. The [v2 checklist](PROGRESS.md#v2-checklist) builds this, and each part below names its item. Items 1 to 7 are built: `implement` works end to end in tests with a fake model, but has not run against a real model yet. Items 8 (`implement-spec`) and 9 (the golden set) are not built yet.
+> Partly built. The [v2 checklist](PROGRESS.md#v2-checklist) builds this, and each part below names its item. Items 1 to 8 are built: `implement` and `implement-spec` work end to end in tests with a fake model, but neither has run against a real model yet. Item 9, the golden set, is not built yet.
 
 The implementer turns a ticket into a suggested change, and has that change checked before a person sees it. It suggests; a person decides, and applies the change if they agree with it.
 
@@ -277,7 +277,13 @@ A spec is written by hand, or drafted from a ticket by `implement-spec` (item 8)
 node src/cli.ts implement-spec <repo-path> --base <ref> --ticket <file> --out <spec-file>
 ```
 
-`implement` never writes or changes a spec, and nothing is built from a draft until someone runs `implement` on it. That is the human gate between "what done means" and the code.
+`implement` never writes or changes a spec, and nothing is built from a draft until someone runs `implement` on it. That is the human gate between "what done means" and the code, and code holds it:
+
+- The draft starts with a `"draft"` line, and any spec that still has it is refused, so a draft cannot be implemented unread.
+- The spec keeps the ticket exactly as received; code puts it there, not the model.
+- Allowed-file entries that name CI, environment or generated files are removed and reported.
+- `--out` never overwrites an existing file, which may be a spec someone already edited.
+- The spec writer is one run under `DEVCREW_MAX_USD_PER_RUN`, like `ask`, logged as kind `implement-spec`. It sees the ticket fenced, the repository's file list (up to 8 kB) and `read_file` and `search` at the base.
 
 **The implementer (item 6).** One agent on the same isolated path as the reviewers: none of the SDK's built-in tools, and no account connectors, skills or plugins. Its system prompt is fixed. The spec, the ticket and the files go in the user message as fenced, untrusted data. It is shown the files the spec names by path, at the base ref, up to 20 kB in all, without line numbers, because `find` must copy their text exactly. For anything else it has two read-only tools: `search` over the repository's index, and `read_file` at the base ref. It cannot write, run commands or reach the network.
 

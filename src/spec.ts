@@ -141,15 +141,33 @@ export function allowsFile(files: readonly string[], path: string): boolean {
 const where = (path: PropertyKey[]): string =>
   path.reduce<string>((out, part) => (typeof part === "number" ? `${out}[${part}]` : out ? `${out}.${String(part)}` : String(part)), "");
 
+/**
+ * The key `implement-spec` writes at the top of a draft. A spec that still
+ * has it is refused, so a drafted spec cannot be implemented before a person
+ * has read it and deleted that line.
+ */
+export const DRAFT_KEY = "draft";
+export const DRAFT_NOTE =
+  "This spec was drafted by implement-spec. Read it, fix the goal, files and checks, then delete this line.";
+
 /** Checks a parsed JSON value. Throws SpecError listing every problem. */
 export function parseSpec(json: unknown, source: string): Spec {
-  const result = specSchema.safeParse(json);
+  const problems: string[] = [];
+  let body = json;
+  if (typeof json === "object" && json !== null && DRAFT_KEY in json) {
+    problems.push(
+      `it is still a draft from implement-spec: read it, edit it, and delete the "${DRAFT_KEY}" line before implementing it`,
+    );
+    const { [DRAFT_KEY]: _, ...rest } = json as Record<string, unknown>;
+    body = rest;
+  }
+  const result = specSchema.safeParse(body);
   if (!result.success) {
-    throw new SpecError(
-      source,
-      result.error.issues.map((issue) => (issue.path.length > 0 ? `${where(issue.path)}: ${issue.message}` : issue.message)),
+    problems.push(
+      ...result.error.issues.map((issue) => (issue.path.length > 0 ? `${where(issue.path)}: ${issue.message}` : issue.message)),
     );
   }
+  if (problems.length > 0 || !result.success) throw new SpecError(source, problems);
   return result.data;
 }
 

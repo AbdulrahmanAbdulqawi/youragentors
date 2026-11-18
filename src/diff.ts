@@ -198,17 +198,23 @@ export async function resolveCommit(root: string, ref: string): Promise<string> 
   }
 }
 
-/**
- * The change from `base` to `head`, as a pull request would show it: what
- * `head` adds since the two diverged. Read-only.
- */
-export async function readChange(repoPath: string, base: string, head: string): Promise<Change> {
+/** The repository's absolute root, or a DiffError saying it is not a git repository. Read-only. */
+export async function resolveRepo(repoPath: string): Promise<string> {
   const repoRoot = path.resolve(repoPath);
   try {
     await gitRead(repoRoot, ["rev-parse", "--git-dir"]);
   } catch {
     throw new DiffError(`${repoRoot} is not a git repository.`);
   }
+  return repoRoot;
+}
+
+/**
+ * The change from `base` to `head`, as a pull request would show it: what
+ * `head` adds since the two diverged. Read-only.
+ */
+export async function readChange(repoPath: string, base: string, head: string): Promise<Change> {
+  const repoRoot = await resolveRepo(repoPath);
   const baseCommit = await resolveCommit(repoRoot, base);
   const headCommit = await resolveCommit(repoRoot, head);
   let mergeBase: string;

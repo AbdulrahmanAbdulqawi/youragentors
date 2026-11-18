@@ -1,7 +1,7 @@
 // DevCrew command line. Commands are added as the MVP checklist lands
 // (see PROGRESS.md).
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -11,16 +11,18 @@ import { spentThisMonth } from "./budget.ts";
 import { ConfigError, loadConfig, redactConfig } from "./config.ts";
 import { connect, migrate } from "./db.ts";
 import { decisionReport, loadDecisions, renderDecisionReport } from "./decisions.ts";
-import { DiffError, readChange } from "./diff.ts";
+import { DiffError, readChange, resolveCommit, resolveRepo } from "./diff.ts";
 import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { describeOutcome, describePlan, planImplement, proposalFiles, runImplement } from "./implement.ts";
+import { baseReadFileTool, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
-import { describeReview, describeReviewers, prepareReview, reviewAsJson, runReview } from "./review.ts";
+import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { loadSpec, SpecError } from "./spec.ts";
+import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { createReviewTracer, createTracer } from "./trace.ts";
 import { serve } from "./web.ts";
 
@@ -63,6 +65,11 @@ Commands:
                                   only read. Writes proposals/<name>-<commit>-<time>/ and prints the git apply
                                   command for you to run; DevCrew applies nothing.
                                   --plan-only stops after the budget plan, before any model call.
+  implement-spec <path> --base <ref> --ticket <file> --out <file> [--name <name>] [--plan-only]
+                                  Draft a spec from a ticket (a text file) for you to edit: the goal, the
+                                  files the change may touch and the checks that say it is done. One model
+                                  call with read-only tools. Never overwrites <file>, and implement refuses
+                                  the draft until you delete its "draft" line.
 `;
 
 class UsageError extends Error {}
@@ -80,6 +87,8 @@ async function main(argv: string[]): Promise<number> {
       "plan-only": { type: "boolean", default: false },
       post: { type: "string" },
       spec: { type: "string" },
+      ticket: { type: "string" },
+      out: { type: "string" },
       limit: { type: "string", default: "8" },
       help: { type: "boolean", short: "h" },
     },
@@ -252,6 +261,71 @@ async function main(argv: string[]): Promise<number> {
         }
       }
       return failed > 0 ? 1 : 0;
+    } finally {
+      await db.end();
+    }
+  }
+
+  if (command === "implement-spec") {
+    const [repoPath] = rest;
+    if (!repoPath || !values.base || !values.ticket || !values.out) {
+      throw new UsageError("implement-spec needs a repository path, --base <ref>, --ticket <file> and --out <file>");
+    }
+    const ticket = (await readFile(values.ticket, "utf8")).trim();
+    if (ticket === "") throw new UsageError(`${values.ticket} is empty`);
+    // Never overwrite: the file may be a spec someone has already edited. Checked
+    // now, before the draft is paid for, and again by the write itself.
+    if (await stat(values.out).then(() => true, () => false)) {
+      throw new UsageError(`${values.out} already exists; choose another --out file. implement-spec never overwrites a spec.`);
+    }
+    const config = loadConfig();
+    const repoRoot = await resolveRepo(repoPath);
+    const baseCommit = await resolveCommit(repoRoot, values.base);
+    const db = connect(config.databaseUrl);
+    try {
+      await migrate(db);
+      const repo = values.name ?? path.basename(repoRoot).toLowerCase();
+      const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
+      const prepared = await prepareSpecWriter(
+        { db, config, toolNames: indexed ? ["read_file", "search"] : ["read_file"] },
+        ticket,
+        repoRoot,
+        baseCommit,
+      );
+      const { plan } = prepared;
+      console.log(
+        `Spec draft for ${repoRoot} at ${values.base} (${baseCommit.slice(0, 7)}). Budget: $${plan.allowanceUsd.toFixed(2)}, ` +
+          `${plan.toolCalls} tool calls, costs at most $${plan.worstCaseUsd.toFixed(2)}. Model ${config.model}. ` +
+          (indexed ? `Index: "${repo}".` : `Index: none for "${repo}", read_file only.`),
+      );
+      if (values["plan-only"]) {
+        console.log("\nIMPLEMENT_SPEC_PLANNED --plan-only: nothing was sent to a model.");
+        return 0;
+      }
+      const tools = [baseReadFileTool(repoRoot, baseCommit, prepared.boundary)];
+      if (indexed) {
+        tools.push(indexSearchTool(db, { repo, embed: await createEmbedder(config.embedding) }, prepared.boundary, IMPLEMENTER_TOOL_BYTES));
+      }
+      const started = Date.now();
+      const draft = await writeSpecDraft({ db, config, callModel: callClaude, tools }, ticket, prepared, {
+        repoRoot,
+        base: values.base,
+        baseCommit,
+      });
+      await writeFile(values.out, draft.fileText, { flag: "wx" });
+
+      console.log(`\nDRAFT written to ${path.resolve(values.out)}. It is a draft: implement refuses it until you have read it,`);
+      console.log('edited the goal, files and checks, and deleted its "draft" line.');
+      if (draft.notes) console.log(`\nNotes from the spec writer:\n  ${draft.notes}`);
+      if (draft.removed.length > 0) {
+        console.log("\nRemoved from the allowed files by DevCrew:");
+        for (const r of draft.removed) console.log(`  ${r.entry}: ${r.reason}`);
+      }
+      console.log(
+        `\nIMPLEMENT_SPEC_DONE files=${draft.spec.files.length} checks=${draft.spec.checks.length} removed=${draft.removed.length} ` +
+          `duration=${((Date.now() - started) / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode} (cost and tokens are in the run log)`,
+      );
+      return 0;
     } finally {
       await db.end();
     }

@@ -134,3 +134,12 @@ test("allowsFile: a path names a file or a folder, * stays in one folder, ** spa
   assert.ok(allowsFile(["src/a.b+c.js"], "src/a.b+c.js") && !allowsFile(["src/a.b+c.js"], "src/aXb+c.js"), "dots and pluses are literal");
   assert.ok(!allowsFile(["src/*.js"], "src/a.js?") && allowsFile(["src/?.js"], "src/?.js") && !allowsFile(["src/?.js"], "src/a.js"));
 });
+
+test("a spec that still has the draft line is refused, with its other problems listed too", () => {
+  const problems = problemsOf({ draft: "edit me", ...valid(), goal: "" });
+  assert.deepEqual(problems, [
+    'it is still a draft from implement-spec: read it, edit it, and delete the "draft" line before implementing it',
+    "goal: the goal is empty",
+  ]);
+  assert.deepEqual(problemsOf({ draft: "edit me", ...valid() }).length, 1, "a draft that is otherwise valid is still refused");
+});

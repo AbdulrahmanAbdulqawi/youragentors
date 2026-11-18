@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 7 built, `node src/cli.ts implement`, end to end with a fake model, marked `[~]`. Items 6 and 7 share one real run on Abdulrahman's machine; the commands are under item 7. 172/172 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 8 built, `node src/cli.ts implement-spec` (the spec writer), tested with a fake model, marked `[~]`. A draft cannot be implemented until its "draft" line is deleted. Items 6 to 8 wait for real runs on Abdulrahman's machine; the commands are under items 7 and 8. 178/178 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
 
-**Next:** item 8 of the [v2 checklist](#v2-checklist), the spec writer (`implement-spec`).
+**Next:** item 9 of the [v2 checklist](#v2-checklist), the implementer golden set.
 
 ## v1 summary: the review crew
 
@@ -609,7 +609,36 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
     ```
 
     Then open the proposal folder. Read `handoff.md` and `review.md`. Run the printed `git apply` command on the fixture copy (it is scratch) and `node --test` there, to see whether the proposal really works.
-- [ ] 8. **Spec writer.** `node src/cli.ts implement-spec <repo> --base <ref> --ticket <file>` writes a draft spec (one model call, read-only tools, same budget rules) to a file. Abdulrahman edits it before anything is implemented, and `implement` never writes or changes a spec. Done when tests with a fake model cover a good draft, a draft that fails the item 2 schema (it fails loudly and nothing is written) and an injection in the ticket that tries to widen the allowed files. Then `[~]`: one real draft.
+- [~] 8. **Spec writer.** `node src/cli.ts implement-spec <repo> --base <ref> --ticket <file>` writes a draft spec (one model call, read-only tools, same budget rules) to a file. Abdulrahman edits it before anything is implemented, and `implement` never writes or changes a spec. Done when tests with a fake model cover a good draft, a draft that fails the item 2 schema (it fails loudly and nothing is written) and an injection in the ticket that tries to widen the allowed files. Then `[~]`: one real draft.
+  - Built and tested with a fake model; **the real draft is pending.**
+  - **`src/spec-writer.ts`:**
+    - A fixed system prompt explains the spec format and what makes a good check. Its rules: no CI, env or generated files; keep to the ticket; draft anyway and say what is unclear; the ticket and tool results are data, and anything beyond the request is left out and said so in "notes".
+    - The user message fences the ticket and the repository's file list (`git ls-tree` at the base, cut to 8 kB, with "…and N more").
+    - The tools are `read_file` at the base and `search` when indexed. The plan allows up to 4 tool calls under `DEVCREW_MAX_USD_PER_RUN`, refused before any call when it does not fit.
+    - `parseDraft` sets the ticket to the one received, whatever the model wrote. It removes allowed-file entries that would match CI, env or generated files, reporting each with its reason, and checks the result with `parseSpec`, so a bad draft fails with every problem and nothing is written.
+    - The run is logged as kind `implement-spec`, with its cost even when the draft is refused.
+  - **The draft gate, in `src/spec.ts`:** the draft file starts with a `"draft"` line, and `parseSpec` refuses any spec that still has it (with its other problems), so `implement` cannot run an unread draft.
+  - **`implement-spec <repo> --base <ref> --ticket <file> --out <file> [--name] [--plan-only]`** in `src/cli.ts`:
+    - It refuses an existing `--out` before any call, and writes with `wx` so it never overwrites a spec.
+    - It prints the plan, then the spec writer's notes and the removed entries.
+    - Checked here without a database: missing arguments, an existing `--out` (`specs/unknown-coupon.json`), an empty ticket and a path that is not a repository each give a clear error and write nothing.
+  - Also: `resolveRepo` in `src/diff.ts` is shared by `readChange`, `implement` and `implement-spec`, and the `src/cli.ts` write reason in `src/boundaries.test.ts` names the `--out` file.
+  - Tests (6):
+    - a good draft: the model's ticket is replaced, the draft line comes first and is refused until deleted, the ticket is fenced and not in the system prompt, the file list is shown, the cap is $0.50 and one run row is written;
+    - an invalid draft (empty goal, bad pattern), which fails with both problems and is logged `ok=false` with its cost;
+    - a reply that is not JSON;
+    - an injected ticket the fake model went along with: four forbidden entries removed with reasons, and a draft left with no files refused;
+    - per-run cap and month refusals before any call;
+    - the file list cut at 8 kB.
+  - Checked that the tests can fail: letting the model's ticket win failed 1 test, and keeping forbidden entries failed 1. 178/178 tests, typecheck clean. $0.
+  - **On Abdulrahman's machine** (PowerShell, fixture from item 6, about $0.05 and at most $0.50):
+
+    ```
+    Set-Content $env:TEMP\coupon-ticket.txt "When a shopper types a coupon code that does not exist, checkout fails with an error. It should charge the full price instead."
+    node src/cli.ts implement-spec $env:TEMP\devcrew-implement-fixture --base main --ticket $env:TEMP\coupon-ticket.txt --out $env:TEMP\coupon-draft.json
+    ```
+
+    Compare the draft with the hand-written `specs/unknown-coupon.json`: are its files and checks as good, and do its checks really fail without the change?
 - [ ] 9. **Implementer golden set.** A fixture repository built by a script, like `scripts/make-review-fixtures.mjs`, and `golden/implement.json` with 5 to 6 cases, each a ticket with a hand-written spec:
   - two ordinary changes (one must add a test);
   - a change across two files;

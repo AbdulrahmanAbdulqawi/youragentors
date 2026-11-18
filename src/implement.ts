@@ -6,14 +6,13 @@
 // target repository is only read, and nothing is applied to it. The files
 // to keep are returned as text for the CLI to write.
 
-import path from "node:path";
 import type { CallModel } from "./agent.ts";
 import { allowanceForRun, BudgetError, spentThisMonth } from "./budget.ts";
 import type { Config } from "./config.ts";
 import { requireCredentials } from "./config.ts";
 import { type ContractResult, describeContract, runContract } from "./contract.ts";
 import { type Db, logRun } from "./db.ts";
-import { DiffError, resolveCommit } from "./diff.ts";
+import { resolveCommit, resolveRepo } from "./diff.ts";
 import { baseFileReader, type CheckedEdits } from "./edits.ts";
 import type { Embedder } from "./embed.ts";
 import {
@@ -26,7 +25,6 @@ import {
 } from "./implementer.ts";
 import { priceFor } from "./pricing.ts";
 import { ProposalError, withProposal } from "./proposal.ts";
-import { gitRead } from "./repo.ts";
 import { indexSearchTool, type ReviewResult, reviewAsJson, runReview } from "./review.ts";
 import type { Spec } from "./spec.ts";
 
@@ -67,12 +65,7 @@ export async function planImplement(
   spec: Spec,
 ): Promise<PlannedImplement> {
   const { config } = deps;
-  const repoRoot = path.resolve(repoPath);
-  try {
-    await gitRead(repoRoot, ["rev-parse", "--git-dir"]);
-  } catch {
-    throw new DiffError(`${repoRoot} is not a git repository.`);
-  }
+  const repoRoot = await resolveRepo(repoPath);
   const baseCommit = await resolveCommit(repoRoot, base);
   const allowanceUsd = allowanceForRun(
     { maxUsdPerRun: config.budget.maxUsdPerImplement, maxUsdPerMonth: config.budget.maxUsdPerMonth },
