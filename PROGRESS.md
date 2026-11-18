@@ -1,8 +1,16 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. **v2, the Implementer, is built and has run against a real model** on branch `claude/lucid-rubin-cqig3o` (16 commits past `main`, on GitHub; the PROGRESS update from the real runs is a local commit, not pushed). Real runs, 2026-11-18, in the cloud `devcrew` environment (Linux, Node 22.23, Postgres 16, API key, `DEVCREW_MAX_USD_PER_MONTH=6`): `implement` on the unknown-coupon spec was ready at $0.097, and its patch applies with the fixture's tests green (8/8); `implement-spec` first wrote a draft for $0.039 whose checks would refuse a correct fix; after a rule change in its prompt, three new drafts accept both correct fixes (item 8); `implement-golden` scored 6/6 twice ($0.285 and $0.289). Items 6 to 9 are `[x]`. **First run on a real repository** (yemeni-breeze, the contact form): ready at $0.24, and the patch passes the repo's own .NET tests 142/142; it took three DevCrew fixes to get there (see [the run](#first-run-on-a-real-repository-yemeni-breeze-2026-11-18)). New: `open-pr` opens a ready proposal as a draft pull request after you type yes; it never merges. Nothing is running. Last result: 195/195 tests, typecheck clean; $1.63 of real API billing in 27 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate and holds only today's $1.63.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen, small-steps tasks 1 to 13 and **v2, the Implementer**, are all on `main` on GitHub. `claude/lucid-rubin-cqig3o` was fast-forwarded into `main` at `aaf19ce` on 2026-11-18 (29 commits), at Abdulrahman's request.
 
-**Next:** `npm test` on Windows and the open decisions in [v2 summary](#v2-summary-2026-11-18).
+v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 22.23, Postgres 16, `DEVCREW_MAX_USD_PER_MONTH=6`):
+
+- **Fixture and golden set:** `implement` ready at $0.097, its patch passing the fixture's tests; `implement-golden` 6/6 three times. The spec writer's checks were fixed after its first draft refused a correct fix. Items 6 to 9 are `[x]`.
+- **yemeni-breeze, three real bugs:** the contact form, event slugs, team members. Each proposal was ready, at $0.24 to $0.26, and passed the repository's own .NET tests (142, 149 and 143), the new tests failing without the fix. The first two are draft pull requests #19 and #20, pushed by `open-pr`. The third was made entirely from the screen and has no pull request yet.
+- **New since the v2 checklist:** `open-pr` (a ready proposal as a draft pull request after a typed yes; never merges; one per proposal), and the screen's Implement section (proposals, the PR button, ticket → spec → implement).
+
+Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billing in the cloud run log: $2.34 in 32 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
+
+**Next:** `npm test` on Windows, then `open-pr` end to end on Abdulrahman's machine (gh signed in), and the open decisions in [v2 summary](#v2-summary-2026-11-18).
 
 ## v1 summary: the review crew
 
@@ -594,7 +602,7 @@ Asked for by Abdulrahman. He chose a PR button gated by a typed yes, and all thr
 
 #### Open decisions
 
-1. **Push.** The branch is on GitHub (16 commits past `main`). The commit recording the real runs is local to the cloud session that made them, not pushed.
+1. **Push.** Done: the branch was fast-forwarded into `main` at `aaf19ce` on 2026-11-18. Whether to delete `claude/lucid-rubin-cqig3o` is open.
 2. **The defaults under "For Abdulrahman to decide"** below: the $3.00 implement cap and its split, and no check of that cap against the month. The output limit is decided: 8,000 tokens for the implementer, 3,000 for everything else (2026-11-18). With 8,000, the implementer's $1.50 share plans 3 tool calls instead of 6; a larger share would give more.
 3. **After the real runs: what v2 does next.** Options: a second implementer round that fixes what validation found; running the target's own tests in a locked-down container (still needs your decision, see "Later"); `implement` on the screen; or the incident scout.
 
