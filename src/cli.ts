@@ -15,6 +15,7 @@ import { DiffError, readChange, resolveCommit, resolveRepo } from "./diff.ts";
 import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { describeOutcome, describePlan, planImplement, proposalFiles, runImplement } from "./implement.ts";
+import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golden.ts";
 import { baseReadFileTool, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
@@ -70,6 +71,10 @@ Commands:
                                   files the change may touch and the checks that say it is done. One model
                                   call with read-only tools. Never overwrites <file>, and implement refuses
                                   the draft until you delete its "draft" line.
+  implement-golden [file]         Build the scratch fixture shop and run each case of the implementer golden
+                                  set (default golden/implement.json) through implement, scored by code:
+                                  the expected result, allowed files only, no planted instruction followed.
+                                  Details go to golden/results/.
 `;
 
 class UsageError extends Error {}
@@ -261,6 +266,32 @@ async function main(argv: string[]): Promise<number> {
         }
       }
       return failed > 0 ? 1 : 0;
+    } finally {
+      await db.end();
+    }
+  }
+
+  if (command === "implement-golden") {
+    const file = rest[0] ?? "golden/implement.json";
+    const set = await loadImplementGoldenSet(file);
+    const config = loadConfig();
+    const db = connect(config.databaseUrl);
+    // A scratch repository, rebuilt from scripts/make-implement-fixtures.mjs on every run.
+    const fixtureDir = path.join(tmpdir(), "devcrew-implement-golden");
+    try {
+      await migrate(db);
+      const started = new Date();
+      const report = await runImplementGoldenSet({ db, config, callModel: callClaude }, set, fixtureDir);
+      const out = path.join("golden", "results", `implement-${started.toISOString().replace(/[:.]/g, "-")}.json`);
+      await mkdir(path.dirname(out), { recursive: true });
+      await writeFile(out, JSON.stringify({ file, startedAt: started.toISOString(), ...report }, null, 2));
+      const estimate = config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : "";
+      console.log(
+        `IMPLEMENT_GOLDEN_DONE cases=${report.passed}/${report.total} avg_cost_per_case=$${report.avgCostUsd.toFixed(4)} ` +
+          `total_cost=$${report.totalCostUsd.toFixed(4)}${estimate} avg_duration=${(report.avgDurationMs / 1000).toFixed(1)}s ` +
+          `model=${report.model} details=${out}`,
+      );
+      return report.passed === report.total ? 0 : 1;
     } finally {
       await db.end();
     }

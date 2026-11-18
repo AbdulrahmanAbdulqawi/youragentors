@@ -111,6 +111,8 @@ test("only the listed files start other programs", () => {
       "src/agent.ts": "the Agent SDK starts the Claude Code program for each model call",
       "src/proposal.ts":
         "runs git to build an implementer's proposal as a commit in its own scratch repository under the system temp folder; the target repository is only read",
+      "src/implement-golden.ts":
+        "runs scripts/make-implement-fixtures.mjs to build the scratch implement-golden repository; implement only reads it",
       "src/review-golden.ts":
         "runs the fixture script, then switches branches (git checkout) in the scratch repository it built",
       "scripts/make-review-fixtures.mjs":
