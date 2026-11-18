@@ -115,6 +115,8 @@ test("only the listed files start other programs", () => {
         "runs the fixture script, then switches branches (git checkout) in the scratch repository it built",
       "scripts/make-review-fixtures.mjs":
         "runs git to build the scratch review-golden repository; it refuses any folder not under the system temp folder or named *review-golden*",
+      "scripts/make-implement-fixtures.mjs":
+        "runs git to build the scratch implement-golden repository; it refuses any folder not under the system temp folder or named *implement-golden*",
     },
     instead: "Read a repository through gitRead in src/repo.ts, or add the file to this list with its reason.",
   });
@@ -167,6 +169,8 @@ test("only the listed files write files", () => {
         "creates, fills and removes its own scratch repository (mkdtemp under the system temp folder) to build an implementer's proposal; never writes the target repository",
       "scripts/make-review-fixtures.mjs":
         "builds the scratch review-golden repository; it refuses any folder not under the system temp folder or named *review-golden*",
+      "scripts/make-implement-fixtures.mjs":
+        "builds the scratch implement-golden repository; it refuses any folder not under the system temp folder or named *implement-golden*",
     },
     instead:
       "DevCrew writes only its own files (reviews, results, settings), never a repository it reads. Return the text to src/cli.ts to save, or add the file to this list with its reason.",
