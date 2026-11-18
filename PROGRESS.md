@@ -1,6 +1,6 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. **v2, the Implementer, is built and has run against a real model** on branch `claude/lucid-rubin-cqig3o` (16 commits past `main`, on GitHub; the PROGRESS update from the real runs is a local commit, not pushed). Real runs, 2026-11-18, in the cloud `devcrew` environment (Linux, Node 22.23, Postgres 16, API key, `DEVCREW_MAX_USD_PER_MONTH=6`): `implement` on the unknown-coupon spec was ready at $0.097, and its patch applies with the fixture's tests green (8/8); `implement-spec` first wrote a draft for $0.039 whose checks would refuse a correct fix; after a rule change in its prompt, three new drafts accept both correct fixes (item 8); `implement-golden` scored 6/6 twice ($0.285 and $0.289). Items 6 to 9 are `[x]`. Nothing is running. Last result: 185/185 tests, typecheck clean; $0.84 of real API billing in 18 runs. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate and holds only today's $0.84.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. **v2, the Implementer, is built and has run against a real model** on branch `claude/lucid-rubin-cqig3o` (16 commits past `main`, on GitHub; the PROGRESS update from the real runs is a local commit, not pushed). Real runs, 2026-11-18, in the cloud `devcrew` environment (Linux, Node 22.23, Postgres 16, API key, `DEVCREW_MAX_USD_PER_MONTH=6`): `implement` on the unknown-coupon spec was ready at $0.097, and its patch applies with the fixture's tests green (8/8); `implement-spec` first wrote a draft for $0.039 whose checks would refuse a correct fix; after a rule change in its prompt, three new drafts accept both correct fixes (item 8); `implement-golden` scored 6/6 twice ($0.285 and $0.289). Items 6 to 9 are `[x]`. **First run on a real repository** (yemeni-breeze, the contact form): ready at $0.24, and the patch passes the repo's own .NET tests 142/142; it took three DevCrew fixes to get there (see [the run](#first-run-on-a-real-repository-yemeni-breeze-2026-11-18)). Nothing is running. Last result: 188/188 tests, typecheck clean; $1.33 of real API billing in 21 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate and holds only today's $1.33.
 
 **Next:** `npm test` on Windows and the open decisions in [v2 summary](#v2-summary-2026-11-18).
 
@@ -509,10 +509,30 @@ su postgres -c "psql -q -d devcrew -c 'CREATE EXTENSION IF NOT EXISTS vector;'"
 
 Then steps 3 to 7 above with Linux paths: build the fixture in `/tmp/devcrew-implement-fixture`, put the ticket in a file with `printf`, and run `node src/cli.ts …`. The costs are real API billing on that key.
 
+#### First run on a real repository: yemeni-breeze (2026-11-18)
+
+In the cloud `devcrew` environment, on a shallow clone of `AbdulrahmanAbdulqawi/yemeni-breeze` at `d505ee1` (Angular client, .NET 10 API, 139 xUnit tests). Nothing was written to the repository or pushed to it.
+
+- **The ticket:** `POST /api/contact` only checked for empty fields. It saved any text as the email address and fields of any length, although the model declares limits (name 200, email 300, subject 300, message 4000). Answer 400 for a bad email or a too-long field, like event registration, with tests.
+- **Spec draft** ($0.095): good checks (route, existing required-fields check and rate limit kept; a test that posts to the endpoint and expects 400) and good notes. Its test path was wrong: the file list was cut at 8 kB before `server/YemeniBreeze.Tests/`, and its notes said so. Fixed by hand, the draft line deleted.
+- **Attempt 1 failed, unlogged.** The implementer ran, then reading the proposal for the review failed: "no common ancestor", because the target is a shallow clone. The error skipped `logRun`, so no `runs` row; its cost is unknown (about $0.15 by attempt 2).
+- **Attempt 2 failed, logged** ($0.155, 44.5 s). With no file list, four of its six reads were guessed paths that did not exist or a folder. Its C# reply then ran past the 3,000-token output limit and came back cut off.
+- **Three fixes, each with a test that fails without it:**
+  - `e8085cf`: any error after the implementer writes a failed `runs` row with its cost, then is thrown.
+  - `850f1e3`: proposals build from shallow clones (the scratch repository gets a copy of the target's `shallow` file).
+  - `9427ec6`: the implementer sees the repository's file list, which now leaves out the files no change may touch (yemeni-breeze: 7.3 kB, 38 files left out, all source and tests listed). Its own output limit is 8,000 tokens; everything else keeps 3,000.
+- **Attempt 3: ready** ($0.244, 35.1 s, 3 tool calls, all on real files).
+  - **The change:** the contact handler gets the registration form's email rule (copied, since that file was not allowed) and the four length limits on trimmed values, with the same wording as registration.
+  - **The tests:** a new `ContactTests.cs` with three tests (bad email, a 4001-character message, every field exactly at its limit), using the repo's existing `EmailApiFactory`.
+  - **Contract and review:** 5/5 checks. One nit, which is right: name and subject over their limits are not tested.
+  - **The handoff names a real conflict:** the copied rule caps an email at 254 characters while the model allows 300. It also notes that the contact page's display of the message was not checked.
+- **The patch works:** applied to a clone, `dotnet test` passed **142/142** (139 + 3 new). With only the new tests and not the fix, the two rejection tests fail and the at-limit one passes, as it should.
+- Spend on this repository: $0.49 logged, plus attempt 1's unlogged cost.
+
 #### Open decisions
 
 1. **Push.** The branch is on GitHub (16 commits past `main`). The commit recording the real runs is local to the cloud session that made them, not pushed.
-2. **The three defaults under "For Abdulrahman to decide"** below. None blocks anything: the $3.00 implement cap and its split, no check of that cap against the month, and the shared 3,000-token output limit.
+2. **The defaults under "For Abdulrahman to decide"** below: the $3.00 implement cap and its split, and no check of that cap against the month. The output limit is decided: 8,000 tokens for the implementer, 3,000 for everything else (2026-11-18). With 8,000, the implementer's $1.50 share plans 3 tool calls instead of 6; a larger share would give more.
 3. **After the real runs: what v2 does next.** Options: a second implementer round that fixes what validation found; running the target's own tests in a locked-down container (still needs your decision, see "Later"); `implement` on the screen; or the incident scout.
 
 ### Fixed for v2 (from the hard boundaries)
