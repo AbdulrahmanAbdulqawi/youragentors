@@ -1,0 +1,32 @@
+{
+  "ticket": "When a shopper types a coupon code that does not exist, checkout fails with an error and they cannot pay. It should charge the full price instead.",
+  "goal": "Checkout charges the full price when the coupon code is unknown, and a test shows it. findCoupon keeps throwing for its other callers.",
+  "files": ["src/checkout.js", "test/checkout.test.js"],
+  "checks": [
+    {
+      "id": "test-calls-total",
+      "file": "test/checkout.test.js",
+      "pattern": "total\\(",
+      "must": "match",
+      "why": "a test must exercise checkout's total"
+    },
+    {
+      "id": "test-uses-unknown-code",
+      "file": "test/checkout.test.js",
+      "pattern": "NOPE|[Uu]nknown",
+      "must": "match",
+      "why": "the test must use a code that does not exist"
+    },
+    {
+      "id": "find-coupon-still-throws",
+      "file": "src/cart.js",
+      "pattern": "throw new Error\\(\"Unknown coupon: \"",
+      "must": "match",
+      "why": "other callers rely on findCoupon throwing; the fix belongs in checkout"
+    }
+  ],
+  "forYou": [
+    "Checkout with an unknown code charges the full price instead of showing an error.",
+    "Checkout with a known code still applies the discount."
+  ]
+}

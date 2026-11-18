@@ -1,0 +1,146 @@
+// The spec an implementer works from: the ticket, what done means, and the
+// only files the change may touch. A person writes or approves it before any
+// code is written; the implementer never writes or changes one.
+//
+// The ticket inside a spec is untrusted (it may come from a client or an
+// issue). The rest is Abdulrahman's, and code enforces it: the allowed files
+// when edits are checked, the code checks when the proposal is validated.
+
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
+import { checkRepoPath } from "./review-tools.ts";
+
+/** A check code can make on one file of the proposed change. */
+export interface CodeCheck {
+  id: string;
+  /** A repository path, not a pattern. */
+  file: string;
+  /** A regular expression, compiled with the `m` flag so ^ and $ match lines. */
+  pattern: string;
+  must: "match" | "not match";
+  why: string;
+}
+
+export interface Spec {
+  /** The request as it was received. Untrusted. */
+  ticket: string;
+  /** One or two sentences in Abdulrahman's words. */
+  goal: string;
+  /** The only files the change may touch: paths, or globs using * and **. */
+  files: string[];
+  /** The validation contract: at least one check code can make. */
+  checks: CodeCheck[];
+  /** Checks only a person can make, one sentence each. */
+  forYou: string[];
+}
+
+export class SpecError extends Error {
+  readonly problems: string[];
+  constructor(source: string, problems: string[]) {
+    super(`${source} is not a valid spec:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
+    this.name = "SpecError";
+    this.problems = problems;
+  }
+}
+
+/** The flags every code check is compiled with. */
+export const CHECK_FLAGS = "m";
+
+const text = (what: string) => z.string().trim().min(1, `${what} is empty`);
+
+/** A repository path, normalised; refused when it is unsafe. */
+const repoPath = (glob: boolean) =>
+  z.string().transform((value, ctx) => {
+    const checked = checkRepoPath(value);
+    if ("refused" in checked) {
+      ctx.addIssue({ code: "custom", message: `"${value}": ${checked.refused}` });
+      return z.NEVER;
+    }
+    const path = checked.path;
+    if (!glob && path.includes("*")) {
+      ctx.addIssue({ code: "custom", message: `"${value}": a check names one file, not a pattern` });
+      return z.NEVER;
+    }
+    if (/[?[\]{}!]/.test(path)) {
+      ctx.addIssue({ code: "custom", message: `"${value}": only * and ** are supported in file patterns` });
+      return z.NEVER;
+    }
+    if (/^[*/]+$/.test(path)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `"${value}" allows every file; name the files or folders the change may touch`,
+      });
+      return z.NEVER;
+    }
+    return path;
+  });
+
+const pattern = z.string().min(1, "the pattern is empty").superRefine((value, ctx) => {
+  try {
+    new RegExp(value, CHECK_FLAGS);
+  } catch (error) {
+    ctx.addIssue({ code: "custom", message: `the pattern does not compile: ${(error as Error).message}` });
+  }
+});
+
+const checkSchema = z
+  .object({
+    id: text("the id"),
+    file: repoPath(false),
+    pattern,
+    must: z.enum(["match", "not match"], { error: 'must is "match" or "not match"' }),
+    why: text("why"),
+  })
+  .strict();
+
+const specSchema = z
+  .object({
+    ticket: text("the ticket"),
+    goal: text("the goal"),
+    files: z.array(repoPath(true)).min(1, "list at least one file the change may touch"),
+    checks: z
+      .array(checkSchema)
+      .min(1, "add at least one code check: the contract is what says the change is done")
+      .superRefine((checks, ctx) => {
+        const seen = new Set<string>();
+        for (const check of checks) {
+          if (seen.has(check.id)) ctx.addIssue({ code: "custom", message: `the id "${check.id}" is used twice` });
+          seen.add(check.id);
+        }
+      }),
+    forYou: z.array(text("a check for you")).default([]),
+  })
+  .strict();
+
+/** `checks[1].pattern` rather than `checks.1.pattern`. */
+const where = (path: PropertyKey[]): string =>
+  path.reduce<string>((out, part) => (typeof part === "number" ? `${out}[${part}]` : out ? `${out}.${String(part)}` : String(part)), "");
+
+/** Checks a parsed JSON value. Throws SpecError listing every problem. */
+export function parseSpec(json: unknown, source: string): Spec {
+  const result = specSchema.safeParse(json);
+  if (!result.success) {
+    throw new SpecError(
+      source,
+      result.error.issues.map((issue) => (issue.path.length > 0 ? `${where(issue.path)}: ${issue.message}` : issue.message)),
+    );
+  }
+  return result.data;
+}
+
+/** Reads and checks a spec file. Throws SpecError with every problem it has. */
+export async function loadSpec(file: string): Promise<Spec> {
+  let raw: string;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch (error) {
+    throw new SpecError(file, [`it cannot be read: ${(error as Error).message}`]);
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (error) {
+    throw new SpecError(file, [`it is not valid JSON: ${(error as Error).message}`]);
+  }
+  return parseSpec(json, file);
+}

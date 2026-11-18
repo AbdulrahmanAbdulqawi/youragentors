@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 1 done, the design note in README ("v2 design: the implementer"). The scratch-repository approach was checked by hand and leaves the target unchanged. 134/134 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 2 done, the spec file (`src/spec.ts`, example `specs/unknown-coupon.json`). 142/142 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
 
-**Next:** item 2 of the [v2 checklist](#v2-checklist), the spec file.
+**Next:** item 3 of the [v2 checklist](#v2-checklist), checking and applying the implementer's edits.
 
 ## v1 summary: the review crew
 
@@ -447,13 +447,24 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
     - **Edit format.** Edits are find-and-replace, so a reply fits the shared 3,000-token output limit. A cut-off reply fails loudly.
     - **Budget.** `DEVCREW_MAX_USD_PER_IMPLEMENT` is split in half between the implementer and the review.
   - The scratch-repository approach was tried by hand on a throwaway repository. A one-line change was committed in the scratch repository. Its patch applied with `git apply --check`. The target's HEAD, refs, index file, object count and working-tree hashes (an untracked file included) were the same before and after. Docs only otherwise; 134/134 tests, typecheck clean. $0.
-- [ ] 2. **Spec file.** `src/spec.ts`: a zod schema and loader for a spec in JSON. A spec holds:
+- [x] 2. **Spec file.** `src/spec.ts`: a zod schema and loader for a spec in JSON. A spec holds:
   - the ticket (text);
   - the goal in one or two sentences;
   - the files the change may touch (paths or simple globs);
   - the validation contract: code checks (a file, a regular expression, whether it must or must not match, and why) and checks for a person (one sentence each).
 
   A bad spec fails with every problem listed, as `config` does. Add one example spec. Done when tests cover a valid spec, each kind of error, a regular expression that does not compile, and a path that leaves the repository.
+  - Done. `src/spec.ts` provides `parseSpec` and `loadSpec`. The spec fields are `ticket`, `goal`, `files`, `checks` (`id`, `file`, `pattern`, `must`: `"match"` or `"not match"`, `why`) and `forYou` (optional).
+  - A spec is refused, with every problem listed as `checks[1].pattern: …`, when it has:
+    - an empty field or an unknown key;
+    - no code check, or a check id used twice;
+    - a pattern that does not compile (patterns are compiled with the `m` flag);
+    - a path that leaves the repository or enters `.git` (reusing `checkRepoPath`);
+    - a file pattern using anything but `*` and `**`, or one that allows every file;
+    - a check naming a pattern instead of one file.
+  - A missing file or bad JSON gets a one-line reason. Paths are normalised (`./`, backslashes).
+  - Example: `specs/unknown-coupon.json`, the review fixture repository's crash on an unknown coupon code, for item 6's first real run. The README design says how patterns and checks work.
+  - Matching a path against the patterns is left to item 3, which uses it. 142/142 tests (8 new), typecheck clean. $0.
 - [ ] 3. **Edits.** Parse the implementer's reply: a list of edits (`file`, `find`, `replace` for a change; `file`, `content` for a new file) plus a handoff note (what was done, what was not, what it is unsure of). An empty list with a handoff that says why is a valid answer. Check each edit:
   - the path is safe (reuse `checkRepoPath`);
   - the file is inside the spec's allowed files;

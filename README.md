@@ -263,6 +263,8 @@ node src/cli.ts implement <repo-path> --base <ref> --spec <file> [--name <index>
 | `checks` | The validation contract that code checks: a file, a regular expression, whether it must or must not match, and why |
 | `forYou` | Checks code cannot make, one sentence each, for the person reading the result |
 
+File patterns use `*` (within one folder) and `**` (any depth) only, and may not allow every file. A code check names one file and is compiled with the `m` flag, so `^` and `$` match lines. A spec with no code check, an unsafe path or a pattern that does not compile is refused with every problem listed. [specs/unknown-coupon.json](specs/unknown-coupon.json) is an example, for the review fixture repository.
+
 A spec is written by hand, or drafted from a ticket by `implement-spec` (item 8), which writes a file for Abdulrahman to edit:
 
 ```bash
