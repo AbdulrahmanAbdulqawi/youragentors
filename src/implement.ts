@@ -146,55 +146,80 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   let review: ReviewResult | undefined;
   let patch: string | undefined;
 
-  if (!implementer.ok) {
-    reasons.push(implementer.error);
-  } else {
-    const checked = implementer.edits;
-    edits = checked;
-    if (checked.files.size === 0) reasons.push("the implementer proposed no change; its handoff says why");
-    if (checked.refused.length > 0) reasons.push(`${plural(checked.refused.length, "edit was", "edits were")} refused`);
-    if (checked.files.size > 0) {
-      try {
-        const built = await withProposal(planned.repoRoot, planned.baseCommit, checked.files, async (proposal) => {
-          const contract = await runContract(spec, checked.files, readBase);
-          // The review may spend its cap, and never more than the run has left after the implementer.
-          const reviewUsd = Math.min(planned.reviewCapUsd, planned.allowanceUsd - implementer.costUsd);
-          try {
-            if (reviewUsd <= 0) throw new BudgetError("the implementer used the whole allowance");
-            const review = await runReview(
-              {
-                db,
-                config: { ...config, budget: { ...config.budget, maxUsdPerReview: reviewUsd } },
-                callModel: deps.callModel,
-                index,
-                skipLog: true,
-              },
-              // Named for the person reading the review; the commits stay exact.
-              { ...proposal.change, base: planned.base, head: "proposal (not applied)" },
-            );
-            return { patch: proposal.patch, contract, review };
-          } catch (error) {
-            if (!(error instanceof BudgetError)) throw error;
-            reasons.push(`the proposal was not reviewed: ${error.message}`);
-            return { patch: proposal.patch, contract, review: undefined };
-          }
-        });
-        ({ patch, contract, review } = built);
-      } catch (error) {
-        if (!(error instanceof ProposalError)) throw error;
-        reasons.push(error.message.replace(/\.$/, ""));
-      }
-      if (contract && !contract.passed) {
-        const failed = contract.checks.filter((c) => !c.passed).length;
-        reasons.push(`${failed} of ${contract.checks.length} code checks failed`);
-      }
-      if (review) {
-        const blockers = review.synthesis.counts.blocker;
-        if (blockers > 0) reasons.push(`the review raised ${plural(blockers, "blocker", "blockers")}`);
-        const unfinished = review.reviewers.filter((r) => !r.ok).length;
-        if (unfinished > 0) reasons.push(`${plural(unfinished, "reviewer", "reviewers")} did not finish`);
+  // From here on the implementer's money is spent. Whatever fails next is
+  // logged with that cost before it is thrown, so the monthly cap counts it.
+  try {
+    if (!implementer.ok) {
+      reasons.push(implementer.error);
+    } else {
+      const checked = implementer.edits;
+      edits = checked;
+      if (checked.files.size === 0) reasons.push("the implementer proposed no change; its handoff says why");
+      if (checked.refused.length > 0) reasons.push(`${plural(checked.refused.length, "edit was", "edits were")} refused`);
+      if (checked.files.size > 0) {
+        try {
+          const built = await withProposal(planned.repoRoot, planned.baseCommit, checked.files, async (proposal) => {
+            const contract = await runContract(spec, checked.files, readBase);
+            // The review may spend its cap, and never more than the run has left after the implementer.
+            const reviewUsd = Math.min(planned.reviewCapUsd, planned.allowanceUsd - implementer.costUsd);
+            try {
+              if (reviewUsd <= 0) throw new BudgetError("the implementer used the whole allowance");
+              const review = await runReview(
+                {
+                  db,
+                  config: { ...config, budget: { ...config.budget, maxUsdPerReview: reviewUsd } },
+                  callModel: deps.callModel,
+                  index,
+                  skipLog: true,
+                },
+                // Named for the person reading the review; the commits stay exact.
+                { ...proposal.change, base: planned.base, head: "proposal (not applied)" },
+              );
+              return { patch: proposal.patch, contract, review };
+            } catch (error) {
+              if (!(error instanceof BudgetError)) throw error;
+              reasons.push(`the proposal was not reviewed: ${error.message}`);
+              return { patch: proposal.patch, contract, review: undefined };
+            }
+          });
+          ({ patch, contract, review } = built);
+        } catch (error) {
+          if (!(error instanceof ProposalError)) throw error;
+          reasons.push(error.message.replace(/\.$/, ""));
+        }
+        if (contract && !contract.passed) {
+          const failed = contract.checks.filter((c) => !c.passed).length;
+          reasons.push(`${failed} of ${contract.checks.length} code checks failed`);
+        }
+        if (review) {
+          const blockers = review.synthesis.counts.blocker;
+          if (blockers > 0) reasons.push(`the review raised ${plural(blockers, "blocker", "blockers")}`);
+          const unfinished = review.reviewers.filter((r) => !r.ok).length;
+          if (unfinished > 0) reasons.push(`${plural(unfinished, "reviewer", "reviewers")} did not finish`);
+        }
       }
     }
+
+  } catch (error) {
+    await logRun(db, {
+      kind: "implement",
+      repo: index?.repo,
+      durationMs: Date.now() - started,
+      inputTokens: implementer.inputTokens,
+      outputTokens: implementer.outputTokens,
+      costUsd: implementer.costUsd,
+      ok: false,
+      detail: {
+        status: "failed",
+        error: error instanceof Error ? error.message : String(error),
+        repoRoot: planned.repoRoot,
+        base: planned.base,
+        baseCommit: planned.baseCommit,
+        model: config.model,
+        implementer: { toolCalls: implementer.toolCalls, costUsd: implementer.costUsd },
+      },
+    });
+    throw error;
   }
 
   const status: ImplementOutcome["status"] = !implementer.ok ? "failed" : reasons.length === 0 ? "ready" : "not ready";

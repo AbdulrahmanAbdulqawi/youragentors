@@ -225,3 +225,34 @@ test("planning refuses a month that is used up, and the run refuses tools that d
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("an unexpected error after the implementer is still logged with its cost, then thrown", async () => {
+  // The first real run on a client repository (2026-11-18) failed after the implementer
+  // had been paid, and no row was written, so the monthly cap never counted that money.
+  const repo = makeTarget();
+  try {
+    const runs: unknown[][] = [];
+    let sums = 0;
+    const db = {
+      query: async (sql: string, params?: unknown[]) => {
+        // The plan reads the month once; the review's read, after the implementer, fails.
+        if (sql.includes("SUM(cost_usd)")) {
+          if (++sums > 1) throw new Error("connection lost");
+          return { rows: [{ spent: 0 }] };
+        }
+        if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
+        return { rows: [], rowCount: 0 };
+      },
+    } as unknown as Db;
+    const { callModel, requests } = fakeModel({ edits: goodEdits, handoff: "Done." });
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    await assert.rejects(runImplement({ db, config, callModel }, spec, planned), /connection lost/);
+    assert.equal(requests.length, 1, "only the implementer was called");
+    assert.equal(runs.length, 1, "the spent money is logged");
+    const [kind, , , tokensIn, tokensOut, cost, ok, detail] = runs[0]!;
+    assert.deepEqual([kind, tokensIn, tokensOut, cost, ok], ["implement", 1000, 100, 0.04, false]);
+    assert.equal(JSON.parse(detail as string).error, "connection lost");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
