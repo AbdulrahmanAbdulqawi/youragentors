@@ -10,7 +10,7 @@
 // done with it, whether or not that succeeded.
 
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -104,6 +104,15 @@ export async function withProposal<T>(
     await scratchGit(dir, ["init", "-q"]);
     // Read the target's objects from where they are; new objects go to the scratch repository.
     await writeFile(path.join(dir, ".git", "objects", "info", "alternates"), `${objects}\n`);
+    // A shallow clone lacks the parents of its oldest commits. Its `shallow` file says
+    // where history stops; without a copy, git in the scratch repository looks for those
+    // parents and fails (merge-base finds "no common ancestor").
+    const shallow = (await gitRead(target, ["rev-parse", "--path-format=absolute", "--git-path", "shallow"])).trim();
+    try {
+      await copyFile(shallow, path.join(dir, ".git", "shallow"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     await scratchGit(dir, ["read-tree", baseCommit]);
 
     for (const [file, text] of files) {

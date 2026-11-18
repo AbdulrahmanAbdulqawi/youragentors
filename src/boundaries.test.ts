@@ -168,7 +168,7 @@ test("only the listed files write files", () => {
         "the Settings page saves the spending and confidence limits to .env (to a temporary file first, then renamed into place)",
       "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",
       "src/proposal.ts":
-        "creates, fills and removes its own scratch repository (mkdtemp under the system temp folder) to build an implementer's proposal; never writes the target repository",
+        "creates, fills and removes its own scratch repository (mkdtemp under the system temp folder) to build an implementer's proposal, copying the target's shallow file into it when there is one; never writes the target repository",
       "scripts/make-review-fixtures.mjs":
         "builds the scratch review-golden repository; it refuses any folder not under the system temp folder or named *review-golden*",
       "scripts/make-implement-fixtures.mjs":

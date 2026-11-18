@@ -163,3 +163,36 @@ test("a failure removes the scratch repository too, and leaves the target as it 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a shallow clone works: the proposal is built and read, and the clone is left as it was", async () => {
+  // The first run on a client repository (2026-11-18) used `git clone --depth 1`, and the
+  // scratch repository could not read past the clone's oldest commit.
+  const { repo } = makeTarget();
+  const shallow = mkdtempSync(path.join(tmpdir(), "devcrew-shallow-"));
+  const root = makeScratchRoot();
+  try {
+    git(shallow, "clone", "-q", "--depth", "1", `file://${repo}`, ".");
+    assert.equal(git(shallow, "rev-parse", "--is-shallow-repository").trim(), "true");
+    const head = git(shallow, "rev-parse", "HEAD").trim();
+    const before = { files: snapshot(shallow), git: gitState(shallow) };
+    const result = await withProposal(
+      shallow,
+      head,
+      new Map([["a.js", "one\ntwo\nthree\nlater\nshallow\n"]]),
+      async (proposal) => {
+        assert.equal(proposal.change.mergeBase, head);
+        assert.deepEqual(proposal.change.files.map((f) => f.path), ["a.js"]);
+        return proposal.patch;
+      },
+      root,
+    );
+    assert.match(result, /^\+shallow$/m);
+    assert.deepEqual(snapshot(shallow), before.files, "no file of the clone, .git included, changed");
+    assert.deepEqual(gitState(shallow), before.git);
+    assert.deepEqual(readdirSync(root), [], "the scratch repository is removed");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(shallow, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
