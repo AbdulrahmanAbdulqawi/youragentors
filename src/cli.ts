@@ -29,6 +29,7 @@ import { describeReview, describeReviewers, indexSearchTool, prepareReview, revi
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { loadSpec, SpecError } from "./spec.ts";
 import { planFiles, preparePlanner, writePlanDraft } from "./planner.ts";
+import { PLAN_CONCURRENCY, readPlanFolder, runPlanSpecs } from "./plan-run.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { createReviewTracer, createTracer } from "./trace.ts";
 import { serve } from "./web.ts";
@@ -80,8 +81,12 @@ Commands:
   implement-plan <path> --base <ref> --request <file> --out <folder> [--name <name>] [--plan-only]
                                   Split a larger request (a text file) into one to six draft specs and the
                                   order to build them in. One model call with read-only tools, under the
-                                  per-run cap. Writes <folder>/plan.md and spec-N.json (a new folder, never
-                                  an existing one); implement refuses each spec until you delete its "draft" line.
+                                  per-run cap. Writes <folder>/plan.md, plan.json and spec-N.json (a new folder,
+                                  never an existing one); implement refuses each spec until you delete its "draft" line.
+  implement-plan-run <path> --base <ref> --plan <folder> [--name <name>] [--plan-only]
+                                  Implement a plan's approved specs (draft line deleted, waiting for no other
+                                  spec), two at a time, under DEVCREW_MAX_USD_PER_PLAN in all. Each writes its own
+                                  proposals/ folder, as implement does. A spec that fails does not stop the others.
   project-tests <name> [--image <image> --command "<words>" | --clear]
                                   Show, set or clear the test setup of an indexed project: the Docker
                                   image and the command the sandbox runs (no network, no secrets).
@@ -117,6 +122,7 @@ async function main(argv: string[]): Promise<number> {
       spec: { type: "string" },
       ticket: { type: "string" },
       request: { type: "string" },
+      plan: { type: "string" },
       out: { type: "string" },
       image: { type: "string" },
       command: { type: "string" },
@@ -319,6 +325,73 @@ async function main(argv: string[]): Promise<number> {
           `model=${report.model} details=${out}`,
       );
       return report.passed === report.total ? 0 : 1;
+    } finally {
+      await db.end();
+    }
+  }
+
+  if (command === "implement-plan-run") {
+    const [repoPath] = rest;
+    if (!repoPath || !values.base || !values.plan) {
+      throw new UsageError("implement-plan-run needs a repository path, --base <ref> and --plan <folder>");
+    }
+    const { run, notRun } = await readPlanFolder(values.plan);
+    const config = loadConfig();
+    console.log(
+      `Plan ${path.resolve(values.plan)} on ${repoPath} at ${values.base}: ${run.length} approved spec${run.length === 1 ? "" : "s"} to run, ` +
+        `${PLAN_CONCURRENCY} at a time, up to $${config.budget.maxUsdPerPlan.toFixed(2)} in all (DEVCREW_MAX_USD_PER_PLAN), ` +
+        `$${config.budget.maxUsdPerImplement.toFixed(2)} at most each. Model ${config.model}.`,
+    );
+    for (const r of run) console.log(`  run: ${r.name}: ${r.spec.title ?? r.spec.goal}`);
+    for (const n of notRun) console.log(`  not run: ${n.name}: ${n.reason}`);
+    if (values["plan-only"] || run.length === 0) {
+      console.log(`\nIMPLEMENT_PLAN_RUN_PLANNED ${run.length === 0 ? "no approved spec to run" : "--plan-only"}: nothing was sent to a model.`);
+      return 0;
+    }
+    const db = connect(config.databaseUrl);
+    try {
+      await migrate(db);
+      const repo = values.name ?? path.basename(path.resolve(repoPath)).toLowerCase();
+      const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
+      const testSetup = indexed ? await getProjectTests(db, repo) : undefined;
+      const started = Date.now();
+      const result = await runPlanSpecs(
+        {
+          db,
+          config,
+          callModel: callClaude,
+          index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
+          tests: testSetup && { setup: testSetup, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) },
+          repoPath,
+          base: values.base,
+          log: (line) => console.log(line),
+          save: async (item, planned, outcome) => {
+            // Two runs can end in the same millisecond: the folder name is then taken, so try the next one.
+            for (let ms = 0; ; ms++) {
+              try {
+                return (await saveProposal("proposals", repo, planned.baseCommit, proposalFiles(config, item.spec, planned, outcome), new Date(Date.now() + ms))).folder;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "EEXIST" || ms >= 5) throw error;
+              }
+            }
+          },
+        },
+        run,
+      );
+      console.log("");
+      for (const r of result.items) {
+        if (r.state === "done") console.log(`${r.name}: ${r.outcome.headline}\n  ${r.folder ?? ""} ($${r.outcome.costUsd.toFixed(4)})`);
+        else if (r.state === "error") console.log(`${r.name}: ERROR ${r.error} (counted as $${r.costUsd.toFixed(4)})`);
+        else console.log(`${r.name}: SKIPPED ${r.reason}`);
+      }
+      const count = (state: string) => result.items.filter((r) => r.state === state).length;
+      console.log(
+        `\nIMPLEMENT_PLAN_RUN_DONE ran=${count("done")} errors=${count("error")} skipped=${count("skipped")} not_run=${notRun.length} ` +
+          `ready=${result.items.filter((r) => r.state === "done" && r.outcome.status === "ready").length} ` +
+          `cost=$${result.spentUsd.toFixed(4)} of $${result.totalUsd.toFixed(2)} peak_reserved=$${result.peakReservedUsd.toFixed(2)} ` +
+          `duration=${((Date.now() - started) / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode}`,
+      );
+      return count("error") > 0 ? 1 : 0;
     } finally {
       await db.end();
     }

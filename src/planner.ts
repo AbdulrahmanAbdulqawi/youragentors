@@ -200,9 +200,19 @@ function planMarkdown(specs: PlannedSpec[], notes: string, shared: PlanDraft["sh
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-/** The files of a plan folder, by name: plan.md and spec-N.json for each spec. */
+/** plan.json: the order and what each spec waits for, read back by implement-plan-run. */
+export interface PlanIndex {
+  specs: { number: number; file: string; after: number[] }[];
+  shared: PlanDraft["shared"];
+}
+
+/** The files of a plan folder, by name: plan.md, plan.json and spec-N.json for each spec. */
 export function planFiles(draft: PlanDraft): Record<string, string> {
-  const files: Record<string, string> = { "plan.md": draft.markdown };
+  const index: PlanIndex = {
+    specs: draft.specs.map((p) => ({ number: p.number, file: `spec-${p.number}.json`, after: p.after })),
+    shared: draft.shared,
+  };
+  const files: Record<string, string> = { "plan.md": draft.markdown, "plan.json": `${JSON.stringify(index, null, 2)}\n` };
   for (const p of draft.specs) files[`spec-${p.number}.json`] = p.fileText;
   return files;
 }

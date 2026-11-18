@@ -43,6 +43,8 @@ const schema = z.object({
   DEVCREW_MAX_USD_PER_MONTH: usd("DEVCREW_MAX_USD_PER_MONTH", 20),
   DEVCREW_MAX_USD_PER_REVIEW: usd("DEVCREW_MAX_USD_PER_REVIEW", 2),
   DEVCREW_MAX_USD_PER_IMPLEMENT: usd("DEVCREW_MAX_USD_PER_IMPLEMENT", 3),
+  // Decision D4: what running one plan's specs may spend in all.
+  DEVCREW_MAX_USD_PER_PLAN: usd("DEVCREW_MAX_USD_PER_PLAN", 8),
   DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
     .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
     .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
@@ -124,6 +126,8 @@ export interface Config {
     readonly maxUsdPerReview: number;
     /** Hard cap for one implement run: the implementer and the review of its proposal together. */
     readonly maxUsdPerImplement: number;
+    /** What running one plan's specs may spend in all, side by side (decision D4). */
+    readonly maxUsdPerPlan: number;
   };
   readonly databaseUrl: string;
   readonly embedding: {
@@ -228,6 +232,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerMonth: e.DEVCREW_MAX_USD_PER_MONTH,
       maxUsdPerReview: e.DEVCREW_MAX_USD_PER_REVIEW,
       maxUsdPerImplement: e.DEVCREW_MAX_USD_PER_IMPLEMENT,
+      maxUsdPerPlan: e.DEVCREW_MAX_USD_PER_PLAN,
     }),
     databaseUrl: e.DATABASE_URL,
     embedding: Object.freeze({

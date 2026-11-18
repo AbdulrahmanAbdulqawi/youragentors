@@ -103,7 +103,8 @@ test("a good split: two draft specs in order, each keeping the request as receiv
 
   // The folder: plan.md and one draft per spec, which implement refuses until its draft line is deleted.
   const files = planFiles(draft);
-  assert.deepEqual(Object.keys(files).sort(), ["plan.md", "spec-1.json", "spec-2.json"]);
+  assert.deepEqual(Object.keys(files).sort(), ["plan.json", "plan.md", "spec-1.json", "spec-2.json"]);
+  assert.deepEqual(JSON.parse(files["plan.json"]!).specs, [{ number: 1, file: "spec-1.json", after: [] }, { number: 2, file: "spec-2.json", after: [1] }]);
   for (const name of ["spec-1.json", "spec-2.json"]) {
     const json = JSON.parse(files[name]!);
     assert.equal(Object.keys(json)[0], "draft");
