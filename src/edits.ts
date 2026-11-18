@@ -1,0 +1,238 @@
+// The implementer's proposed edits: read from its reply, checked by code and
+// applied in memory. Nothing here writes a file or changes a repository; the
+// new contents are handed on to be built into a change somewhere DevCrew owns.
+//
+// The model read untrusted content before it wrote these edits, so each edit
+// is checked as if it were hostile. A refused edit is listed with its reason;
+// it is never applied, and never dropped silently.
+
+import { z } from "zod";
+import { skippedByName } from "./repo.ts";
+import { checkRepoPath, lookUpFile, readBlobText } from "./review-tools.ts";
+import { extractJson } from "./reviewer.ts";
+import { allowsFile } from "./spec.ts";
+
+export interface ImplementerReply {
+  /** The edits as the model wrote them; each is checked by checkEdits. */
+  edits: unknown[];
+  /** What was done, what was not, and what the implementer is unsure of. */
+  handoff: string;
+}
+
+export class ReplyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReplyError";
+  }
+}
+
+/**
+ * Reads the implementer's reply. Throws ReplyError when it is not the JSON
+ * object asked for, so a cut-off or garbled reply is never applied in part.
+ * An empty edit list is a valid answer, as long as the handoff says why.
+ */
+export function parseImplementerReply(text: string): ImplementerReply {
+  let json: unknown;
+  try {
+    json = extractJson(text);
+  } catch (error) {
+    throw new ReplyError(
+      `The implementer's reply is not the JSON object asked for (${(error as Error).message}). ` +
+        "If it stops part-way, the output limit cut it off: split the ticket into smaller ones. Nothing was applied.",
+    );
+  }
+  const { edits, handoff } = (json ?? {}) as { edits?: unknown; handoff?: unknown };
+  if (!Array.isArray(edits)) throw new ReplyError('The implementer\'s reply has no "edits" list. Nothing was applied.');
+  if (typeof handoff !== "string" || handoff.trim() === "") {
+    throw new ReplyError('The implementer\'s reply has no "handoff" note. Nothing was applied.');
+  }
+  return { edits, handoff: handoff.trim() };
+}
+
+const changeSchema = z.object({ file: z.string().min(1), find: z.string().min(1), replace: z.string() }).strict();
+const createSchema = z.object({ file: z.string().min(1), content: z.string() }).strict();
+
+/** Folders whose files configure CI, at any depth. Compared in lower case. */
+const CI_FOLDERS = new Set([".github", ".gitlab", ".circleci", ".buildkite"]);
+/** Files that configure CI, at any depth. Compared in lower case. */
+const CI_FILES = new Set([
+  ".gitlab-ci.yml",
+  "azure-pipelines.yml",
+  "jenkinsfile",
+  "bitbucket-pipelines.yml",
+  ".travis.yml",
+  ".drone.yml",
+]);
+
+/**
+ * Why an implementer may never edit a path, or undefined when it may. Case is
+ * ignored: on Windows and macOS `.GitHub/` is the same folder as `.github/`.
+ */
+export function forbiddenFile(path: string): string | undefined {
+  const parts = path.toLowerCase().split("/");
+  const name = parts.at(-1)!;
+  if (parts.slice(0, -1).some((part) => CI_FOLDERS.has(part)) || CI_FILES.has(name)) {
+    return "it is CI configuration, which DevCrew never changes";
+  }
+  if (name.startsWith(".env")) return "it is an environment file, which may hold secrets";
+  const skipped = skippedByName(path);
+  if (skipped === "generated") return "it is generated code; change its source instead";
+  if (skipped === "extension") return "it is a binary, lock or media file";
+  return undefined;
+}
+
+/** A file as it is at the base commit. */
+export type BaseFile = { text: string } | { missing: true } | { refused: string };
+export type ReadBase = (path: string) => Promise<BaseFile>;
+
+/** Reads files at the base commit from git's object store. Read-only. */
+export const baseFileReader =
+  (repoRoot: string, baseCommit: string): ReadBase =>
+  async (path) => {
+    const found = await lookUpFile(repoRoot, baseCommit, path);
+    return "sha" in found ? readBlobText(repoRoot, found.sha) : found;
+  };
+
+export interface AcceptedEdit {
+  /** Position in the reply's edit list, from 0. */
+  index: number;
+  /** The path, normalised. */
+  file: string;
+  kind: "change" | "create";
+}
+
+export interface RefusedEdit {
+  index: number;
+  /** The path as the model wrote it. */
+  file: string;
+  reason: string;
+}
+
+export interface CheckedEdits {
+  handoff: string;
+  accepted: AcceptedEdit[];
+  refused: RefusedEdit[];
+  /** The full new text of every file an accepted edit touched, in the order they were first touched. */
+  files: Map<string, string>;
+  /** Which of those files are new. */
+  created: Set<string>;
+}
+
+/** Overlapping occurrences too: "aa" occurs twice in "aaa". */
+function occurrences(text: string, find: string): number {
+  let count = 0;
+  for (let at = text.indexOf(find); at >= 0; at = text.indexOf(find, at + 1)) count++;
+  return count;
+}
+
+/** True when every line break is CRLF. Such a file is edited with LF breaks, as the model read it, and written back with CRLF. */
+const isCrlf = (text: string): boolean => text.includes("\r\n") && !text.replace(/\r\n/g, "").includes("\n");
+const toLf = (text: string): string => text.replace(/\r\n/g, "\n");
+
+/**
+ * Checks each edit and applies the ones that pass, in order, in memory. A
+ * later edit to the same file sees what the earlier ones made of it.
+ * Every edit ends up either accepted or refused with its reason.
+ */
+export async function checkEdits(
+  reply: ImplementerReply,
+  allowed: readonly string[],
+  readBase: ReadBase,
+): Promise<CheckedEdits> {
+  const result: CheckedEdits = { handoff: reply.handoff, accepted: [], refused: [], files: new Map(), created: new Set() };
+  const crlf = new Set<string>();
+
+  for (const [index, raw] of reply.edits.entries()) {
+    const written = (raw as { file?: unknown } | null)?.file;
+    const refuse = (reason: string) =>
+      result.refused.push({ index, file: typeof written === "string" ? written : "(no file)", reason });
+
+    const change = changeSchema.safeParse(raw);
+    const create = createSchema.safeParse(raw);
+    const edit = change.success
+      ? ({ kind: "change", ...change.data } as const)
+      : create.success
+        ? ({ kind: "create", ...create.data } as const)
+        : undefined;
+    if (!edit) {
+      refuse('malformed: an edit is either {"file", "find", "replace"} or {"file", "content"}, with text values');
+      continue;
+    }
+    const checked = checkRepoPath(edit.file);
+    if ("refused" in checked) {
+      refuse(checked.refused);
+      continue;
+    }
+    const path = checked.path;
+    const forbidden = forbiddenFile(path);
+    if (forbidden) {
+      refuse(forbidden);
+      continue;
+    }
+    if (!allowsFile(allowed, path)) {
+      refuse("the spec does not allow this file");
+      continue;
+    }
+
+    // The file as earlier edits left it, or as it is at the base.
+    const touched = result.files.has(path);
+    let current: string | undefined = result.files.get(path);
+    if (!touched) {
+      const base = await readBase(path);
+      if ("refused" in base) {
+        refuse(`it cannot be edited: ${base.refused}`);
+        continue;
+      }
+      if ("text" in base) {
+        if (isCrlf(base.text)) crlf.add(path);
+        current = crlf.has(path) ? toLf(base.text) : base.text;
+      }
+    }
+
+    if (edit.kind === "create") {
+      if (current !== undefined) {
+        refuse(
+          result.created.has(path)
+            ? "an earlier edit already created this file"
+            : "the file already exists; change it with find and replace",
+        );
+        continue;
+      }
+      result.files.set(path, edit.content);
+      result.created.add(path);
+      result.accepted.push({ index, file: path, kind: "create" });
+      continue;
+    }
+
+    if (current === undefined) {
+      refuse("there is no such file at the base; create it with content instead");
+      continue;
+    }
+    const lf = crlf.has(path);
+    const find = lf ? toLf(edit.find) : edit.find;
+    const replace = lf ? toLf(edit.replace) : edit.replace;
+    const count = occurrences(current, find);
+    if (count !== 1) {
+      const after = touched ? " as the earlier edits left it" : "";
+      refuse(
+        count === 0
+          ? `its find text does not occur in the file${after}`
+          : `its find text occurs ${count} times in the file${after}; it must occur exactly once`,
+      );
+      continue;
+    }
+    if (find === replace) {
+      refuse("it changes nothing: find and replace are the same");
+      continue;
+    }
+    const at = current.indexOf(find);
+    result.files.set(path, current.slice(0, at) + replace + current.slice(at + find.length));
+    result.accepted.push({ index, file: path, kind: "change" });
+  }
+
+  for (const path of crlf) {
+    const text = result.files.get(path);
+    if (text !== undefined) result.files.set(path, text.replace(/\n/g, "\r\n"));
+  }
+  return result;
+}

@@ -112,6 +112,31 @@ const specSchema = z
   })
   .strict();
 
+/** A file pattern as a regular expression: `*` within one folder, `**` at any depth. */
+function patternToRegExp(pattern: string): RegExp {
+  const body = pattern
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*\//g, "\u0000") // "**/": zero or more folders
+    .replace(/\*\*/g, "\u0001") // "**" elsewhere: anything
+    .replace(/\*/g, "[^/]*")
+    .replace(/\u0000/g, "(?:.*/)?")
+    .replace(/\u0001/g, ".*");
+  return new RegExp(`^${body}$`);
+}
+
+/**
+ * Whether the spec's `files` allow a path. A pattern with no `*` names a
+ * file, or a folder whose files are all allowed. Paths are compared exactly,
+ * as git compares them.
+ */
+export function allowsFile(files: readonly string[], path: string): boolean {
+  return files.some((entry) => {
+    const pattern = entry.replace(/\/+$/, "");
+    if (pattern.includes("*")) return patternToRegExp(pattern).test(path);
+    return path === pattern || path.startsWith(`${pattern}/`);
+  });
+}
+
 /** `checks[1].pattern` rather than `checks.1.pattern`. */
 const where = (path: PropertyKey[]): string =>
   path.reduce<string>((out, part) => (typeof part === "number" ? `${out}[${part}]` : out ? `${out}.${String(part)}` : String(part)), "");

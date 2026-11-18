@@ -285,11 +285,13 @@ An empty `edits` list with a handoff that says why is a valid answer, as "I don'
 **Checking the edits (item 3).** Plain code, before anything is built. An edit is refused, with its reason, when:
 
 - its path is unsafe, or outside the spec's `files`;
-- it touches a generated or binary file, CI or deployment config (`.github/`, `.gitlab-ci.yml`, `.circleci/`, `azure-pipelines.yml`, `Jenkinsfile`) or an `.env*` file;
-- its `find` does not occur exactly once in the file at the base ref;
+- it touches CI configuration (anything in a `.github`, `.gitlab`, `.circleci` or `.buildkite` folder, or a file named `.gitlab-ci.yml`, `azure-pipelines.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `.travis.yml` or `.drone.yml`, at any depth and in any letter case);
+- it touches an environment file (`.env`, `.env.local`, `.env.example` and the like), generated code, or a binary, lock or media file;
+- it touches a symbolic link or a binary file at the base;
+- its `find` does not occur exactly once in the file, as the earlier edits left it;
 - it creates a file that already exists.
 
-Refused edits are listed in the result, never dropped silently. The rest are applied in memory.
+Refused edits are listed in the result, never dropped silently. The rest are applied in memory, in order. A file whose line breaks are all CRLF is edited with LF breaks, as the model read it, and written back with CRLF.
 
 **Building the change without touching the target (item 4).** DevCrew makes a scratch git repository of its own in the system's temporary folder. The scratch repository borrows the target's objects through git's `alternates` file, so it can read every commit of the target without copying or changing it. In the scratch repository, DevCrew:
 

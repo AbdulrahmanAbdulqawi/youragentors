@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { loadSpec, parseSpec, SpecError } from "./spec.ts";
+import { allowsFile, loadSpec, parseSpec, SpecError } from "./spec.ts";
 
 const valid = () => ({
   ticket: "Checkout crashes with an unknown coupon code.",
@@ -115,4 +115,22 @@ test("a file that is missing or not JSON fails with a clear message", async () =
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("allowsFile: a path names a file or a folder, * stays in one folder, ** spans any depth", () => {
+  const files = ["src/checkout.js", "docs/", "test/*.test.js", "lib/**/*.ts", "app/**"];
+  const allowed = (p: string) => allowsFile(files, p);
+  assert.ok(allowed("src/checkout.js"));
+  assert.ok(!allowed("src/checkout.jsx"), "a file name is not a prefix");
+  assert.ok(allowed("docs/a.md") && allowed("docs/deep/b.md"), "a folder allows everything in it");
+  assert.ok(!allowed("docsx/a.md"));
+  assert.ok(allowed("test/cart.test.js"));
+  assert.ok(!allowed("test/unit/cart.test.js"), "* does not cross a folder");
+  assert.ok(!allowed("test/cart.test.jsx"));
+  assert.ok(allowed("lib/a.ts") && allowed("lib/x/y/a.ts"), "**/ is zero or more folders");
+  assert.ok(!allowed("lib/a.tsx") && !allowed("libx/a.ts"));
+  assert.ok(allowed("app/a/b/c.cs"));
+  assert.ok(!allowed("README.md"));
+  assert.ok(allowsFile(["src/a.b+c.js"], "src/a.b+c.js") && !allowsFile(["src/a.b+c.js"], "src/aXb+c.js"), "dots and pluses are literal");
+  assert.ok(!allowsFile(["src/*.js"], "src/a.js?") && allowsFile(["src/?.js"], "src/?.js") && !allowsFile(["src/?.js"], "src/a.js"));
 });

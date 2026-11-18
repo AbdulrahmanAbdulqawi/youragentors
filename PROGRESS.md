@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 2 done, the spec file (`src/spec.ts`, example `specs/unknown-coupon.json`). 142/142 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 3 done: the implementer's edits are read, checked and applied in memory (`src/edits.ts`). 151/151 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
 
-**Next:** item 3 of the [v2 checklist](#v2-checklist), checking and applying the implementer's edits.
+**Next:** item 4 of the [v2 checklist](#v2-checklist), building the proposed change in a scratch repository without touching the target.
 
 ## v1 summary: the review crew
 
@@ -465,7 +465,7 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
   - A missing file or bad JSON gets a one-line reason. Paths are normalised (`./`, backslashes).
   - Example: `specs/unknown-coupon.json`, the review fixture repository's crash on an unknown coupon code, for item 6's first real run. The README design says how patterns and checks work.
   - Matching a path against the patterns is left to item 3, which uses it. 142/142 tests (8 new), typecheck clean. $0.
-- [ ] 3. **Edits.** Parse the implementer's reply: a list of edits (`file`, `find`, `replace` for a change; `file`, `content` for a new file) plus a handoff note (what was done, what was not, what it is unsure of). An empty list with a handoff that says why is a valid answer. Check each edit:
+- [x] 3. **Edits.** Parse the implementer's reply: a list of edits (`file`, `find`, `replace` for a change; `file`, `content` for a new file) plus a handoff note (what was done, what was not, what it is unsure of). An empty list with a handoff that says why is a valid answer. Check each edit:
   - the path is safe (reuse `checkRepoPath`);
   - the file is inside the spec's allowed files;
   - it is not generated, binary, CI, deployment or `.env*`;
@@ -473,6 +473,29 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
   - a new file does not already exist.
 
   Apply the accepted edits in memory. Done when tests cover each refusal with its reason, an edit list where one edit is refused and the rest kept, and the result listing every refusal (none dropped silently).
+  - Done. `src/edits.ts` holds three parts:
+    - `parseImplementerReply` needs an `edits` list and a non-empty `handoff`. A reply that is not that JSON object fails with `ReplyError`, saying the output limit may have cut it off and that nothing was applied.
+    - `checkEdits` applies edits in order, in memory. A later edit to a file sees the earlier ones. It returns new contents, accepted and refused edits, and which files are new.
+    - `baseFileReader` reads files at the base commit from git's object store.
+  - Refusals, each with its reason:
+    - a malformed edit;
+    - an unsafe path (via `checkRepoPath`);
+    - CI configuration, in folders or by name, at any depth and any letter case;
+    - `.env*` files;
+    - generated, binary, lock or media files;
+    - a file the spec does not allow;
+    - a symlink or binary file at the base;
+    - a create on an existing file, or a change to a missing one;
+    - `find` found 0 or 2+ times (overlaps counted);
+    - an edit that changes nothing.
+  - A file whose line breaks are all CRLF is matched in LF form, as the model reads it, and written back as CRLF. ReelHub's .NET code is likely CRLF. Replacement text is inserted literally (no `$&`).
+  - Also done here:
+    - `allowsFile` in `src/spec.ts`: a plain entry is a file or a folder, `*` stays within one folder, `**/` matches zero or more folders.
+    - `readFileAtCommit` now uses two new helpers, `lookUpFile` and `readBlobText`, with the same messages in the same order (its tests still pass).
+    - `extractJson` is exported from `src/reviewer.ts`.
+    - The README lists the forbidden files.
+  - Checked that the tests can fail: turning off the CI rule failed 2 tests, and accepting a `find` found twice failed 1. 151/151 tests (9 new), typecheck clean. $0.
+  - Known gap: a create under a path that is a file at the base (`src/a.js/b.js`) passes here; item 4's tree build must fail loudly on it.
 - [ ] 4. **The proposed change, without touching the target.** Build the new contents as a commit on top of the base ref in a scratch repository DevCrew owns, read it back with `readChange`, and write the patch. Add `src/boundaries.test.ts` entries with their reasons. Done when a test on a throwaway repository shows all of these:
   - the patch applies with `git apply --check` to a fresh copy of the base;
   - `readChange` gives the right new line numbers;

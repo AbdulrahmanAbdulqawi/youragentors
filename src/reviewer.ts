@@ -141,7 +141,7 @@ export interface DroppedFinding {
 }
 
 /** The JSON object in a reply, tolerating a code fence or stray text around it. */
-function extractJson(text: string): unknown {
+export function extractJson(text: string): unknown {
   const unfenced = text.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "");
   try {
     return JSON.parse(unfenced);

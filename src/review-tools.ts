@@ -34,6 +34,33 @@ export interface FileRead {
   ok: boolean;
 }
 
+/** What a checked path is at a commit: a regular file's blob, nothing, or something that cannot be read. */
+export type FileLookup = { sha: string } | { missing: true } | { refused: string };
+
+/** Looks a path (already checked with checkRepoPath) up at `commit`, without reading it. Read-only. */
+export async function lookUpFile(repoRoot: string, commit: string, path: string): Promise<FileLookup> {
+  // What the path is at that commit: "<mode> <type> <sha>\t<path>", or nothing.
+  let entry: string;
+  try {
+    entry = (await gitRead(repoRoot, ["ls-tree", commit, "--", path])).trim();
+  } catch {
+    return { refused: "it could not be looked up" };
+  }
+  const match = /^(\d{6}) (\w+) ([0-9a-f]+)\t/.exec(entry);
+  if (!match || entry.includes("\n")) return { missing: true };
+  const [, mode, type, sha] = match;
+  if (mode === "120000") return { refused: "it is a symbolic link, and links are not followed" };
+  if (type !== "blob") return { refused: "it is not a file" };
+  return { sha: sha! };
+}
+
+/** A blob's text exactly as stored, or why it is not text. Read-only. */
+export async function readBlobText(repoRoot: string, sha: string): Promise<{ text: string } | { refused: string }> {
+  const content = await gitRead(repoRoot, ["cat-file", "blob", sha]);
+  if (content.slice(0, 8000).includes("\0")) return { refused: "it is a binary file" };
+  return { text: content };
+}
+
 /**
  * Reads lines of one file as it is at `commit`. Never throws for a bad
  * request: the model gets a sentence it can act on.
@@ -50,24 +77,14 @@ export async function readFileAtCommit(
   if ("refused" in checked) return refuse(checked.refused);
   const { path } = checked;
 
-  // What the path is at that commit: "<mode> <type> <sha>\t<path>", or nothing.
-  let entry: string;
-  try {
-    entry = (await gitRead(repoRoot, ["ls-tree", commit, "--", path])).trim();
-  } catch {
-    return refuse("it could not be looked up");
-  }
-  const match = /^(\d{6}) (\w+) ([0-9a-f]+)\t/.exec(entry);
-  if (!match || entry.includes("\n")) {
-    return refuse("there is no such file in the reviewed version (directories cannot be read)");
-  }
-  const [, mode, type, sha] = match;
-  if (mode === "120000") return refuse("it is a symbolic link, and links are not followed");
-  if (type !== "blob") return refuse("it is not a file");
+  const found = await lookUpFile(repoRoot, commit, path);
+  if ("missing" in found) return refuse("there is no such file in the reviewed version (directories cannot be read)");
+  if ("refused" in found) return refuse(found.refused);
   if (skippedByName(path)) return refuse("binary, lock and generated files are not read");
 
-  const content = await gitRead(repoRoot, ["cat-file", "blob", sha!]);
-  if (content.slice(0, 8000).includes("\0")) return refuse("it is a binary file");
+  const blob = await readBlobText(repoRoot, found.sha);
+  if ("refused" in blob) return refuse(blob.refused);
+  const content = blob.text;
 
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   if (lines.at(-1) === "") lines.pop();
