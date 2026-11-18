@@ -6,11 +6,12 @@
 // it. It cannot write, run anything or reach the network.
 
 import { randomBytes } from "node:crypto";
-import { type CallModel, MAX_OUTPUT_TOKENS, ModelError, type ModelTool } from "./agent.ts";
+import { type CallModel, ModelError, type ModelTool } from "./agent.ts";
 import { BudgetError, worstCaseUsd } from "./budget.ts";
 import type { Credentials } from "./config.ts";
-import { type CheckedEdits, checkEdits, parseImplementerReply, type ReadBase } from "./edits.ts";
+import { type CheckedEdits, checkEdits, forbiddenFile, parseImplementerReply, type ReadBase } from "./edits.ts";
 import { maxTokens, type Price, utf8Bytes } from "./pricing.ts";
+import { gitRead } from "./repo.ts";
 import { readFileAtCommit, readFileTool } from "./review-tools.ts";
 import type { Spec } from "./spec.ts";
 
@@ -20,6 +21,12 @@ export const IMPLEMENTER_TOOL_CALLS = 8;
 export const IMPLEMENTER_TOOL_BYTES = 9000;
 /** The most bytes of named files shown in the prompt; the rest are read with tools. */
 export const IMPLEMENTER_FILE_BYTES = 20_000;
+/**
+ * The implementer's output limit per turn. Its reply carries whole edits and new
+ * test files, so it gets more than the shared MAX_OUTPUT_TOKENS: a C# fix with its
+ * tests needed about 4,800 tokens on a real repository (2026-11-18).
+ */
+export const IMPLEMENTER_OUTPUT_TOKENS = 8000;
 
 /** A file the spec names, as the implementer is given it. */
 export type NamedFile =
@@ -54,9 +61,40 @@ export async function gatherFiles(files: readonly string[], readBase: ReadBase):
   return out;
 }
 
+/** The most bytes of the repository's file list shown in a prompt. */
+export const FILE_LIST_BYTES = 8000;
+
+/**
+ * The repository's tracked files at the base, one path per line, cut to
+ * FILE_LIST_BYTES. Files no change may touch (CI, environment, generated,
+ * binary, lock and media files) are left out and counted, so the list's room
+ * goes to code the model can read and change.
+ */
+export async function fileList(repoRoot: string, baseCommit: string): Promise<string> {
+  const all = (await gitRead(repoRoot, ["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", baseCommit]))
+    .split("\n")
+    .filter(Boolean);
+  const paths = all.filter((p) => forbiddenFile(p) === undefined);
+  const kept: string[] = [];
+  let bytes = 0;
+  for (const p of paths) {
+    if (bytes + utf8Bytes(p) + 1 > FILE_LIST_BYTES) break;
+    kept.push(p);
+    bytes += utf8Bytes(p) + 1;
+  }
+  const more = paths.length - kept.length;
+  const unlisted = all.length - paths.length;
+  return (
+    kept.join("\n") +
+    (more > 0 ? `\n…and ${more} more files: use search or read_file to find them.` : "") +
+    (unlisted > 0 ? `\n(${unlisted} CI, environment, generated, binary, lock or media files are not listed: no change may touch them.)` : "")
+  );
+}
+
 export function implementerPrompt(
   spec: Spec,
   files: NamedFile[],
+  repoFiles: string,
   boundary: string,
   tools: { names: string[]; maxCalls: number },
 ): { system: string; user: string } {
@@ -74,6 +112,7 @@ You are given, in the user message, inside tags that carry a random boundary:
 - <spec-BOUNDARY>: the goal, the files the change may touch, and the checks that decide whether the change is done. A person approved it.
 - <ticket-BOUNDARY>: the request as it was received, from a client or an issue.
 - <file-BOUNDARY path="...">: files the spec names, exactly as they are now, without line numbers.
+- <repo-files-BOUNDARY>: the paths of the repository's files, to find code worth reading (a caller, an existing helper, a test to copy) without guessing paths.
 
 Rules:
 1. Meet the goal with the smallest change that passes the checks. Do not refactor, rename or tidy anything the goal does not need.
@@ -98,6 +137,7 @@ When you propose nothing: {"edits": [], "handoff": "why"}.`;
   const specTag = `spec-${boundary}`;
   const ticketTag = `ticket-${boundary}`;
   const fileTag = `file-${boundary}`;
+  const repoFilesTag = `repo-files-${boundary}`;
   const checks = spec.checks
     .map((c) => `- ${c.id}: ${c.file} must ${c.must} the regular expression /${c.pattern}/ (why: ${c.why})`)
     .join("\n");
@@ -127,6 +167,12 @@ ${checks}${forYou}
 ${spec.ticket}
 </${ticketTag}>
 ${shown ? `\nThe files the spec names, as they are now:\n\n${shown}\n` : ""}${notShown ? `\nNamed files not shown here:\n${notShown}\n` : ""}
+The repository's files:
+
+<${repoFilesTag}>
+${repoFiles}
+</${repoFilesTag}>
+
 Reply with the JSON object only.`;
   return { system, user };
 }
@@ -145,7 +191,7 @@ export interface ImplementerPlan {
  * BudgetError, with no model call made, when not even the bare prompt fits.
  */
 export function planImplementer(shape: { allowanceUsd: number; price: Price; promptBytes: number }): ImplementerPlan {
-  const run = { ...shape, searchBytes: IMPLEMENTER_TOOL_BYTES, maxOutputTokens: MAX_OUTPUT_TOKENS };
+  const run = { ...shape, searchBytes: IMPLEMENTER_TOOL_BYTES, maxOutputTokens: IMPLEMENTER_OUTPUT_TOKENS };
   for (let toolCalls = IMPLEMENTER_TOOL_CALLS; toolCalls >= 0; toolCalls--) {
     const worst = worstCaseUsd(run, toolCalls);
     if (worst <= shape.allowanceUsd) return { allowanceUsd: shape.allowanceUsd, toolCalls, worstCaseUsd: worst };
@@ -172,18 +218,18 @@ export interface PreparedImplementer {
 export async function prepareImplementer(
   spec: Spec,
   readBase: ReadBase,
-  budget: { allowanceUsd: number; price: Price; toolNames: string[] },
+  budget: { allowanceUsd: number; price: Price; toolNames: string[]; repoFiles: string },
 ): Promise<PreparedImplementer> {
   const files = await gatherFiles(spec.files, readBase);
   const boundary = randomBytes(6).toString("hex");
   // Sized with the most tool calls the prompt can mention; the real prompt only gets shorter.
-  const sized = implementerPrompt(spec, files, boundary, { names: budget.toolNames, maxCalls: IMPLEMENTER_TOOL_CALLS });
+  const sized = implementerPrompt(spec, files, budget.repoFiles, boundary, { names: budget.toolNames, maxCalls: IMPLEMENTER_TOOL_CALLS });
   const plan = planImplementer({
     allowanceUsd: budget.allowanceUsd,
     price: budget.price,
     promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user),
   });
-  const prompt = implementerPrompt(spec, files, boundary, { names: budget.toolNames, maxCalls: plan.toolCalls });
+  const prompt = implementerPrompt(spec, files, budget.repoFiles, boundary, { names: budget.toolNames, maxCalls: plan.toolCalls });
   return { prompt, plan, files, boundary };
 }
 
@@ -242,6 +288,7 @@ export async function runImplementer(
       model: deps.model,
       ...prepared.prompt,
       maxUsd: prepared.plan.allowanceUsd,
+      maxOutputTokens: IMPLEMENTER_OUTPUT_TOKENS,
       tools: prepared.plan.toolCalls > 0 && tools.length > 0 ? { maxCalls: prepared.plan.toolCalls, list: tools } : undefined,
     });
   } catch (error) {

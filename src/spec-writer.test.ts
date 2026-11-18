@@ -9,7 +9,8 @@ import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { parseSpec, SpecError } from "./spec.ts";
-import { FILE_LIST_BYTES, fileList, parseDraft, prepareSpecWriter, specWriterPrompt, writeSpecDraft } from "./spec-writer.ts";
+import { FILE_LIST_BYTES, fileList } from "./implementer.ts";
+import { parseDraft, prepareSpecWriter, specWriterPrompt, writeSpecDraft } from "./spec-writer.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
 const fakeReadFile: ModelTool = { name: "read_file", description: "read", input: {}, run: async () => "1: x" };
@@ -176,6 +177,26 @@ test("the file list is cut to its size limit and says how many more there are", 
     assert.ok(Buffer.byteLength(list) <= FILE_LIST_BYTES + 100);
     assert.match(lines.at(-1)!, /^…and \d+ more files: use search or read_file to find them\.$/);
     assert.equal(lines.length - 1 + Number(/and (\d+) more/.exec(lines.at(-1)!)![1]), 600);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("the file list leaves out files no change may touch, and counts them", async () => {
+  const repo = mkdtempSync(path.join(tmpdir(), "devcrew-file-list-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    for (const f of [".github/workflows/ci.yml", ".env.example", "src/Model.Designer.cs", "logo.png", "package-lock.json", "src/a.cs", "tests/a.test.cs"]) {
+      mkdirSync(path.join(repo, path.dirname(f)), { recursive: true });
+      writeFileSync(path.join(repo, f), "x");
+    }
+    git("add", "-A");
+    git("commit", "-q", "-m", "mixed");
+    assert.equal(
+      await fileList(repo, "HEAD"),
+      "src/a.cs\ntests/a.test.cs\n(5 CI, environment, generated, binary, lock or media files are not listed: no change may touch them.)",
+    );
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

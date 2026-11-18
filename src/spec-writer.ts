@@ -14,7 +14,7 @@ import { allowanceForRun, BudgetError, spentThisMonth, worstCaseUsd } from "./bu
 import { type Config, requireCredentials } from "./config.ts";
 import { type Db, logRun } from "./db.ts";
 import { forbiddenFile } from "./edits.ts";
-import { IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
+import { fileList, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { maxTokens, type Price, priceFor, utf8Bytes } from "./pricing.ts";
 import { gitRead } from "./repo.ts";
 import { extractJson } from "./reviewer.ts";
@@ -22,25 +22,6 @@ import { DRAFT_KEY, DRAFT_NOTE, parseSpec, type Spec } from "./spec.ts";
 
 /** Tool calls the spec writer may make when the budget allows all of them. */
 export const SPEC_WRITER_TOOL_CALLS = 4;
-/** The most bytes of the repository's file list shown in the prompt. */
-export const FILE_LIST_BYTES = 8000;
-
-/** The repository's tracked files at the base, as one path per line, cut to FILE_LIST_BYTES. */
-export async function fileList(repoRoot: string, baseCommit: string): Promise<string> {
-  const paths = (await gitRead(repoRoot, ["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", baseCommit]))
-    .split("\n")
-    .filter(Boolean);
-  const kept: string[] = [];
-  let bytes = 0;
-  for (const p of paths) {
-    if (bytes + utf8Bytes(p) + 1 > FILE_LIST_BYTES) break;
-    kept.push(p);
-    bytes += utf8Bytes(p) + 1;
-  }
-  const more = paths.length - kept.length;
-  return kept.join("\n") + (more > 0 ? `\n…and ${more} more files: use search or read_file to find them.` : "");
-}
-
 export function specWriterPrompt(
   ticket: string,
   files: string,

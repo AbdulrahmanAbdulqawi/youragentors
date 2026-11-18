@@ -32,6 +32,8 @@ export interface ModelRequest {
     maxCalls: number;
     list: ModelTool[];
   };
+  /** Output limit per turn, when a caller plans for more than MAX_OUTPUT_TOKENS. */
+  maxOutputTokens?: number;
 }
 
 const TOOL_SERVER = "devcrew";
@@ -110,7 +112,7 @@ const SDK_OVERHEAD_TOKENS = 3000;
  * removal a stray ANTHROPIC_API_KEY in the shell would silently win over the
  * subscription, or the other way round.
  */
-function subprocessEnv(credentials: Credentials): Record<string, string | undefined> {
+function subprocessEnv(credentials: Credentials, maxOutputTokens: number): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
   // Every CLAUDE* and ANTHROPIC* variable goes, not only the credentials. When
   // DevCrew is started from inside another Claude Code session (an editor, the
@@ -125,7 +127,7 @@ function subprocessEnv(credentials: Credentials): Record<string, string | undefi
   if (credentials.mode === "api_key") env.ANTHROPIC_API_KEY = credentials.apiKey;
   // Subscription without a token: the SDK falls back to this machine's Claude Code login.
   else if (credentials.oauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = credentials.oauthToken;
-  env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(MAX_OUTPUT_TOKENS);
+  env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(maxOutputTokens);
   env.CLAUDE_AGENT_SDK_CLIENT_APP = "devcrew/0.1.0";
   return env;
 }
@@ -133,6 +135,7 @@ function subprocessEnv(credentials: Credentials): Record<string, string | undefi
 export const callClaude: CallModel = async (request) => {
   const tools = request.tools && request.tools.list.length > 0 ? request.tools : undefined;
   const { price } = priceFor(request.model);
+  const outputLimit = request.maxOutputTokens ?? MAX_OUTPUT_TOKENS;
   const abort = new AbortController();
   /** Bytes of everything we have put in front of the model so far. */
   let sentBytes = utf8Bytes(request.system) + utf8Bytes(request.user);
@@ -181,7 +184,7 @@ export const callClaude: CallModel = async (request) => {
       plugins: [],
       persistSession: false,
       abortController: abort,
-      env: subprocessEnv(request.credentials),
+      env: subprocessEnv(request.credentials, outputLimit),
     },
   });
 
@@ -216,7 +219,7 @@ export const callClaude: CallModel = async (request) => {
       const received = turn.input + turn.cacheWrite + turn.cacheRead;
       // Our content, the model's own earlier output, and the SDK's framing.
       const explained =
-        maxTokens(sentBytes) + (turns.size - 1) * MAX_OUTPUT_TOKENS + SDK_OVERHEAD_TOKENS;
+        maxTokens(sentBytes) + (turns.size - 1) * outputLimit + SDK_OVERHEAD_TOKENS;
       if (received > explained) {
         stop(
           `turn ${turns.size} sent ${received} input tokens, but DevCrew's own content accounts for at ` +

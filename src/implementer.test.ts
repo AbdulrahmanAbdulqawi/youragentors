@@ -7,6 +7,7 @@ import type { BaseFile, ReadBase } from "./edits.ts";
 import {
   gatherFiles,
   IMPLEMENTER_FILE_BYTES,
+  IMPLEMENTER_OUTPUT_TOKENS,
   IMPLEMENTER_TOOL_CALLS,
   prepareImplementer,
   runImplementer,
@@ -52,7 +53,7 @@ async function run(body: unknown | ((request: ModelRequest) => Promise<ReturnTyp
     if (typeof body === "function") return (body as (r: ModelRequest) => Promise<ReturnType<typeof reply>>)(request);
     return reply(body);
   };
-  const prepared = await prepareImplementer(spec, readBase, { allowanceUsd, price, toolNames: ["read_file"] });
+  const prepared = await prepareImplementer(spec, readBase, { allowanceUsd, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
   const result = await runImplementer(
     { callModel, credentials, model: "claude-opus-5-5", tools: [fakeReadFile], readBase },
     spec,
@@ -90,6 +91,12 @@ test("a good reply is checked and applied in memory; the ticket stays out of the
   assert.match(request!.user, /- has-test: test\/checkout\.test\.js must match the regular expression \/total\\\(\//);
   assert.match(request!.user, /test\/checkout\.test\.js: it does not exist yet/);
   assert.match(request!.user, /test\/\*\*\/\*\.js: a pattern or folder/);
+  // On yemeni-breeze (2026-11-18) the implementer, with no file list, spent four of six reads on
+  // paths that did not exist, and its C# reply ran past 3,000 output tokens.
+  assert.ok(request!.user.includes(`<repo-files-${b}>\nsrc/checkout.js\n</repo-files-${b}>`), "the repository's files are listed, fenced");
+  assert.ok(!request!.system.includes("src/checkout.js"), "the file list is not in the system prompt");
+  assert.equal(request!.maxOutputTokens, IMPLEMENTER_OUTPUT_TOKENS);
+  assert.equal(IMPLEMENTER_OUTPUT_TOKENS, 8000);
 });
 
 test("an empty proposal with a reason is a valid answer", async () => {
@@ -139,14 +146,14 @@ test("a failed model call is returned with what it cost", async () => {
 test("a job too large for the cap is refused before any model call", async () => {
   // prepareImplementer has no way to call a model: the refusal comes first by construction.
   await assert.rejects(
-    prepareImplementer(spec, readBase, { allowanceUsd: 0.01, price, toolNames: ["read_file"] }),
+    prepareImplementer(spec, readBase, { allowanceUsd: 0.01, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" }),
     (error: BudgetError) =>
       error instanceof BudgetError && /cannot be implemented within \$0\.01.*No model call was made.*DEVCREW_MAX_USD_PER_IMPLEMENT/s.test(error.message),
   );
 
   // A tight allowance gets fewer tool calls rather than a refusal.
-  const tight = await prepareImplementer(spec, readBase, { allowanceUsd: 0.4, price, toolNames: ["read_file"] });
-  const roomy = await prepareImplementer(spec, readBase, { allowanceUsd: 5, price, toolNames: ["read_file"] });
+  const tight = await prepareImplementer(spec, readBase, { allowanceUsd: 0.8, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
+  const roomy = await prepareImplementer(spec, readBase, { allowanceUsd: 5, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
   assert.ok(tight.plan.toolCalls < roomy.plan.toolCalls, `${tight.plan.toolCalls} < ${roomy.plan.toolCalls}`);
   assert.equal(roomy.plan.toolCalls, IMPLEMENTER_TOOL_CALLS);
   assert.match(tight.prompt.system, new RegExp(`You have ${tight.plan.toolCalls} tool call`), "the prompt states the calls the plan allows");

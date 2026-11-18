@@ -17,6 +17,7 @@ import { baseFileReader, type CheckedEdits } from "./edits.ts";
 import type { Embedder } from "./embed.ts";
 import {
   baseReadFileTool,
+  fileList,
   IMPLEMENTER_TOOL_BYTES,
   type ImplementerResult,
   prepareImplementer,
@@ -75,6 +76,7 @@ export async function planImplement(
     allowanceUsd: allowanceUsd * IMPLEMENTER_SHARE,
     price: priceFor(config.model).price,
     toolNames: deps.searchAvailable ? ["read_file", "search"] : ["read_file"],
+    repoFiles: await fileList(repoRoot, baseCommit),
   });
   return {
     repoRoot,
