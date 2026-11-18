@@ -38,6 +38,7 @@ const schema = z.object({
   DEVCREW_MAX_USD_PER_RUN: usd("DEVCREW_MAX_USD_PER_RUN", 0.5),
   DEVCREW_MAX_USD_PER_MONTH: usd("DEVCREW_MAX_USD_PER_MONTH", 20),
   DEVCREW_MAX_USD_PER_REVIEW: usd("DEVCREW_MAX_USD_PER_REVIEW", 2),
+  DEVCREW_MAX_USD_PER_IMPLEMENT: usd("DEVCREW_MAX_USD_PER_IMPLEMENT", 3),
   DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
     .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
     .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
@@ -99,6 +100,8 @@ export interface Config {
     readonly maxUsdPerMonth: number;
     /** Hard cap for one review: its three reviewers and the synthesizer together. */
     readonly maxUsdPerReview: number;
+    /** Hard cap for one implement run: the implementer and the review of its proposal together. */
+    readonly maxUsdPerImplement: number;
   };
   readonly databaseUrl: string;
   readonly embedding: {
@@ -172,6 +175,10 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     if (e.DEVCREW_MAX_USD_PER_REVIEW > e.DEVCREW_MAX_USD_PER_MONTH) {
       problems.push("DEVCREW_MAX_USD_PER_REVIEW cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
     }
+    // DEVCREW_MAX_USD_PER_IMPLEMENT is not checked against the month: an implement
+    // run's allowance is already the smaller of the two (allowanceForRun), and the
+    // Settings page, which cannot change this cap, would otherwise refuse a monthly
+    // limit below $3.
     const langfuse = [e.LANGFUSE_HOST, e.LANGFUSE_PUBLIC_KEY, e.LANGFUSE_SECRET_KEY];
     const set = langfuse.filter(Boolean).length;
     if (set !== 0 && set !== 3) {
@@ -192,6 +199,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerRun: e.DEVCREW_MAX_USD_PER_RUN,
       maxUsdPerMonth: e.DEVCREW_MAX_USD_PER_MONTH,
       maxUsdPerReview: e.DEVCREW_MAX_USD_PER_REVIEW,
+      maxUsdPerImplement: e.DEVCREW_MAX_USD_PER_IMPLEMENT,
     }),
     databaseUrl: e.DATABASE_URL,
     embedding: Object.freeze({

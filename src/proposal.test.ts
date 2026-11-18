@@ -38,7 +38,10 @@ const gitState = (repo: string) => ({
   status: git(repo, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all"),
 });
 
-const scratchFolders = () => readdirSync(tmpdir()).filter((name) => name.startsWith(SCRATCH_PREFIX));
+// Each test gives withProposal a scratch folder of its own: test files run in
+// parallel, so counting scratch repositories in the shared temp folder would
+// see other files' work.
+const makeScratchRoot = () => mkdtempSync(path.join(tmpdir(), "devcrew-scratch-root-"));
 
 /** A target repository: a base commit, a later commit on main, and uncommitted work. */
 function makeTarget(): { repo: string; base: string } {
@@ -62,6 +65,7 @@ function makeTarget(): { repo: string; base: string } {
 test("a proposal is built without touching the target, its patch applies to the base, and the scratch repository is removed", async () => {
   const { repo, base } = makeTarget();
   const copy = mkdtempSync(path.join(tmpdir(), "devcrew-copy-"));
+  const root = makeScratchRoot();
   try {
     const files = new Map([
       ["a.js", "one\nTWO\nnew\nthree\n"],
@@ -70,12 +74,15 @@ test("a proposal is built without touching the target, its patch applies to the 
       ["test/a.test.js", "test();\n"],
     ]);
     const before = { files: snapshot(repo), git: gitState(repo) };
-    const scratchBefore = scratchFolders();
 
     let scratch = "";
-    const result = await withProposal(repo, base, files, async (proposal) => {
+    const result = await withProposal(
+      repo,
+      base,
+      files,
+      async (proposal) => {
       scratch = proposal.change.repoRoot;
-      assert.ok(path.basename(scratch).startsWith(SCRATCH_PREFIX) && path.dirname(scratch) === tmpdir());
+      assert.ok(path.basename(scratch).startsWith(SCRATCH_PREFIX) && path.dirname(scratch) === root);
       assert.ok(existsSync(scratch), "the scratch repository exists while the proposal is used");
       assert.equal(proposal.change.baseCommit, base);
       const byPath = new Map(proposal.change.files.map((f) => [f.path, f]));
@@ -84,10 +91,12 @@ test("a proposal is built without touching the target, its patch applies to the 
       assert.deepEqual([...addedLines(byPath.get("test/a.test.js")!)], [1]);
       assert.match(git(scratch, "ls-tree", proposal.commit, "run.sh"), /^100755 /, "an executable stays executable");
       return { patch: proposal.patch };
-    });
+      },
+      root,
+    );
 
     assert.ok(!existsSync(scratch), "the scratch repository is removed afterwards");
-    assert.deepEqual(scratchFolders(), scratchBefore);
+    assert.deepEqual(readdirSync(root), [], "nothing is left in the scratch folder");
     assert.deepEqual(snapshot(repo), before.files, "no file of the target, .git included, changed");
     assert.deepEqual(gitState(repo), before.git, "HEAD, refs, object count and working tree are the same");
 
@@ -107,28 +116,35 @@ test("a proposal is built without touching the target, its patch applies to the 
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(copy, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
 test("a failure removes the scratch repository too, and leaves the target as it was", async () => {
   const { repo, base } = makeTarget();
+  const root = makeScratchRoot();
   try {
     const before = snapshot(repo);
-    const scratchBefore = scratchFolders();
 
     // The caller fails while using the proposal.
     await assert.rejects(
-      withProposal(repo, base, new Map([["a.js", "x\n"]]), async () => {
-        throw new Error("the review failed");
-      }),
+      withProposal(
+        repo,
+        base,
+        new Map([["a.js", "x\n"]]),
+        async () => {
+          throw new Error("the review failed");
+        },
+        root,
+      ),
       /the review failed/,
     );
     // A new file under a path that is a file at the base.
     await assert.rejects(
-      withProposal(repo, base, new Map([["a.js/b.js", "x\n"]]), async () => assert.fail("must not be built")),
+      withProposal(repo, base, new Map([["a.js/b.js", "x\n"]]), async () => assert.fail("must not be built"), root),
       (error: ProposalError) => error instanceof ProposalError && /cannot be built.*a\.js\/b\.js/.test(error.message),
     );
-    assert.deepEqual(scratchFolders(), scratchBefore, "no scratch repository is left behind");
+    assert.deepEqual(readdirSync(root), [], "no scratch repository is left behind");
     assert.deepEqual(snapshot(repo), before);
 
     await assert.rejects(withProposal(repo, base, new Map(), async () => 1), /No edit was accepted/);
@@ -141,8 +157,9 @@ test("a failure removes the scratch repository too, and leaves the target as it 
     } finally {
       rmSync(plain, { recursive: true, force: true });
     }
-    assert.deepEqual(scratchFolders(), scratchBefore);
+    assert.deepEqual(readdirSync(root), []);
   } finally {
     rmSync(repo, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });

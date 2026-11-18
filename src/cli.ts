@@ -14,11 +14,13 @@ import { decisionReport, loadDecisions, renderDecisionReport } from "./decisions
 import { DiffError, readChange } from "./diff.ts";
 import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
+import { describeOutcome, describePlan, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { describeReview, describeReviewers, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
+import { loadSpec, SpecError } from "./spec.ts";
 import { createReviewTracer, createTracer } from "./trace.ts";
 import { serve } from "./web.ts";
 
@@ -53,6 +55,14 @@ Commands:
                                   --plan-only stops after the budget plan, before any model call.
                                   --post prints the gh command that would post the review as one
                                   comment on that pull request. It is a dry run: nothing is posted.
+  implement <path> --base <ref> --spec <file> [--name <name>] [--plan-only]
+                                  Propose the change a spec asks for (see specs/), on top of <base> in a
+                                  local git repository. The implementer proposes edits with read-only tools;
+                                  DevCrew checks them, builds them in a scratch repository, runs the spec's
+                                  code checks and has the review crew review the result. The repository is
+                                  only read. Writes proposals/<name>-<commit>-<time>/ and prints the git apply
+                                  command for you to run; DevCrew applies nothing.
+                                  --plan-only stops after the budget plan, before any model call.
 `;
 
 class UsageError extends Error {}
@@ -69,6 +79,7 @@ async function main(argv: string[]): Promise<number> {
       "show-diff": { type: "boolean", default: false },
       "plan-only": { type: "boolean", default: false },
       post: { type: "string" },
+      spec: { type: "string" },
       limit: { type: "string", default: "8" },
       help: { type: "boolean", short: "h" },
     },
@@ -246,6 +257,71 @@ async function main(argv: string[]): Promise<number> {
     }
   }
 
+  if (command === "implement") {
+    const [repoPath] = rest;
+    if (!repoPath || !values.base || !values.spec) {
+      throw new UsageError("implement needs a repository path, --base <ref> and --spec <file>");
+    }
+    // A bad spec is refused before anything else, with every problem listed.
+    const spec = await loadSpec(values.spec);
+    const config = loadConfig();
+    const db = connect(config.databaseUrl);
+    try {
+      await migrate(db);
+      const repo = values.name ?? path.basename(path.resolve(repoPath)).toLowerCase();
+      const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
+      const planned = await planImplement({ db, config, searchAvailable: indexed }, repoPath, values.base, spec);
+      console.log(describePlan(config, planned));
+      console.log(
+        indexed
+          ? `Index: "${repo}" (the implementer and reviewers can search it)`
+          : `Index: none for "${repo}", so the implementer and reviewers have read_file only.`,
+      );
+      if (values["plan-only"]) {
+        console.log("\nIMPLEMENT_PLANNED --plan-only: nothing was sent to a model.");
+        return 0;
+      }
+
+      const outcome = await runImplement(
+        {
+          db,
+          config,
+          callModel: callClaude,
+          index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
+        },
+        spec,
+        planned,
+      );
+      // The proposal folder: everything a person needs to judge it. proposals/ is git-ignored.
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const folder = path.resolve("proposals", `${repo}-${planned.baseCommit.slice(0, 7)}-${stamp}`);
+      await mkdir(folder, { recursive: true });
+      for (const [name, text] of Object.entries(proposalFiles(config, spec, planned, outcome))) {
+        await writeFile(path.join(folder, name), text);
+      }
+
+      console.log(`\n${"=".repeat(72)}\n${describeOutcome(outcome)}\n${"=".repeat(72)}`);
+      console.log(`\nHandoff, review and result: ${folder}`);
+      if (outcome.patch !== undefined) {
+        // Printed, never run: applying the change is Abdulrahman's decision.
+        console.log(
+          `To apply the change yourself (DevCrew does not run this):\n  git -C "${planned.repoRoot}" apply "${path.join(folder, "change.patch")}"`,
+        );
+      }
+      console.log(
+        `\nIMPLEMENT_DONE status=${outcome.status.replace(" ", "_")} files=${outcome.edits?.files.size ?? 0} ` +
+          `refused=${outcome.edits?.refused.length ?? 0} checks_failed=${outcome.contract?.checks.filter((c) => !c.passed).length ?? 0} ` +
+          `blockers=${outcome.review?.synthesis.counts.blocker ?? 0} tool_calls=${outcome.implementer.toolCalls.length} ` +
+          `tokens_in=${outcome.inputTokens} tokens_out=${outcome.outputTokens} cost=$${outcome.costUsd.toFixed(4)}` +
+          `${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
+          `duration=${(outcome.durationMs / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode}`,
+      );
+      return outcome.status === "failed" ? 1 : 0;
+    } finally {
+      await db.end();
+    }
+  }
+
   if (command === "index" || command === "search" || command === "ask" || command === "golden") {
     const config = loadConfig();
     const db = connect(config.databaseUrl);
@@ -355,7 +431,8 @@ try {
       error instanceof BudgetError ||
       error instanceof ModelError ||
       error instanceof DiffError ||
-      error instanceof PostError;
+      error instanceof PostError ||
+      error instanceof SpecError;
     const message = expected ? error.message : ((error as Error).stack ?? String(error));
     console.error(`ERROR ${message}`);
     process.exitCode = 1;

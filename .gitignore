@@ -13,3 +13,6 @@ reviews/
 
 # Downloaded embedding model
 .cache/
+
+# Proposals written by the implement command (they quote the target code)
+proposals/

@@ -2,7 +2,7 @@
 // reviewers in parallel, and merge what they found into one review.
 
 import { randomBytes } from "node:crypto";
-import { type CallModel, MAX_OUTPUT_TOKENS } from "./agent.ts";
+import { type CallModel, MAX_OUTPUT_TOKENS, type ModelTool } from "./agent.ts";
 import { searchTool } from "./ask.ts";
 import { allowanceForReview, planReview, REVIEW_SPLIT, type ReviewPlan, spentThisMonth } from "./budget.ts";
 import { type Config, requireCredentials } from "./config.ts";
@@ -164,6 +164,29 @@ export interface ReviewDeps {
   index?: { repo: string; embed: Embedder };
   /** Sends each review to Langfuse; absent when tracing is not configured. */
   tracer?: ReviewTracer;
+  /**
+   * True when the caller logs this review in its own run, so it is not
+   * logged twice: `implement` logs its implementer and its review as one run.
+   */
+  skipLog?: boolean;
+}
+
+/**
+ * The `search` tool over a repository's index, for a reviewer or the
+ * implementer. Each result holds whole chunks up to `maxBytes`, the size
+ * their budget plans count on.
+ */
+export function indexSearchTool(db: Db, index: { repo: string; embed: Embedder }, boundary: string, maxBytes: number): ModelTool {
+  return searchTool(async (query) => {
+    const hits = await retrieve(db, index.embed, index.repo, query, 6, IDENTIFIER_KEYWORD_WEIGHT);
+    // Take chunks while they fit: the budget plan counted on this size.
+    const kept = [];
+    for (const hit of hits) {
+      if (utf8Bytes(formatChunks([...kept, hit], boundary)) > maxBytes) break;
+      kept.push(hit);
+    }
+    return kept.length > 0 ? formatChunks(kept, boundary) : "No chunks found for that query.";
+  });
 }
 
 export interface ReviewResult {
@@ -204,20 +227,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
     }),
   ];
   const { index } = deps;
-  if (index) {
-    tools.push(
-      searchTool(async (query) => {
-        const hits = await retrieve(db, index.embed, index.repo, query, 6, IDENTIFIER_KEYWORD_WEIGHT);
-        // Take chunks while they fit: the budget plan counted on this size.
-        const kept = [];
-        for (const hit of hits) {
-          if (utf8Bytes(formatChunks([...kept, hit], boundary)) > REVIEW_TOOL_BYTES) break;
-          kept.push(hit);
-        }
-        return kept.length > 0 ? formatChunks(kept, boundary) : "No chunks found for that query.";
-      }),
-    );
-  }
+  if (index) tools.push(indexSearchTool(db, index, boundary, REVIEW_TOOL_BYTES));
 
   // In parallel: the reviewers do not see each other's work.
   const reviewersStarted = Date.now();
@@ -264,7 +274,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
     costUsd: sum((r) => r.costUsd),
     durationMs: Date.now() - started,
   };
-  await logRun(db, {
+  if (!deps.skipLog) await logRun(db, {
     kind: "review",
     repo: index?.repo,
     durationMs: result.durationMs,

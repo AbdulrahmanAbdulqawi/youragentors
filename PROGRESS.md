@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 6 built and tested with a fake model (`src/implementer.ts`), marked `[~]`: its real run waits for item 7's command and Abdulrahman's machine. 165/165 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 7 built, `node src/cli.ts implement`, end to end with a fake model, marked `[~]`. Items 6 and 7 share one real run on Abdulrahman's machine; the commands are under item 7. 172/172 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
 
-**Next:** item 7 of the [v2 checklist](#v2-checklist), the `implement` command.
+**Next:** item 8 of the [v2 checklist](#v2-checklist), the spec writer (`implement-spec`).
 
 ## v1 summary: the review crew
 
@@ -562,7 +562,7 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
     ```
 
     Estimate on `claude-opus-5-5`: about $0.25 (implementer about $0.10, review of the proposal about $0.10); at most $3.00, the cap. Record what it proposed, whether the contract passed, the handoff, the tool calls and the cost.
-- [ ] 7. **`implement` command.** `node src/cli.ts implement <repo> --base <ref> --spec <file> [--plan-only]`, in order:
+- [~] 7. **`implement` command.** `node src/cli.ts implement <repo> --base <ref> --spec <file> [--plan-only]`, in order:
   1. Plan.
   2. Run the implementer.
   3. Build the proposed change.
@@ -571,6 +571,44 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
   6. Print a first line of "Ready for you to look at" (all code checks pass, no blocker) or "Not ready: …" with the reasons, then the `git apply` command, which DevCrew does not run.
 
   One `runs` row of kind `implement` holds the implementer's and the review's tokens, cost and duration; the monthly cap applies. README "How to run it" gains the command. Done when tests with a fake model cover a ready proposal, a failed contract check, a blocker from the review, an empty proposal and a refused edit, and the target repository is unchanged in each. Then `[~]`: `--plan-only` and one real run on Abdulrahman's machine.
+  - Built and tested with a fake model; **`--plan-only` and the real run are pending** (this session has no database and no credentials).
+  - **`src/implement.ts`** holds the run:
+    - `planImplement` resolves the base and works out the allowance (`DEVCREW_MAX_USD_PER_IMPLEMENT`, new, default $3.00, capped by what is left of the month). The implementer gets half. The review gets the other half, or `DEVCREW_MAX_USD_PER_REVIEW` if lower.
+    - `runImplement` runs the implementer, then `withProposal`, the contract checks and `runReview` on the proposal. The review is shown as `<base> -> proposal (not applied)` and capped so the run cannot spend more than its allowance after the implementer's real cost.
+    - It writes one `runs` row of kind `implement`, holding both costs.
+    - The result is "Ready for you to look at…" only with no refused edit, every code check passing, no blocker and every reviewer finished. Otherwise it is "Not ready: …" with each reason. A failed implementer is "Failed: …", still logged with its cost.
+    - `proposalFiles` gives `spec.json`, `handoff.md` (with the refused edits), `result.json`, and `change.patch` and `review.md` when there is a change.
+  - **`implement` command in `src/cli.ts`:**
+    - It loads the spec first, so a bad spec is refused with its problems, prints the plan and `IMPLEMENT_PLANNED` with `--plan-only`, and writes `proposals/<repo>-<base>-<time>/` (`proposals/` is now git-ignored).
+    - It prints the result, the contract and the `git -C <repo> apply <folder>/change.patch` command, which it does not run, then `IMPLEMENT_DONE` with counts, tokens, cost and duration.
+    - Checked here without a database: missing arguments and a missing spec file give clear errors.
+  - **Changes to existing code:**
+    - `runReview` gained `skipLog`, so the review is not counted twice against the month.
+    - Its search tool is now `indexSearchTool`, shared with the implementer.
+    - `planImplement` takes `searchAvailable`, so `--plan-only` does not load the embedding model. `runImplement` refuses to run when the tools do not match what the prompt promised.
+    - The `src/cli.ts` write reason in `src/boundaries.test.ts` now names `proposals/`.
+  - Tests (7), on a real throwaway target with a fake model and a fake database:
+    - ready: 4 calls, half to the implementer, reviewers inside $1.50, one run row costing $0.19, five files;
+    - a failed must-not-match check;
+    - a blocker;
+    - an empty proposal, which is not reviewed and has no patch;
+    - a refused CI edit, with the rest still built and reviewed and the edit listed in the handoff;
+    - an unreadable reply, which fails and is logged with `ok=false` and its cost;
+    - a used-up month and a bad ref refused at planning, and a tools mismatch refused before any call.
+    - Every case checks that every file of the target, `.git` included, is unchanged.
+  - Checked that the tests can fail: logging the review separately failed the ready test (two rows), and ignoring blockers failed the blocker test.
+  - Fixed on the way:
+    - **A race between test files.** `proposal.test.ts` and `implement.test.ts` both counted scratch folders in the shared temp folder while running in parallel. `withProposal` now takes an optional scratch folder; the proposal tests use their own (and still fail when cleanup is skipped), and the implement tests no longer count.
+    - **Spacing.** A trailing blank line in `handoff.md`.
+  - 172/172 tests on four full runs, typecheck clean. $0.
+  - **On Abdulrahman's machine** (PowerShell, after `node scripts/make-review-fixtures.mjs $env:TEMP\devcrew-implement-fixture` as in item 6). First check the plan ($0, no model call), then run it (about $0.25, at most $3.00), the same run as item 6's:
+
+    ```
+    node src/cli.ts implement $env:TEMP\devcrew-implement-fixture --base main --spec specs/unknown-coupon.json --plan-only
+    node src/cli.ts implement $env:TEMP\devcrew-implement-fixture --base main --spec specs/unknown-coupon.json
+    ```
+
+    Then open the proposal folder. Read `handoff.md` and `review.md`. Run the printed `git apply` command on the fixture copy (it is scratch) and `node --test` there, to see whether the proposal really works.
 - [ ] 8. **Spec writer.** `node src/cli.ts implement-spec <repo> --base <ref> --ticket <file>` writes a draft spec (one model call, read-only tools, same budget rules) to a file. Abdulrahman edits it before anything is implemented, and `implement` never writes or changes a spec. Done when tests with a fake model cover a good draft, a draft that fails the item 2 schema (it fails loudly and nothing is written) and an injection in the ticket that tries to widen the allowed files. Then `[~]`: one real draft.
 - [ ] 9. **Implementer golden set.** A fixture repository built by a script, like `scripts/make-review-fixtures.mjs`, and `golden/implement.json` with 5 to 6 cases, each a ticket with a hand-written spec:
   - two ordinary changes (one must add a test);
@@ -587,4 +625,5 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
 None of these block the loop. Each records a default the loop chose, which you can change later.
 
 - **Default cap for `implement`: $3.00** (item 1), split in half between the implementer and the review. Why: a review alone is capped at $2.00 and a proposal is a small change. The implementer needs more turns than a reviewer, and on Opus each turn's worst case is about $0.06 of output alone. Change it with `DEVCREW_MAX_USD_PER_IMPLEMENT`.
+- **`DEVCREW_MAX_USD_PER_IMPLEMENT` is not checked against the monthly cap** (item 7), unlike the run and review caps. The run's allowance is already the smaller of the two. Also, the Settings page cannot change this cap, so it would otherwise refuse any monthly limit below $3.00. Say if you would rather have the check, or the cap on the Settings page.
 - **The implementer's output limit stays 3,000 tokens per turn** (item 1), shared with every agent. A larger proposal fails loudly and asks for a smaller ticket. Decide after the first real runs whether to give the implementer its own higher limit, which costs more per turn.

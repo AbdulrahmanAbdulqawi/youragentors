@@ -158,7 +158,8 @@ test("only the listed files write files", () => {
       new RegExp(String.raw`\b(?:require|import)\s*\(\s*${fs}`), // require("fs"), import("node:fs")
     ],
     allowed: {
-      "src/cli.ts": "saves reviews to reviews/ and golden-set results to golden/results/, both in DevCrew's own folder",
+      "src/cli.ts":
+        "saves reviews to reviews/, proposals to proposals/ and golden-set results to golden/results/, all in DevCrew's own folder",
       "src/config.ts":
         "the Settings page saves the spending and confidence limits to .env (to a temporary file first, then renamed into place)",
       "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",

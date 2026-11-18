@@ -79,13 +79,15 @@ export interface Proposal {
  * Builds the proposal from the new contents of each file it touches (the
  * accepted edits, from checkEdits), hands it to `use`, and removes the
  * scratch repository afterwards. A file keeps the mode it has at the base;
- * a new file is a plain file (100644).
+ * a new file is a plain file (100644). The scratch repository is made in
+ * `scratchRoot`, the system temp folder unless a test gives its own.
  */
 export async function withProposal<T>(
   targetRoot: string,
   base: string,
   files: ReadonlyMap<string, string>,
   use: (proposal: Proposal) => Promise<T>,
+  scratchRoot: string = tmpdir(),
 ): Promise<T> {
   if (files.size === 0) throw new ProposalError("No edit was accepted, so there is no change to build.");
   const target = path.resolve(targetRoot);
@@ -97,7 +99,7 @@ export async function withProposal<T>(
   }
   const baseCommit = await resolveCommit(target, base);
 
-  const dir = await mkdtemp(path.join(tmpdir(), SCRATCH_PREFIX));
+  const dir = await mkdtemp(path.join(scratchRoot, SCRATCH_PREFIX));
   try {
     await scratchGit(dir, ["init", "-q"]);
     // Read the target's objects from where they are; new objects go to the scratch repository.

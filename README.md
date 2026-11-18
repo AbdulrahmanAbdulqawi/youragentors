@@ -115,6 +115,12 @@ There is a second set for a large repository, [golden/reelhub.json](golden/reelh
 npm run devcrew -- golden golden/reelhub.json
 ```
 
+Propose a change from a spec: a ticket, the files the change may touch and the checks that say it is done (see [v2 design](#v2-design-the-implementer), and [specs/unknown-coupon.json](specs/unknown-coupon.json) for an example). The repository is only read. The implementer proposes edits, DevCrew checks and builds them in a scratch repository, runs the spec's checks and has the review crew review the result. Everything goes to `proposals/`, and DevCrew prints the `git apply` command for you to run if you agree. `--plan-only` stops before any model call. The cap is `DEVCREW_MAX_USD_PER_IMPLEMENT` (default $3.00), half for the implementer and half for the review.
+
+```bash
+node src/cli.ts implement ../shop --base main --spec specs/unknown-coupon.json
+```
+
 ### The screen
 
 `node src/cli.ts serve` opens a local page at http://localhost:4400 that does the review work without the command line:
@@ -243,7 +249,7 @@ node src/cli.ts review-golden golden/reelhub-review.json
 
 ## v2 design: the implementer
 
-> Not built yet. This describes what the [v2 checklist](PROGRESS.md#v2-checklist) builds, and each part names the item that builds it.
+> Partly built. The [v2 checklist](PROGRESS.md#v2-checklist) builds this, and each part below names its item. Items 1 to 7 are built: `implement` works end to end in tests with a fake model, but has not run against a real model yet. Items 8 (`implement-spec`) and 9 (the golden set) are not built yet.
 
 The implementer turns a ticket into a suggested change, and has that change checked before a person sees it. It suggests; a person decides, and applies the change if they agree with it.
 

@@ -18,7 +18,7 @@ const key = "sk-ant-test-0000000000001234";
 test("applies defaults when only the API key is set", () => {
   const config = parseConfig({ ANTHROPIC_API_KEY: key });
   assert.equal(config.model, "claude-opus-5-5");
-  assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20, maxUsdPerReview: 2 });
+  assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20, maxUsdPerReview: 2, maxUsdPerImplement: 3 });
   assert.equal(config.databaseUrl, "postgres://devcrew:devcrew@localhost:5434/devcrew");
   assert.equal(config.langfuse, undefined);
   assert.deepEqual(config.retrieval, { topK: 10, minSimilarity: 0.8, maxSearches: 3 });
