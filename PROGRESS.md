@@ -600,6 +600,19 @@ Asked for by Abdulrahman. He chose a PR button gated by a typed yes, and all thr
   - No page errors. No sideways scrolling at 390 px on any page.
 - 200/200 DevCrew tests, typecheck clean.
 
+#### Small fixes from the real runs (2026-11-18)
+
+Four commits on `claude/small-fixes`:
+
+- **A spec may have a short `title`** (at most 72 characters) for its pull request (`f540825`). The spec writer is asked for one, `open-pr` and the screen use it, and a spec without one still works. Two real drafts of the coupon ticket gave "Charge the full price for an unknown coupon", and both drafts' checks scored 4/4 on the four fixture copies ($0.04 and $0.03).
+- **The PR description names the pushed commit**, not the scratch commit the reviewers read (`2cb9acd`).
+- **`implement-spec` prints its tool calls, tokens and cost** (`638b7f5`).
+- **`implement-golden` keeps each case's patch and refused edits** in `golden/results/` (`a9c1a70`).
+
+Not done, on purpose: making a real model trigger the code refusal of a CI edit. The model refuses earlier, by its prompt, and no golden case can make it try reliably. The code path is covered by tests with a fake model.
+
+201/201 tests, typecheck clean.
+
 #### Open decisions
 
 1. **Push.** Done: the branch was fast-forwarded into `main` at `aaf19ce` on 2026-11-18. Whether to delete `claude/lucid-rubin-cqig3o` is open.
