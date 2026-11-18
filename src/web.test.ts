@@ -9,8 +9,10 @@ import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import type { CallModel } from "./agent.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import type { Embedder } from "./embed.ts";
 import { runProgram, type Runner } from "./open-pr.ts";
 import { createApp, refusal, type ReviewRow, reviewView } from "./web.ts";
 
@@ -173,6 +175,10 @@ const openPrRunner: Runner = async (program, args, opts) => {
   return runProgram(program, args.map((a) => (a === GITHUB_URL ? bare : a)), opts);
 };
 
+let model: CallModel = async () => {
+  throw new Error("no model call in these tests");
+};
+
 before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
@@ -180,12 +186,9 @@ before(async () => {
     {
       db,
       config: parseConfig({ DATABASE_URL: "postgres://unused", DEVCREW_AUTH: "subscription" }),
-      callModel: async () => {
-        throw new Error("no model call in these tests");
-      },
-      loadEmbedder: async () => {
-        throw new Error("no embedder in these tests");
-      },
+      // No model call unless a test puts a fake one here; the embedder is never used (no fake model searches).
+      callModel: (request) => model(request),
+      loadEmbedder: async () => ({}) as Embedder,
       staticDir: path.join(import.meta.dirname, "..", "web"),
       envFile,
       proposalsDir,
@@ -423,4 +426,77 @@ test("a project's test setup is set from the screen, checked like the command li
   assert.equal(JSON.parse((await set({ clear: true })).text).tests, null);
   assert.equal((await set({ clear: true }, "nope")).status, 404);
   assert.equal((await call("POST", "/api/projects/shop/tests", { body: { clear: true } })).status, 403, "only from this page");
+});
+
+test("a request becomes a plan on the screen; approved specs run and each writes its own proposal", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const specOf = (n: number, after: number[] = []) => ({
+    title: `Set a to ${n}`,
+    goal: `a is ${n}.`,
+    files: ["a.js"],
+    checks: [{ id: `is-${n}`, file: "a.js", pattern: `= ${n};`, must: "match", why: "the request" }],
+    forYou: [],
+    after,
+  });
+  const calls: string[] = [];
+  model = async (request) => {
+    const usage = { inputTokens: 100, outputTokens: 50, apiDurationMs: 10, costUsd: 0.01 };
+    if (/You are the planner/.test(request.system)) {
+      calls.push("planner");
+      return { ...usage, text: JSON.stringify({ specs: [specOf(2), specOf(3, [1])], notes: "Two steps." }) };
+    }
+    if (/You are the implementer/.test(request.system)) {
+      const n = /Goal: a is (\d)\./.exec(request.user)![1];
+      calls.push(`implementer ${n}`);
+      return { ...usage, text: JSON.stringify({ edits: [{ file: "a.js", find: "= 1;", replace: `= ${n};` }], handoff: `Set a to ${n}.` }) };
+    }
+    calls.push("reviewer");
+    return { ...usage, text: '{"findings": []}' };
+  };
+  const waitFor = async (id: string) => {
+    for (;;) {
+      const job = JSON.parse((await call("GET", `/api/jobs/${id}`)).text);
+      if (job.state !== "running") return job;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  try {
+    // 1. The request becomes a plan, kept in its job.
+    const started = await call("POST", "/api/plans", { origin, body: { project: "shop", base: "main", request: "Set a to 2, then to 3." } });
+    assert.equal(started.status, 200, started.text);
+    const planned = await waitFor(JSON.parse(started.text).id);
+    assert.equal(planned.state, "done", planned.message);
+    assert.deepEqual(planned.plan.specs.map((s: { number: number; after: number[] }) => [s.number, s.after]), [[1, []], [2, [1]]]);
+    assert.equal(planned.plan.specs[0].spec.ticket, "Set a to 2, then to 3.", "the request as received");
+    assert.deepEqual(calls, ["planner"]);
+
+    // 2. A draft is refused; nothing runs until every spec sent is approved and valid.
+    const run = (specs: unknown) => call("POST", "/api/plans/run", { origin, body: { project: "shop", base: "main", specs } });
+    const approved = { name: "spec-1", spec: planned.plan.specs[0].spec };
+    const draft = await run([approved, { name: "spec-2", spec: { draft: "x", ...planned.plan.specs[1].spec } }]);
+    assert.equal(draft.status, 400);
+    assert.match(JSON.parse(draft.text).error, /spec-2[\s\S]*still a draft/);
+    assert.equal((await run([])).status, 400);
+    assert.equal((await run(Array(7).fill(approved))).status, 400);
+    assert.deepEqual(calls, ["planner"], "nothing ran");
+
+    // 3. Approved specs run, each writing its own proposal.
+    const other = { name: "spec-9", spec: { ...planned.plan.specs[0].spec, goal: "a is 3.", checks: [{ id: "is-3", file: "a.js", pattern: "= 3;", must: "match", why: "x" }] } };
+    const ran = await run([approved, other]);
+    assert.equal(ran.status, 200, ran.text);
+    const done = await waitFor(JSON.parse(ran.text).id);
+    assert.equal(done.state, "done", done.message);
+    assert.deepEqual(done.results.map((r: { name: string; status: string }) => [r.name, r.status]), [["spec-1", "ready"], ["spec-9", "ready"]]);
+    assert.equal(new Set(done.results.map((r: { proposalId: string }) => r.proposalId)).size, 2, "two proposals");
+    for (const r of done.results) {
+      const read = JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(r.proposalId)}`)).text);
+      assert.match(read.patch, /^\+const a = [23];$/m);
+    }
+    assert.match(done.message, /^2 of 2 ready, \$0\.\d\d of \$8\.00 spent\.$/);
+    assert.equal(calls.filter((c) => c.startsWith("implementer")).length, 2);
+  } finally {
+    model = async () => {
+      throw new Error("no model call in these tests");
+    };
+  }
 });

@@ -258,8 +258,10 @@ async function jobView(id) {
     title.textContent = job.kind === "review" ? "The reviewers are reading your change."
       : job.kind === "pr" ? "Opening a draft pull request."
         : job.kind === "spec" ? "Drafting the spec."
-          : job.kind === "implement" ? "Writing and checking the change."
-            : `Reading ${job.project}.`;
+          : job.kind === "plan" ? "Splitting the request into a plan."
+            : job.kind === "plan-run" ? "Writing and checking the approved specs."
+              : job.kind === "implement" ? "Writing and checking the change."
+                : `Reading ${job.project}.`;
     message.textContent = job.message;
     if (job.state === "running") return void setTimeout(poll, 1500);
     if (job.kind === "pr") {
@@ -278,11 +280,13 @@ async function jobView(id) {
     }
     if (job.state === "done" && job.kind === "review" && job.reviewId) return void (location.hash = `#/review/${job.reviewId}`);
     if (job.state === "done" && job.kind === "spec") return void (location.hash = `#/implement/new/${job.id}`);
+    if (job.state === "done" && job.kind === "plan") return void (location.hash = `#/implement/plan/${job.id}`);
+    if (job.state === "done" && job.kind === "plan-run") return void (location.hash = `#/implement/runs/${job.id}`);
     if (job.state === "done" && job.kind === "implement" && job.proposalId) return void (location.hash = `#/proposal/${encodeURIComponent(job.proposalId)}`);
     if (job.state === "done") return void (location.hash = "#/projects");
     title.textContent = "That did not work.";
     main.querySelector(".bar")?.remove();
-    fill(extra, h("a", { class: "btn", href: job.kind === "review" ? "#/review" : job.kind === "spec" || job.kind === "implement" ? "#/implement/new" : "#/projects" }, "Go back"));
+    fill(extra, h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back"));
   }
   poll();
   return [side, main];
@@ -739,6 +743,18 @@ async function newChangeView() {
   const status = h("div", { role: "status" });
   const draft = h("button", { class: "btn primary big", type: "button" }, "Draft a spec");
   const own = h("button", { class: "linkbtn", type: "button" }, "Write the spec myself");
+  const split = h("button", { class: "btn", type: "button" }, "Split into a plan");
+  split.addEventListener("click", async () => {
+    if (!ticket.value.trim()) return fill(status, h("div", { class: "notice" }, "Write the request first."));
+    split.disabled = true;
+    try {
+      const job = await api("/api/plans", { project: project.value, base: base.value, request: ticket.value });
+      location.hash = `#/job/${job.id}`;
+    } catch (error) {
+      fill(status, failure(error));
+      split.disabled = false;
+    }
+  });
 
   async function loadBranches() {
     fill(base);
@@ -775,8 +791,8 @@ async function newChangeView() {
         h("div", { class: "field" }, h("label", { for: "n-base" }, "Starting from"), base)),
       h("div", { class: "field" }, h("label", { for: "n-ticket" }, "The ticket"), ticket)),
     status,
-    h("div", { class: "row" }, draft, own),
-    h("p", { class: "small muted" }, "Drafting a spec is one short model call (usually a few cents), inside your per-run limit. Nothing is written to your project."))];
+    h("div", { class: "row" }, draft, split, own),
+    h("p", { class: "small muted" }, "Drafting a spec is one short model call (usually a few cents), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project."))];
 }
 
 /** Step 2: the spec, editable. Opens from a finished spec job, or from "write it myself". */
@@ -790,7 +806,7 @@ function showEditor(state) {
   editorView(state).then((content) => fill(view, ...content));
 }
 
-async function editorView({ project, base, spec, notes, removed }) {
+async function editorView({ project, base, spec, notes, removed, onApprove, backTo }) {
   const title = h("input", { id: "e-title", type: "text", maxlength: 72, value: spec.title ?? "", placeholder: "Reject a blank team member name" });
   const goal = h("textarea", { id: "e-goal", rows: 3 }, spec.goal);
   const files = h("textarea", { id: "e-files", rows: 3, spellcheck: "false", class: "mono" }, spec.files.join("\n"));
@@ -831,13 +847,15 @@ async function editorView({ project, base, spec, notes, removed }) {
   for (const c of spec.checks) checkCard(c);
   for (const el of [title, goal, files, forYou]) el.addEventListener("input", changed);
 
-  const approve = h("button", { class: "btn primary big", type: "button" }, "Approve and see the cost");
+  const approve = h("button", { class: "btn primary big", type: "button" }, onApprove ? "Approve this spec" : "Approve and see the cost");
   approve.addEventListener("click", async () => {
     approve.disabled = true;
     fill(plan, h("p", { class: "muted" }, "Checking the spec and planning the run…"));
     const approved = current();
     try {
       const p = await api("/api/implement/plan", { project, base, spec: approved });
+      // In a plan, approving only checks the spec and keeps it; the plan's page runs the approved ones together.
+      if (onApprove) return void onApprove(approved, p);
       const run = h("button", { class: "btn primary big", type: "button" }, "Run the implementer");
       run.addEventListener("click", async () => {
         run.disabled = true;
@@ -872,6 +890,7 @@ async function editorView({ project, base, spec, notes, removed }) {
     h("div", { class: "push small muted" }, "Approving takes the draft mark off. Nothing runs until you press Run."));
 
   return [side, h("section", { class: "main" },
+    backTo && h("div", {}, h("a", { class: "linkbtn", href: backTo }, "Back to the plan")),
     h("h2", { class: "title" }, "The spec"),
     h("div", { class: "form wide" },
       h("div", { class: "field" }, h("span", { class: "label" }, "The ticket, as received"), h("p", { class: "quote" }, spec.ticket)),
@@ -883,6 +902,100 @@ async function editorView({ project, base, spec, notes, removed }) {
       h("div", { class: "field" }, h("label", { for: "e-foryou" }, "For you to check by hand afterwards, one per line"), forYou)),
     plan,
     h("div", { class: "row" }, approve))];
+}
+
+/** Plans being edited on this page: the specs as edited so far and which are approved, by plan job. */
+const plans = new Map();
+
+/** A plan: its draft specs in order; each is read, edited and approved on its own, then the approved ones run together. */
+async function planView(jobId) {
+  const job = await api(`/api/jobs/${jobId}`);
+  if (job.kind !== "plan" || !job.plan) throw new Error("This plan is no longer here. Split the request again from Implement.");
+  const { project, base, notes, shared } = job.plan;
+  if (!plans.has(jobId)) plans.set(jobId, { specs: job.plan.specs.map((s) => ({ ...s })), approved: new Map() });
+  const state = plans.get(jobId);
+  const here = `#/implement/plan/${jobId}`;
+  const status = h("div", { role: "status" });
+
+  const card = (s) => {
+    const approved = state.approved.get(s.number);
+    const waits = s.after.length > 0;
+    const edit = h("button", { class: approved ? "btn" : "btn primary", type: "button" }, approved ? "Read again" : "Read, edit and approve");
+    edit.addEventListener("click", () =>
+      showEditor({
+        project, base, spec: s.spec, notes: "", removed: s.removed, backTo: here,
+        onApprove: (spec, cost) => {
+          s.spec = spec;
+          state.approved.set(s.number, cost);
+          location.hash === here ? route() : (location.hash = here);
+        },
+      }));
+    const unapprove = approved && h("button", { class: "linkbtn", type: "button", onclick: () => { state.approved.delete(s.number); route(); } }, "Take the approval back");
+    return h("div", { class: "card spec-card" },
+      h("div", { class: "row between" },
+        h("strong", {}, `${s.number}. ${s.spec.title ?? s.spec.goal}`),
+        h("span", { class: `tag ${approved ? "ok" : ""}` }, approved ? "Approved" : waits ? `Waits for spec ${s.after.join(", ")}` : "Draft")),
+      h("p", { class: "body" }, s.spec.goal),
+      h("p", { class: "small mono" }, s.spec.files.join(" · ")),
+      s.removed.length > 0 && h("p", { class: "small muted" }, "DevCrew removed: ", s.removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
+      waits
+        ? h("p", { class: "small muted" }, `Every proposal starts from ${base}, so this one runs after spec ${s.after.join(", ")} is merged: split the request again then, or write it as its own change.`)
+        : h("div", { class: "row" }, edit, unapprove),
+      approved && h("p", { class: "small muted" }, `Costs at most ${money(approved.allowanceUsd)} on its own.`));
+  };
+
+  const ready = state.specs.filter((s) => state.approved.has(s.number));
+  const run = h("button", { class: "btn primary big", type: "button", disabled: ready.length === 0 },
+    ready.length === 0 ? "Approve a spec to run it" : `Run ${plural(ready.length, "approved spec")}`);
+  run.addEventListener("click", async () => {
+    run.disabled = true;
+    try {
+      const started = await api("/api/plans/run", { project, base, specs: ready.map((s) => ({ name: `spec-${s.number}`, spec: s.spec })) });
+      location.hash = `#/job/${started.id}`;
+    } catch (error) {
+      fill(status, h("div", { class: "notice bad", role: "alert" }, error.message.split("\n").map((l) => h("div", {}, l))));
+      run.disabled = false;
+    }
+  });
+
+  const side = h("section", { class: "side" },
+    h("div", {},
+      h("div", { class: "kicker" }, `${project} · starting from ${base}`),
+      h("h1", { class: "display" }, "Check the plan."),
+      h("p", { class: "lede" }, "Each spec is its own change, with its own proposal and its own pull request. Read and approve the ones you want.")),
+    notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the planner"), h("div", { class: "v notes" }, withCode(notes))),
+    shared.length > 0 && h("div", { class: "notice" }, "Specs that allow the same file cannot both be merged cleanly: ",
+      shared.map((x) => `${x.entry} (specs ${x.specs.join(", ")})`).join("; ")),
+    h("div", { class: "push small muted" }, "Approved specs run two at a time, under your per-plan limit. Nothing is applied to your project."));
+  return [side, h("section", { class: "main" },
+    h("h2", { class: "title" }, plural(state.specs.length, "spec")),
+    h("div", { class: "field" }, h("span", { class: "label" }, "The request, as received"), h("p", { class: "quote" }, state.specs[0]?.spec.ticket ?? "")),
+    ...state.specs.map(card),
+    status,
+    h("div", { class: "row" }, run))];
+}
+
+/** What running a plan's approved specs gave: one proposal each. */
+async function planRunView(jobId) {
+  const job = await api(`/api/jobs/${jobId}`);
+  if (job.kind !== "plan-run" || !job.results) throw new Error("These results are no longer here. Find the proposals under Implement.");
+  const side = h("section", { class: "side" },
+    h("div", {},
+      h("div", { class: "kicker" }, job.project),
+      h("h1", { class: "display" }, "The proposals."),
+      h("p", { class: "lede" }, job.message)),
+    h("div", { class: "push small muted" }, "Open each one to read it; a ready one can become its own draft pull request."));
+  const row = (r) => h("div", { class: "card spec-card" },
+    h("div", { class: "row between" },
+      h("strong", {}, r.name),
+      h("span", { class: `tag ${r.status === "ready" ? "ok" : ""}` }, r.status ?? r.state)),
+    h("p", { class: "body" }, r.headline),
+    h("div", { class: "row" },
+      r.proposalId && h("a", { class: "btn primary", href: `#/proposal/${encodeURIComponent(r.proposalId)}` }, "Open the proposal"),
+      h("span", { class: "small muted" }, money(r.costUsd))));
+  return [side, h("section", { class: "main" },
+    h("h2", { class: "title" }, `${money(job.spentUsd ?? 0)} of ${money(job.totalUsd ?? 0)} spent`),
+    ...job.results.map(row))];
 }
 
 const TEST_VERDICT = {
@@ -1021,6 +1134,8 @@ async function route() {
     if (section === "projects") content = await projectsView();
     else if (section === "history") content = await historyView();
     else if (section === "settings") content = await settingsView();
+    else if (section === "implement" && id === "plan" && sub) content = await planView(sub);
+    else if (section === "implement" && id === "runs" && sub) content = await planRunView(sub);
     else if (section === "implement" && id === "new" && sub) content = await specJobView(sub);
     else if (section === "implement" && id === "new") content = await newChangeView();
     else if (section === "implement") content = await proposalsView();

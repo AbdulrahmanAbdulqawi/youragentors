@@ -36,6 +36,8 @@ import type { Finding, ReviewerResult } from "./reviewer.ts";
 import { type Issue, renderReview, synthesize } from "./synthesize.ts";
 import { parseSpec, type Spec, SpecError } from "./spec.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
+import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
+import { runPlanSpecs } from "./plan-run.ts";
 import type { ReviewTracer } from "./trace.ts";
 
 
@@ -158,7 +160,7 @@ export function reviewView(row: ReviewRow, minConfidence: number, decisions: Rec
 
 interface Job {
   id: string;
-  kind: "review" | "refresh" | "pr" | "spec" | "implement";
+  kind: "review" | "refresh" | "pr" | "spec" | "implement" | "plan" | "plan-run";
   project: string;
   state: "running" | "done" | "failed";
   /** One line for the person: what is happening, or what went wrong. */
@@ -172,6 +174,19 @@ interface Job {
   branch?: string;
   /** For a spec job: the draft to read and edit, with the base it was drafted at. */
   draft?: { project: string; base: string; spec: Spec; notes: string; removed: { entry: string; reason: string }[] };
+  /** For a plan job: the drafted specs, in order, for the person to edit and approve one by one. */
+  plan?: {
+    project: string;
+    base: string;
+    specs: { number: number; after: number[]; spec: Spec; removed: { entry: string; reason: string }[] }[];
+    shared: { entry: string; specs: number[] }[];
+    notes: string;
+  };
+  /** For a plan-run job: each approved spec's result, with its proposal once saved. */
+  results?: { name: string; state: string; status?: string; headline: string; proposalId?: string; costUsd: number }[];
+  /** For a plan-run job: what the plan spent, of its total. */
+  spentUsd?: number;
+  totalUsd?: number;
 }
 
 const json = (response: ServerResponse, status: number, body: unknown): void => {
@@ -627,6 +642,94 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           const draft = await writeSpecDraft({ db, config, callModel: deps.callModel, tools }, ticket, prepared, { repoRoot: root, base, baseCommit });
           job.draft = { project: name, base, spec: draft.spec, notes: draft.notes, removed: draft.removed };
           job.message = "The draft is ready for you to read and edit.";
+        });
+      },
+    },
+    {
+      // Splits a larger request into draft specs: one model call, read-only tools. The plan stays in the job.
+      method: "POST",
+      pattern: /^\/api\/plans$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const ask = longText(body, "request", 8000);
+        const { name, root } = await project(text(body, "project"));
+        const base = ref(body, "base");
+        const baseCommit = await resolveCommit(root, base);
+        // Planned before the job starts, so a request over the budget is refused with nothing spent.
+        const prepared = await preparePlanner({ db, config, toolNames: ["read_file", "search"] }, ask, root, baseCommit);
+        return start("plan", name, "The planner is reading the request and the project.", async (job) => {
+          const tools = [
+            baseReadFileTool(root, baseCommit, prepared.boundary),
+            indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
+          ];
+          const draft = await writePlanDraft({ db, config, callModel: deps.callModel, tools }, ask, prepared, { repoRoot: root, base, baseCommit });
+          job.plan = {
+            project: name,
+            base,
+            specs: draft.specs.map((p) => ({ number: p.number, after: p.after, spec: p.spec, removed: p.removed })),
+            shared: draft.shared,
+            notes: draft.notes,
+          };
+          job.message = `The plan is ready: ${draft.specs.length} draft spec${draft.specs.length === 1 ? "" : "s"} for you to read, edit and approve.`;
+        });
+      },
+    },
+    {
+      // Runs the specs the person approved, two at a time under DEVCREW_MAX_USD_PER_PLAN; each writes its own proposal.
+      method: "POST",
+      pattern: /^\/api\/plans\/run$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const { name, root } = await project(text(body, "project"));
+        const base = ref(body, "base");
+        await resolveCommit(root, base);
+        if (!Array.isArray(body.specs) || body.specs.length === 0 || body.specs.length > MAX_PLAN_SPECS) {
+          throw new HttpError(400, `Send between 1 and ${MAX_PLAN_SPECS} approved specs.`);
+        }
+        // Each must be approved (no draft line) and valid; all are checked before anything runs.
+        const items = (body.specs as unknown[]).map((s, i) => {
+          const named = (s ?? {}) as { name?: unknown; spec?: unknown };
+          const label = typeof named.name === "string" && /^spec-\d+$/.test(named.name) ? named.name : `spec-${i + 1}`;
+          return { name: label, spec: parseSpec(named.spec, `The ${label}`) };
+        });
+        const testSetup = await getProjectTests(db, name);
+        return start("plan-run", name, `Implementing ${items.length} approved spec${items.length === 1 ? "" : "s"}, two at a time.`, async (job) => {
+          job.results = [];
+          const result = await runPlanSpecs(
+            {
+              db,
+              config,
+              callModel: deps.callModel,
+              index: { repo: name, embed: await embed() },
+              tests: testSetup && { setup: testSetup, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) },
+              repoPath: root,
+              base,
+              log: (line) => (job.message = line),
+              save: async (item, planned, outcome) => {
+                // Two runs can end in the same millisecond: the folder name is then taken, so try the next one.
+                for (let ms = 0; ; ms++) {
+                  try {
+                    const files = proposalFiles(config, item.spec, planned, outcome);
+                    return (await saveProposal(proposalsDir, name, planned.baseCommit, files, new Date(Date.now() + ms))).id;
+                  } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== "EEXIST" || ms >= 5) throw error;
+                  }
+                }
+              },
+            },
+            items,
+          );
+          job.results = result.items.map((r) =>
+            r.state === "done"
+              ? { name: r.name, state: r.state, status: r.outcome.status, headline: r.outcome.headline, proposalId: r.folder, costUsd: r.outcome.costUsd }
+              : r.state === "error"
+                ? { name: r.name, state: r.state, headline: r.error, costUsd: r.costUsd }
+                : { name: r.name, state: r.state, headline: r.reason, costUsd: 0 },
+          );
+          job.spentUsd = result.spentUsd;
+          job.totalUsd = result.totalUsd;
+          const ready = result.items.filter((r) => r.state === "done" && r.outcome.status === "ready").length;
+          job.message = `${ready} of ${items.length} ready, $${result.spentUsd.toFixed(2)} of $${result.totalUsd.toFixed(2)} spent.`;
         });
       },
     },

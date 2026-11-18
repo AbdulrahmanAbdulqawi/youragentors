@@ -268,3 +268,10 @@ code.inline.cmd { display: block; padding: 10px 12px; font-size: 13px; overflow-
   .title { font-size: 28px; }
 }
 .fix .v.notes { font-size: 15px; }
+
+/* Plans: one card per spec, and per result (v3 3.3). */
+.row.between { justify-content: space-between; flex-wrap: nowrap; }
+.row.between > strong { min-width: 0; overflow-wrap: anywhere; }
+.card.spec-card { padding: 20px 22px; gap: 10px; }
+.card.spec-card .mono { overflow-wrap: anywhere; }
+.tag.ok { background: #dcf3e6; color: var(--good); }
