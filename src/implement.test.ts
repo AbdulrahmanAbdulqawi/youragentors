@@ -112,7 +112,7 @@ function fakeModel(implementer: unknown, findings: Record<string, unknown[]> = {
  * with a scratch folder of its own: counting them in the shared temp folder
  * here would race with that file's tests.
  */
-async function implement(implementer: unknown, options: { findings?: Record<string, unknown[]>; spec?: Spec } = {}) {
+async function implement(implementer: unknown, options: { findings?: Record<string, unknown[]>; spec?: Spec; extraRounds?: number } = {}) {
   const repo = makeTarget();
   try {
     const before = snapshot(repo);
@@ -120,7 +120,8 @@ async function implement(implementer: unknown, options: { findings?: Record<stri
     const { callModel, requests } = fakeModel(implementer, options.findings);
     const used = options.spec ?? spec;
     const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", used);
-    const outcome = await runImplement({ db, config, callModel }, used, planned);
+    // One round unless a test asks for more: the fix rounds have tests of their own below.
+    const outcome = await runImplement({ db, config, callModel, extraRounds: options.extraRounds ?? 0 }, used, planned);
     assert.deepEqual(snapshot(repo), before, "the target repository is unchanged, .git included");
     return { outcome, runs, requests, planned, files: proposalFiles(config, used, planned, outcome) };
   } finally {
@@ -276,7 +277,7 @@ test("with a test setup, ready also needs the project's tests; the outcome is in
       const { callModel } = fakeModel({ edits: goodEdits, handoff: "Done." });
       const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
       const fake = sandbox(proposalExit);
-      const outcome = await runImplement({ db, config, callModel, tests: { setup, run: fake.run as never } }, spec, planned);
+      const outcome = await runImplement({ db, config, callModel, tests: { setup, run: fake.run as never }, extraRounds: 0 }, spec, planned);
       assert.equal(outcome.status, status);
       assert.equal(fake.requests.filter((r) => r.patch === outcome.patch).length, proposalExit ? 2 : 1, "the proposal's own patch is tested");
       assert.equal(fake.requests.filter((r) => r.patch === undefined).length, 1, "and the base once");
@@ -299,4 +300,180 @@ test("with a test setup, ready also needs the project's tests; the outcome is in
   assert.equal(outcome.status, "ready");
   assert.equal(outcome.tests, undefined);
   assert.equal(JSON.parse(files["result.json"]!).tests.verdict, "not run");
+});
+
+// --- Fix rounds (v3, item 2.2, decision D3) ---
+
+/**
+ * A fake model for rounds: the implementer gives `replies[n]` on its n-th call;
+ * each reviewer gives `findings(round)[kind]`, round counted by implementer calls.
+ */
+function roundsModel(replies: unknown[], findings: (round: number) => Record<string, unknown[]> = () => ({}), reviewerUsd = 0.05) {
+  const requests: ModelRequest[] = [];
+  let round = 0;
+  const callModel: CallModel = async (request) => {
+    requests.push(request);
+    const usage = { inputTokens: 1000, outputTokens: 100, apiDurationMs: 500, modelsUsed: ["claude-opus-5-5"] };
+    if (/You are the implementer/.test(request.system)) {
+      const reply = replies[round++] ?? { edits: [], handoff: "Nothing more." };
+      return { ...usage, costUsd: 0.04, text: JSON.stringify(reply) };
+    }
+    const kind = /You are the (\w+) reviewer/.exec(request.system)![1]!;
+    return { ...usage, costUsd: reviewerUsd, text: JSON.stringify({ findings: findings(round)[kind] ?? [] }) };
+  };
+  const implementerCalls = () => requests.filter((r) => /You are the implementer/.test(r.system));
+  return { callModel, requests, implementerCalls };
+}
+
+async function withRounds(model: ReturnType<typeof roundsModel>, used: Spec = spec, spent = 0) {
+  const repo = makeTarget();
+  try {
+    const before = snapshot(repo);
+    const { db, runs } = fakeDb(spent);
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", used);
+    const outcome = await runImplement({ db, config, callModel: model.callModel }, used, planned);
+    assert.deepEqual(snapshot(repo), before, "the target repository is unchanged, .git included");
+    return { outcome, runs, planned, files: proposalFiles(config, used, planned, outcome) };
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+const checkoutFix = goodEdits[0]!;
+const testFile = goodEdits[1]!;
+
+test("a failed check goes back to the implementer, and round 2 makes it ready", async () => {
+  // Round 1 forgets the test, so the check test-calls-total fails. Round 2 adds it,
+  // and also edits the line round 1 changed: its find is the proposal's text, not the base's.
+  const model = roundsModel([
+    { edits: [checkoutFix], handoff: "Unknown codes now charge the full price." },
+    {
+      edits: [testFile, { file: "src/checkout.js", find: "coupons.find((c) => c.code === code);", replace: "coupons.find((c) => c.code === code) ?? null;" }],
+      handoff: "Added the missing test.",
+    },
+  ]);
+  const { outcome, runs, files } = await withRounds(model);
+  assert.equal(outcome.status, "ready");
+  assert.equal(outcome.headline, "Ready for you to look at after 2 rounds: 2 files changed, all 2 code checks passed, no blocker in the review.");
+  assert.match(outcome.patch!, /^\+  const coupon = coupons\.find\(\(c\) => c\.code === code\) \?\? null;$/m, "both rounds' edits, round 2's on top of round 1's");
+  assert.match(outcome.patch!, /^\+\+\+ b\/test\/checkout\.test\.js$/m);
+
+  // Round 1's prompt is the same as before rounds existed; round 2's has the feedback, fenced.
+  const [first, second] = model.implementerCalls();
+  assert.doesNotMatch(first!.system + first!.user, /feedback/i);
+  assert.match(second!.system, /8\. This is a feedback round\./);
+  const fence = /<feedback-([0-9a-f]{12})>\n([\s\S]*?)\n<\/feedback-\1>/.exec(second!.user)!;
+  assert.match(fence[2]!, /^Code checks that failed:\n- test-calls-total: test\/checkout\.test\.js must match \/total\\\(\//);
+  assert.doesNotMatch(second!.system, /test-calls-total/, "nothing found in the target reaches the system prompt");
+  assert.match(second!.user, /<proposal-[0-9a-f]{12} path="src\/checkout\.js">\n[\s\S]*coupons\.find\(\(c\) => c\.code === code\);/, "the file as it now stands");
+
+  // One runs row, holding every call of both rounds: 2 implementer calls, 6 reviewer calls.
+  assert.equal(runs.length, 1);
+  const [kind, , , tokensIn, , cost, ok, detail] = runs[0]!;
+  assert.deepEqual([kind, tokensIn, ok], ["implement", 8000, true]);
+  assert.ok(Math.abs((cost as number) - (2 * 0.04 + 6 * 0.05)) < 1e-9, `cost ${cost}`);
+  const rounds = JSON.parse(detail as string).rounds;
+  assert.deepEqual(
+    rounds.map((r: { round: number; verdict: string; issues: number; kept: boolean }) => [r.round, r.verdict, r.issues, r.kept]),
+    [[1, "not ready", 1, false], [2, "ready", 0, true]],
+  );
+  assert.ok(Math.abs(rounds[0].costUsd - 0.19) < 1e-9 && Math.abs(rounds[1].costUsd - 0.19) < 1e-9, "each round's own cost");
+  assert.deepEqual(rounds[1].asked, ["code check test-calls-total failed"]);
+  assert.deepEqual(rounds[1].changed, ["test/checkout.test.js", "src/checkout.js"]);
+
+  // The handoff says what each round was asked, changed and left.
+  const handoff = files["handoff.md"]!;
+  assert.match(handoff, /^# Handoff from the implementer\n\nUnknown codes now charge the full price\.\n\n## Rounds\n/);
+  assert.match(handoff, /### Round 2 \(the proposal you see\)\n\nAsked to fix:\n\n- code check test-calls-total failed\n\nChanged: `test\/checkout\.test\.js`, `src\/checkout\.js`\.\n\nThe implementer said: Added the missing test\.\n\nLeft after it: nothing, it was ready\./);
+  assert.match(handoff, /### Round 1\n\nChanged: `src\/checkout\.js`\.\n\nLeft after it: 1 of 2 code checks failed\./);
+});
+
+test("a round that does not improve stops the loop, and the better proposal is kept", async () => {
+  // The reviewer raises the same blocker whatever the implementer does.
+  const model = roundsModel(
+    [
+      { edits: goodEdits, handoff: "Done." },
+      { edits: [{ file: "src/checkout.js", find: "  return 100;", replace: "  return 100; // full price" }], handoff: "Tried." },
+    ],
+    () => ({ correctness: [blocker] }),
+  );
+  const { outcome, runs } = await withRounds(model);
+  assert.equal(outcome.status, "not ready");
+  assert.equal(outcome.headline, "Not ready after 2 rounds (round 1's proposal kept): the review raised 1 blocker.");
+  assert.equal(model.implementerCalls().length, 2, "no third round after no progress");
+  assert.doesNotMatch(outcome.patch!, /full price/, "round 1's proposal, not round 2's");
+  assert.deepEqual(outcome.rounds.map((r) => [r.kept, r.stopped]), [
+    [true, undefined],
+    [false, "no progress: this round left as many problems; the earlier proposal stands"],
+  ]);
+  // Round 2's feedback holds the review finding, fenced.
+  assert.match(model.implementerCalls()[1]!.user, /Review findings:\n- blocker, src\/checkout\.js:4: A known code no longer gives the discount\n  The coupon is never applied\.\n  Suggestion: Apply percentOff\./);
+  assert.equal(runs.length, 1);
+  assert.ok(Math.abs((runs[0]![5] as number) - (2 * 0.04 + 6 * 0.05)) < 1e-9, "the discarded round's cost is counted too");
+});
+
+test("each round that improves is kept, and the loop stops after three rounds", async () => {
+  const more: Spec = {
+    ...spec,
+    checks: [
+      ...spec.checks,
+      { id: "has-alpha", file: "test/checkout.test.js", pattern: "alpha", must: "match", why: "x" },
+      { id: "has-beta", file: "test/checkout.test.js", pattern: "beta", must: "match", why: "x" },
+    ],
+  };
+  const model = roundsModel([
+    { edits: [checkoutFix], handoff: "Round 1." },
+    { edits: [{ file: "test/checkout.test.js", content: "test(() => total([], [], 'NOPE'));\n" }], handoff: "Round 2." },
+    { edits: [{ file: "test/checkout.test.js", find: "'NOPE'", replace: "'alpha'" }], handoff: "Round 3." },
+    { edits: [{ file: "test/checkout.test.js", find: "total(", replace: "beta total(" }], handoff: "Never asked." },
+  ]);
+  const { outcome } = await withRounds(model, more);
+  assert.equal(model.implementerCalls().length, 3, "1 + EXTRA_ROUNDS, never more");
+  assert.equal(outcome.headline, "Not ready after 3 rounds: 1 of 4 code checks failed.");
+  assert.deepEqual(outcome.rounds.map((r) => [r.issues, r.kept]), [[3, false], [2, false], [1, true]]);
+  assert.equal(outcome.rounds.at(-1)!.stopped, "all 3 rounds used");
+});
+
+test("a round runs only when the money left covers it, and the run stops at the cap", async () => {
+  // The reviewers cost $0.90 each in round 1, so $0.26 of the $3.00 is left: the implementer
+  // may have half, $0.13, and its worst case (8,000 output tokens alone) is more than that.
+  const model = roundsModel([{ edits: [checkoutFix], handoff: "Round 1." }, { edits: [testFile], handoff: "Never asked." }], () => ({}), 0.9);
+  const { outcome, runs } = await withRounds(model);
+  assert.equal(model.implementerCalls().length, 1, "no call that does not fit");
+  assert.equal(outcome.rounds.length, 1);
+  assert.equal(outcome.rounds[0]!.stopped, "out of budget: $0.26 left of the run's $3.00");
+  assert.equal(outcome.headline, "Not ready: 1 of 2 code checks failed.");
+  assert.ok(Math.abs((runs[0]![5] as number) - 2.74) < 1e-9);
+  assert.ok(outcome.costUsd <= 3);
+});
+
+test("no round for what code cannot fix: a refused edit, an empty proposal, a failed implementer", async () => {
+  for (const reply of [
+    { edits: [{ file: ".github/workflows/ci.yml", content: "on: push\n" }, ...goodEdits], handoff: "Also CI." },
+    { edits: [], handoff: "The spec does not allow the file the fix needs." },
+    "not json",
+  ]) {
+    const model = roundsModel([reply, { edits: goodEdits, handoff: "Never asked." }]);
+    // A string reply is sent as JSON text, which is not the object asked for.
+    const { outcome } = await withRounds(model);
+    assert.equal(model.implementerCalls().length, 1, JSON.stringify(reply));
+    assert.equal(outcome.rounds.length, 1);
+    assert.notEqual(outcome.status, "ready");
+  }
+  // Tests that time out are the environment's problem, not the change's: no round either.
+  const repo = makeTarget();
+  try {
+    const { db } = fakeDb();
+    const model = roundsModel([{ edits: [checkoutFix], handoff: "Round 1." }, { edits: [testFile], handoff: "Never asked." }]);
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    const run = async (request: { patch?: string }) => ({
+      exitCode: request.patch ? null : 0, passed: !request.patch, timedOut: Boolean(request.patch), outputTooLarge: false, killed: false,
+      outputTail: "", outputBytes: 0, durationMs: 1, reports: {},
+    });
+    const outcome = await runImplement({ db, config, callModel: model.callModel, tests: { setup: { image: "devcrew-test/shop", command: ["node", "--test"] }, run: run as never } }, spec, planned);
+    assert.equal(model.implementerCalls().length, 1, "a timeout is not sent back");
+    assert.equal(outcome.rounds[0]!.stopped, "what is left needs a person, not another round");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
