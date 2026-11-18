@@ -561,6 +561,16 @@ Asked for by Abdulrahman, who chose the scope: a new branch and a draft pull req
   - **The pull request failed, as designed for that case.** `gh pr create` failed because this cloud session blocks GitHub's GraphQL API, which gh uses. `open-pr` stopped with "the branch … was pushed, but the pull request could not be opened" and exit 1.
   - **The draft PR was then opened by hand**, with the session's GitHub tool and the description `open-pr` built: [yemeni-breeze#19](https://github.com/AbdulrahmanAbdulqawi/yemeni-breeze/pull/19). On Abdulrahman's machine, where gh is signed in, `open-pr` does this step itself.
   - **Seen in the description:** the review names the scratch repository's commit (`842993a`), not the pushed one (`c751d0b`). Same change, different commit; worth replacing when the description is built.
+- **Second issue, start to finish** (2026-11-18, same session; the file list and 8,000-token limit in place):
+  - **The bug, found in the code:** the event slug is trimmed and lower-cased when saved, but the duplicate check compared it as typed. Against the unique index, `" MY-EVENT "` when `my-event` exists got **500**, not the 409 "already exists". Confirmed with the new test on the old code: "Expected: Conflict, Actual: InternalServerError". Any text was also accepted as a slug, including an empty one, spaces and slashes.
+  - **Spec draft** ($0.11): correct paths this time, five checks, and one stated assumption (format checked after trimming and lower-casing). Accepted as drafted, draft line deleted.
+  - **`implement`: ready**, $0.255, 40.6 s, 1 tool call, 5,386 output tokens (would not have fit in 3,000).
+    - The change: one `NormalizeSlug` used for the check and for saving, a format rule `^[a-z0-9]+(-[a-z0-9]+)*$` with a 400 message giving `my-event-2026` as an example, on both create and update.
+    - The tests: a new `EventSlugTests.cs` with 9 cases (409 on create and update, 8 bad slugs, one valid).
+    - Review: one fair nit, that the "saved normalized" test never reads the slug back.
+  - **The patch works:** yemeni-breeze's own tests **149/149** with it; with only the new tests, all 9 fail.
+  - **`open-pr`:** pushed `devcrew/when-an-admin-creates-or-edits-an-event-20261118-1200` at `883e343`, identical to the patch, `main` untouched. The PR step failed here as before (no GraphQL from this session). The draft was opened by hand with the description `open-pr` built: [yemeni-breeze#20](https://github.com/AbdulrahmanAbdulqawi/yemeni-breeze/pull/20).
+  - **Seen:** the PR title, the goal's first sentence cut at 72 characters, reads badly ("When an admin creates or edits an event, the server checks for…"). A spec could carry a short title of its own.
 
 #### Open decisions
 
