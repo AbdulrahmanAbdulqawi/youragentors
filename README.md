@@ -309,7 +309,7 @@ Considered and not chosen:
 
 **Validation (items 5 and 7).**
 
-1. Contract checks: each code check runs against the proposed files and passes or fails, with the line that matched. A check on a file the proposal did not touch runs against the base version.
+1. Contract checks: each code check runs against the proposed files and passes or fails, with the line that matched. A check on a file the proposal did not touch runs against the base version, and says so. A check on a file that is in neither fails, even a must-not-match check, because passing it would hide a mistake. CRLF files are checked as LF, so `$` works on them.
 2. The review crew reviews the proposed change exactly as it reviews any change, with `read_file` reading the proposed files.
 
 The result is "Ready for you to look at" when every code check passes, no edit was refused and the review raises no blocker. Otherwise it is "Not ready", with the reasons. Should-fix and nit issues are listed either way.

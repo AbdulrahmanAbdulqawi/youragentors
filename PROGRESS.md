@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 4 done: the proposed change is built as a commit in a scratch repository (`src/proposal.ts`). A test shows the target unchanged byte for byte and the patch applying to the base. 153/153 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 5 done: the contract checks (`src/contract.ts`). 158/158 tests, typecheck clean. Items 1 to 5 needed no model; item 6 is the first that calls one, so its real run waits for Abdulrahman's machine. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
 
-**Next:** item 5 of the [v2 checklist](#v2-checklist), the contract checks.
+**Next:** item 6 of the [v2 checklist](#v2-checklist), the implementer agent (tested with a fake model here).
 
 ## v1 summary: the review crew
 
@@ -520,7 +520,17 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
     - bad refs, a non-repository and an empty change are refused.
   - Checked that the tests can fail: writing one object into the target failed both tests, and skipping the removal failed both.
   - Fixed on the way: closing stdin on every git command gave `EPIPE` under the parallel test run; only `hash-object` gets input now. 153/153 tests on three full runs, typecheck clean. $0.
-- [ ] 5. **Contract checks.** Run the spec's code checks against the proposed files (plain code, no model) and report pass or fail for each, with the line that matched. List the checks for a person as "for you to check". Done when tests cover a pass, a must-not-match failure, a check on a file the proposal did not touch, and a check on a deleted file.
+- [x] 5. **Contract checks.** Run the spec's code checks against the proposed files (plain code, no model) and report pass or fail for each, with the line that matched. List the checks for a person as "for you to check". Done when tests cover a pass, a must-not-match failure, a check on a file the proposal did not touch, and a check on a deleted file.
+  - Done. `runContract` in `src/contract.ts` checks the proposed files, or the base version for a file the proposal did not touch, and says which version it read. Each result is pass or fail, with the first matching line (number and text, cut at 200 characters) and a reason for each failure. The `forYou` checks are passed through. `describeContract` writes one line per check, then "For you to check".
+  - Proposals cannot delete files, so "a deleted file" here is one in neither the proposal nor the base. Its check fails whatever `must` says, as does a file the base reader refuses. CRLF text is matched as LF, so `$` works at line ends.
+  - Tests cover:
+    - a pass, including `^…$` on a CRLF line;
+    - a must-not-match failure naming line 2;
+    - a base-version pass and fail;
+    - a missing file under both `match` and `not match`;
+    - an unreadable file;
+    - the text report.
+  - Checked that the tests can fail: matching CRLF text without converting to LF failed 2 tests, and letting a missing file pass a must-not-match check failed 1. 158/158 tests (5 new), typecheck clean. $0.
 - [ ] 6. **The implementer.** `src/implementer.ts` holds:
   - a fixed system prompt;
   - the spec, the ticket and the files, fenced as untrusted data in the user message;
