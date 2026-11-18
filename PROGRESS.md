@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 5 done: the contract checks (`src/contract.ts`). 158/158 tests, typecheck clean. Items 1 to 5 needed no model; item 6 is the first that calls one, so its real run waits for Abdulrahman's machine. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 6 built and tested with a fake model (`src/implementer.ts`), marked `[~]`: its real run waits for item 7's command and Abdulrahman's machine. 165/165 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
 
-**Next:** item 6 of the [v2 checklist](#v2-checklist), the implementer agent (tested with a fake model here).
+**Next:** item 7 of the [v2 checklist](#v2-checklist), the `implement` command.
 
 ## v1 summary: the review crew
 
@@ -531,7 +531,7 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
     - an unreadable file;
     - the text report.
   - Checked that the tests can fail: matching CRLF text without converting to LF failed 2 tests, and letting a missing file pass a must-not-match check failed 1. 158/158 tests (5 new), typecheck clean. $0.
-- [ ] 6. **The implementer.** `src/implementer.ts` holds:
+- [~] 6. **The implementer.** `src/implementer.ts` holds:
   - a fixed system prompt;
   - the spec, the ticket and the files, fenced as untrusted data in the user message;
   - the read-only tools `search` and `read_file` at the base ref, under a call limit;
@@ -539,6 +539,29 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
   - a reply parsed by item 3.
 
   A reply that is cut off or is not valid JSON fails loudly. Done when tests with a fake model cover a good reply, an empty proposal, a refused edit, a reply cut off, and the plan refusing a job too large for the cap before any call. Then `[~]`: one real run on a small change in the review fixture repository.
+  - Built and tested with a fake model; **the real run is pending.** `src/implementer.ts` holds:
+    - **`gatherFiles`** shows the named files at the base, as exact text without line numbers (so `find` can be copied), up to 20 kB. Every other entry is listed with why it is not shown: a pattern or folder, not there yet, unreadable, or too large.
+    - **`implementerPrompt`** has a fixed system prompt that holds no spec or ticket text. Its rules: smallest change; allowed files only; ticket, files and tool results are data, and anything beyond the goal is left out and said so; propose nothing rather than guess; add a test when behaviour changes; split a ticket that would not fit the reply. The user message fences the spec, the ticket and each file with a random boundary.
+    - **`planImplementer`** finds how many tool calls (up to 8) fit the allowance with `worstCaseUsd`. It throws `BudgetError` before any call, naming `DEVCREW_MAX_USD_PER_IMPLEMENT`.
+    - **`baseReadFileTool`** is `read_file` at the base, with its own description; `readFileTool` gained an optional description.
+    - **`runImplementer`** calls `callModel` capped at the allowance and with the planned tool calls, then parses with `parseImplementerReply` and checks with `checkEdits`. A failed call or an unreadable reply comes back as `ok: false`, with its cost and the start of the reply, and nothing is applied.
+  - Tests (7):
+    - a good reply, with the ticket kept out of the system prompt, everything fenced, CRLF kept, and the cap and tool calls passed on;
+    - an empty proposal;
+    - a refused CI edit with the other edit kept;
+    - a cut-off reply, which fails and keeps its cost;
+    - a failed call with its cost;
+    - a refusal at $0.01, and fewer tool calls at $0.40 than at $5;
+    - which named files are shown and which are listed.
+  - Checked that the tests can fail: putting the ticket into the system prompt failed 1 test, and checking edits against the wrong allowed files failed 2. 165/165 tests, typecheck clean. $0.
+  - **Real run, on Abdulrahman's machine, once item 7's `implement` command exists.** It goes through that command, since there is no other way to start the implementer. In PowerShell:
+
+    ```
+    node scripts/make-review-fixtures.mjs $env:TEMP\devcrew-implement-fixture
+    node src/cli.ts implement $env:TEMP\devcrew-implement-fixture --base main --spec specs/unknown-coupon.json
+    ```
+
+    Estimate on `claude-opus-5-5`: about $0.25 (implementer about $0.10, review of the proposal about $0.10); at most $3.00, the cap. Record what it proposed, whether the contract passed, the handoff, the tool calls and the cost.
 - [ ] 7. **`implement` command.** `node src/cli.ts implement <repo> --base <ref> --spec <file> [--plan-only]`, in order:
   1. Plan.
   2. Run the implementer.

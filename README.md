@@ -273,7 +273,7 @@ node src/cli.ts implement-spec <repo-path> --base <ref> --ticket <file> --out <s
 
 `implement` never writes or changes a spec, and nothing is built from a draft until someone runs `implement` on it. That is the human gate between "what done means" and the code.
 
-**The implementer (item 6).** One agent on the same isolated path as the reviewers: none of the SDK's built-in tools, and no account connectors, skills or plugins. Its system prompt is fixed. The spec, the ticket and the files go in the user message as fenced, untrusted data. It is shown the files the spec names by path, at the base ref, up to 20 kB in all. For anything else it has two read-only tools: `search` over the repository's index, and `read_file` at the base ref. It cannot write, run commands or reach the network.
+**The implementer (item 6).** One agent on the same isolated path as the reviewers: none of the SDK's built-in tools, and no account connectors, skills or plugins. Its system prompt is fixed. The spec, the ticket and the files go in the user message as fenced, untrusted data. It is shown the files the spec names by path, at the base ref, up to 20 kB in all, without line numbers, because `find` must copy their text exactly. For anything else it has two read-only tools: `search` over the repository's index, and `read_file` at the base ref. It cannot write, run commands or reach the network.
 
 Its reply is JSON:
 

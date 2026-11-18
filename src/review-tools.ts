@@ -116,13 +116,17 @@ export async function readFileAtCommit(
   return { text: `${open(last)}\n${body.join("\n")}\n${close}${note}`, ok: true };
 }
 
+/** What a reviewer is told read_file does. */
+const REVIEW_READ_FILE =
+  "Read a file of the repository as it is after the change, with line numbers. Give the path from the repository root, as the diff shows it. Use start_line and end_line to read part of a long file. Read-only.";
+
 /** The read_file tool as the model sees it. */
 export const readFileTool = (
   run: (path: string, startLine?: number, endLine?: number) => Promise<string>,
+  description: string = REVIEW_READ_FILE,
 ): ModelTool => ({
   name: "read_file",
-  description:
-    "Read a file of the repository as it is after the change, with line numbers. Give the path from the repository root, as the diff shows it. Use start_line and end_line to read part of a long file. Read-only.",
+  description,
   input: {
     path: z.string().min(1).max(500),
     start_line: z.number().int().min(1).optional(),
