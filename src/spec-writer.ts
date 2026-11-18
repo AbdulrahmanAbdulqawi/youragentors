@@ -67,7 +67,11 @@ A spec has:
 - "forYou": checks only a person can make, one sentence each, such as how the app should behave.
 
 Rules:
-1. Good checks are ones a correct change passes and a wrong or missing change fails: a test that exercises the case the ticket is about, the new behaviour in the code, and existing behaviour that must not be removed. A check that only says a file exists is not worth having.
+1. Good checks are ones every correct change passes and a wrong or missing change fails. There is usually more than one right way to write a fix, so check what the ticket asks for, not how you would write it:
+   - a test that exercises the case the ticket is about: it calls the code the ticket names, with the ticket's input;
+   - existing code the change must keep: when something stays as it is because other code relies on it, a "match" check on its current line, so a fix in the wrong place fails;
+   - the code itself only for what the ticket names exactly, such as a constant's new value or a new function's name and export.
+   Never require a particular statement or technique (an if, a try/catch, a helper, a variable name) and never forbid the code as it is now, unless the ticket asks for exactly that. A check that only says a file exists is not worth having.
 2. Never list CI configuration, environment files, generated code, binary or lock files in "files"; code removes them anyway.
 3. Keep to what the ticket asks. Do not widen it into refactoring or other features.
 4. If the ticket is unclear, or the repository cannot support it, still write your best draft and say what is unclear in "notes".

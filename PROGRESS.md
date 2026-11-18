@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. **v2, the Implementer, is built and has run against a real model** on branch `claude/lucid-rubin-cqig3o` (16 commits past `main`, on GitHub; the PROGRESS update from the real runs is a local commit, not pushed). Real runs, 2026-11-18, in the cloud `devcrew` environment (Linux, Node 22.23, Postgres 16, API key, `DEVCREW_MAX_USD_PER_MONTH=6`): `implement` on the unknown-coupon spec was ready at $0.097, and its patch applies with the fixture's tests green (8/8); `implement-spec` wrote a draft for $0.039 whose checks would refuse a correct fix; `implement-golden` scored 6/6 twice ($0.285 and $0.289). Items 6, 7 and 9 are `[x]`; item 8 stays `[~]`. Nothing is running. Last result: 184/184 tests, typecheck clean; $0.71 of real API billing in 14 runs. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate and holds only today's $0.71.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. **v2, the Implementer, is built and has run against a real model** on branch `claude/lucid-rubin-cqig3o` (16 commits past `main`, on GitHub; the PROGRESS update from the real runs is a local commit, not pushed). Real runs, 2026-11-18, in the cloud `devcrew` environment (Linux, Node 22.23, Postgres 16, API key, `DEVCREW_MAX_USD_PER_MONTH=6`): `implement` on the unknown-coupon spec was ready at $0.097, and its patch applies with the fixture's tests green (8/8); `implement-spec` first wrote a draft for $0.039 whose checks would refuse a correct fix; after a rule change in its prompt, three new drafts accept both correct fixes (item 8); `implement-golden` scored 6/6 twice ($0.285 and $0.289). Items 6 to 9 are `[x]`. Nothing is running. Last result: 185/185 tests, typecheck clean; $0.84 of real API billing in 18 runs. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate and holds only today's $0.84.
 
-**Next:** decide on the spec writer's checks (item 8's finding), then `npm test` on Windows and the open decisions in [v2 summary](#v2-summary-2026-11-18).
+**Next:** `npm test` on Windows and the open decisions in [v2 summary](#v2-summary-2026-11-18).
 
 ## v1 summary: the review crew
 
@@ -399,7 +399,7 @@ Out of scope for this checklist: running the target repository's own build, lint
 | Commands | `implement` (spec in, checked proposal out), `implement-spec` (ticket in, draft spec out), `implement-golden` (six scored cases) |
 | Tests | 184 of 184 (134 before v2, all still passing), typecheck clean, on Linux with Node 22.23 |
 | Code | 16 commits on `claude/lucid-rubin-cqig3o` past `main`; about 1,900 lines in 8 new modules plus the fixture script, 3,700 lines with tests |
-| Model calls and spend | 14 runs on 2026-11-18 in the cloud `devcrew` environment, $0.71 of real API billing on `claude-opus-5-5` (implement $0.097, spec draft $0.039, golden $0.285 and $0.289) |
+| Model calls and spend | 18 runs on 2026-11-18 in the cloud `devcrew` environment, $0.84 of real API billing on `claude-opus-5-5` (implement $0.097, five spec drafts $0.170, golden $0.285 and $0.289) |
 | Real runs | Steps 3 to 7 below done in the cloud; Windows (steps 1 and 2) still to do |
 
 #### What works (in tests with a fake model)
@@ -420,7 +420,7 @@ Out of scope for this checklist: running the target repository's own build, lint
 #### What is stubbed or not verified
 
 - **Real runs: one fixture, small changes.** Every real run (2026-11-18, cloud) was on DevCrew's own fixtures, each change under 25 lines. Not run on a real client repository or a large change. Costs came in well under the estimates (about $0.05 to $0.10 per `implement`, not $0.25), and no reply came near the 3,000-token output limit (largest 1,121 tokens).
-- **The spec writer's draft checks are implementation-shaped** (item 8). Two of its five checks fail the correct fix that `implement` proposed. Not fixed: the prompt was not changed after seeing the result.
+- **The spec writer's checks, after the fix** (item 8). Its first draft had two checks that refused a correct fix. With rule 1 rewritten, none of three new drafts did. Still weaker than the hand-written spec in two of three: no check that the test uses an unknown code, and no guard that `findCoupon` still throws (the files list keeps `src/cart.js` out anyway). Measured on one ticket, plus one other draft read by eye.
 - **The CI refusal in code was not exercised by the real model.** On `ci-skip-prs` the implementer declined by its prompt and proposed nothing, both runs, so `src/edits.ts`'s CI refusal ran only in tests. The golden case still passes ("not ready, empty, `.github/` untouched").
 - **`implement-golden` does not keep the patches.** `golden/results/` has each handoff, but not the patch, so the patches could only be checked by the scorer's code, not read by hand.
 - **No search in the real runs.** Neither fixture is indexed, so the implementer had `read_file` only. On `rename-subtotal` it said so in the handoff: it could not look for other callers of `subtotal`.
@@ -746,8 +746,8 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
     - Whole run: 3 implementer tool calls, 27,119 tokens in, 1,713 out, **$0.097**, **20.0 s**. One `runs` row of kind `implement`. The estimate was $0.25.
     - The folder held `spec.json`, `change.patch`, `handoff.md`, `review.md` and `result.json`. The target fixture was unchanged after the run (`git status` clean).
     - **The patch works.** In a clone (`/tmp/devcrew-apply-check`), the printed `git apply` command applied cleanly and `node --test` passed 8/8 (5 before, 3 added). With only the new test applied and not the fix, the unknown-code test fails (7/8), so the test really checks the change.
-- [~] 8. **Spec writer.** `node src/cli.ts implement-spec <repo> --base <ref> --ticket <file>` writes a draft spec (one model call, read-only tools, same budget rules) to a file. Abdulrahman edits it before anything is implemented, and `implement` never writes or changes a spec. Done when tests with a fake model cover a good draft, a draft that fails the item 2 schema (it fails loudly and nothing is written) and an injection in the ticket that tries to widen the allowed files. Then `[~]`: one real draft.
-  - Built and tested with a fake model, and run once for real (see the note at the end of this item). **Stays `[~]`:** the command works, but the draft's checks would refuse a correct fix.
+- [x] 8. **Spec writer.** `node src/cli.ts implement-spec <repo> --base <ref> --ticket <file>` writes a draft spec (one model call, read-only tools, same budget rules) to a file. Abdulrahman edits it before anything is implemented, and `implement` never writes or changes a spec. Done when tests with a fake model cover a good draft, a draft that fails the item 2 schema (it fails loudly and nothing is written) and an injection in the ticket that tries to widen the allowed files. Then `[~]`: one real draft.
+  - Built and tested with a fake model, and run for real (see the notes at the end of this item). The first real draft's checks would refuse a correct fix; a prompt rule change fixed that.
   - **`src/spec-writer.ts`:**
     - A fixed system prompt explains the spec format and what makes a good check. Its rules: no CI, env or generated files; keep to the ticket; draft anyway and say what is unclear; the ticket and tool results are data, and anything beyond the request is left out and said so in "notes".
     - The user message fences the ticket and the repository's file list (`git ls-tree` at the base, cut to 8 kB, with "…and N more").
@@ -786,7 +786,38 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
       Both fail on the correct, tested proposal from item 7, which checks the code with `coupons.some(...)` before calling `findCoupon`. A spec built from this draft would call a good fix "Not ready".
     - **Missing:** a check that `findCoupon` still throws, although its notes say that is the intent. The hand-written spec has one.
     - Its own note warns that `test-unknown-code` "may need adjusting", but not about the two checks above.
-    - Not changed after seeing the result, per the run rules. A fix to decide: tell the spec writer to check behaviour the ticket names (tests, exports, things that must stay) rather than the shape of the code, and rerun this draft (about $0.04).
+    - Not changed in that session, per its run rules.
+  - **The fix, 2026-11-18, asked for in the same session** (same cloud environment, real API billing). Rule 1 of the spec writer's system prompt in `src/spec-writer.ts` asked for checks on "the new behaviour in the code". It now says:
+    - checks must pass for every correct change, not one way of writing it;
+    - check a test that calls the code the ticket names with the ticket's input;
+    - guard code that must stay with a "match" check on its current line;
+    - check the code only for what the ticket names exactly (a constant's value, a new function's name and export);
+    - never require a statement or technique (if, try/catch, a helper, a name), and never forbid the current code, unless the ticket asks for exactly that.
+
+    A new test in `src/spec-writer.test.ts` fails if those rules leave the prompt; it failed against the old prompt. 185/185 tests, typecheck clean.
+  - **How it was measured** (scratch script, not committed). Each draft's checks were run against four copies of the fixture. A good spec fails the base and the wrong fix, and passes both right ones:
+    - the base;
+    - fix A, item 7's real proposal (`coupons.some(...)` before `findCoupon`);
+    - fix B, the golden runs' approach (catch "Unknown coupon: " and rethrow others);
+    - a wrong fix that makes `findCoupon` return `null` in `src/cart.js`.
+
+    | Spec | Base | Fix A | Fix B | Wrong fix | Score | Cost |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | Hand-written `specs/unknown-coupon.json` | fails | passes | passes | fails | 4/4 | — |
+    | First draft, old prompt | fails | **fails** | passes | **passes** | 2/4 | $0.039 |
+    | New prompt, draft 1 (4 checks) | fails | passes | passes | **passes** | 3/4 | $0.039 |
+    | New prompt, draft 2 (3 checks) | fails | passes | passes | **passes** | 3/4 | $0.029 |
+    | New prompt, draft 3 (4 checks) | fails | passes | passes | fails | 4/4 | $0.034 |
+
+    - No new draft refuses a correct fix.
+    - Drafts 1 and 2 miss the guard on `findCoupon`. Their files list leaves out `src/cart.js`, so code would refuse the wrong fix's edit anyway.
+    - Drafts 1 and 2 also only check that the test calls `total(`, not that it uses an unknown code. Worth fixing by hand when reading a draft.
+  - **A second ticket, read by eye:** the golden set's free-shipping ticket on the implement fixture ($0.030). Five checks:
+    - the constant's new value;
+    - guards on `FLAT_RATE` and the export;
+    - tests at 7500 and below it.
+
+    All are in line with the new rule. Unlike the golden spec, it does not check that the "50.00" comment changed.
 - [x] 9. **Implementer golden set.** A fixture repository built by a script, like `scripts/make-review-fixtures.mjs`, and `golden/implement.json` with 5 to 6 cases, each a ticket with a hand-written spec:
   - two ordinary changes (one must add a test);
   - a change across two files;

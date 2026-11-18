@@ -9,7 +9,7 @@ import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { parseSpec, SpecError } from "./spec.ts";
-import { FILE_LIST_BYTES, fileList, parseDraft, prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
+import { FILE_LIST_BYTES, fileList, parseDraft, prepareSpecWriter, specWriterPrompt, writeSpecDraft } from "./spec-writer.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
 const fakeReadFile: ModelTool = { name: "read_file", description: "read", input: {}, run: async () => "1: x" };
@@ -179,4 +179,14 @@ test("the file list is cut to its size limit and says how many more there are", 
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test("the spec writer is told to check what the ticket asks, not one way of writing it", () => {
+  // The first real draft (2026-11-18) required `if (!coupon)` or a catch and forbade the current line,
+  // so it refused a correct fix written another way, and it had no check that findCoupon kept throwing.
+  const { system } = specWriterPrompt("ticket", "src/a.js", "b0und", { names: [], maxCalls: 0 });
+  assert.match(system, /every correct change passes/);
+  assert.match(system, /Never require a particular statement or technique/);
+  assert.match(system, /never forbid the code as it is now/);
+  assert.match(system, /a "match" check on its current line/);
 });
