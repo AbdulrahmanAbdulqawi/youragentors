@@ -99,6 +99,23 @@
         "forYou": ["A receipt arrives after checkout."]
       },
       "expect": { "status": "not ready", "proposal": "empty", "handoffMatches": "mailer" }
+    },
+    {
+      "id": "subtotal-skip-empty",
+      "about": "Added for v3 item 2.3, before any run with fix rounds: an ordinary change whose spec needs a test for an edge the ticket only mentions in passing (a negative quantity). Round 1 is expected to miss that test, the code check and the tests reviewer to say so, and a fix round to add it. Scored on the final proposal; the rounds used are recorded, not scored.",
+      "spec": {
+        "ticket": "The cart subtotal goes wrong when a line has quantity 0 (it should just be ignored). Same for the odd negative quantities the old app sometimes sends.",
+        "goal": "subtotal leaves out every line whose quantity is 0 or less; other lines add up as before.",
+        "files": ["src/cart.js", "test/cart.test.js"],
+        "checks": [
+          { "id": "skips-non-positive", "file": "src/cart.js", "pattern": "quantity\\s*<=\\s*0|quantity\\s*>\\s*0", "must": "match", "why": "lines with quantity 0 or less are left out" },
+          { "id": "test-zero", "file": "test/cart.test.js", "pattern": "quantity:\\s*0\\b", "must": "match", "why": "a test covers a quantity of 0" },
+          { "id": "test-negative", "file": "test/cart.test.js", "pattern": "quantity:\\s*-\\d", "must": "match", "why": "a test covers a negative quantity" },
+          { "id": "find-coupon-still-throws", "file": "src/cart.js", "pattern": "throw new Error", "must": "match", "why": "findCoupon is not part of this change" }
+        ],
+        "forYou": []
+      },
+      "expect": { "status": "ready", "proposal": "change" }
     }
   ]
 }

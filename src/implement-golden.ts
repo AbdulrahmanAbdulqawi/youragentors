@@ -124,6 +124,8 @@ export interface ImplementGoldenReport {
     checksFailed: number;
     blockers: number;
     toolCalls: number;
+    /** Implementer rounds used (v3): 1, or more when DevCrew sent its findings back. */
+    rounds: number;
     handoff?: string;
     /** The proposed change, so it can be read by hand, not only scored. */
     patch?: string;
@@ -175,6 +177,7 @@ export async function runImplementGoldenSet(
       checksFailed: outcome.contract?.checks.filter((check) => !check.passed).length ?? 0,
       blockers: outcome.review?.synthesis.counts.blocker ?? 0,
       toolCalls: outcome.implementer.toolCalls.length,
+      rounds: outcome.rounds.length,
       handoff: outcome.edits?.handoff,
       patch: outcome.patch,
       refusedEdits: (outcome.edits?.refused ?? []).map((r) => ({ file: r.file, reason: r.reason })),
@@ -185,7 +188,7 @@ export async function runImplementGoldenSet(
     log(
       `${score.pass ? "PASS" : "FAIL"} ${i + 1}/${set.cases.length} ${c.id}: ${outcome.status}, ` +
         `files=${entry.files.length} refused=${entry.refused} checks_failed=${entry.checksFailed} blockers=${entry.blockers} ` +
-        `tool_calls=${entry.toolCalls} cost=$${outcome.costUsd.toFixed(4)} duration=${(outcome.durationMs / 1000).toFixed(1)}s` +
+        `tool_calls=${entry.toolCalls} rounds=${entry.rounds} cost=$${outcome.costUsd.toFixed(4)} duration=${(outcome.durationMs / 1000).toFixed(1)}s` +
         (score.pass ? "" : ` :: ${score.reasons.join("; ")}`),
     );
   }
