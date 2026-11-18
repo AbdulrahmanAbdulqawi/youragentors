@@ -572,6 +572,26 @@ Asked for by Abdulrahman, who chose the scope: a new branch and a draft pull req
   - **`open-pr`:** pushed `devcrew/when-an-admin-creates-or-edits-an-event-20261118-1200` at `883e343`, identical to the patch, `main` untouched. The PR step failed here as before (no GraphQL from this session). The draft was opened by hand with the description `open-pr` built: [yemeni-breeze#20](https://github.com/AbdulrahmanAbdulqawi/yemeni-breeze/pull/20).
   - **Seen:** the PR title, the goal's first sentence cut at 72 characters, reads badly ("When an admin creates or edits an event, the server checks for…"). A spec could carry a short title of its own.
 
+#### The screen: implement, proposals and pull requests (2026-11-18)
+
+Asked for by Abdulrahman. He chose a PR button gated by a typed yes, and all three parts in order.
+
+- **Proposals** (`e7d6f03`). A new Implement tab lists `proposals/` and opens each proposal. Its page shows the result, the spec's checks, the implementer's note, the reviewers' findings, refused edits and the patch as a coloured diff, with a button to copy the `git apply` command (never run). `src/proposals.ts` now holds the folder: `saveProposal` (moved from the CLI, never overwriting), `listProposals`, `readProposal` (plain folder names inside `proposals/` only).
+- **Draft pull request from the screen** (`553bcad`). The page shows `open-pr`'s plan and enables the push only for exactly `yes`. The server refuses without that word too, and a test proves it.
+  - One proposal opens one pull request: `pr.json` is saved once it is open, and `open-pr` refuses that proposal from then on, from the CLI and the screen.
+  - yemeni-breeze #19 and #20 are recorded locally the same way.
+- **Ticket → spec → implement** (this commit):
+  - New change: project, base, ticket, then Draft a spec (a job) or write it yourself;
+  - an editable spec form (goal, files, checks, for-you list) with the spec writer's notes;
+  - Approve and see the cost (`parseSpec` on the server, so a draft is refused), then Run, which writes the proposal and opens its page.
+- **Run for real in Chromium, yemeni-breeze indexed as a project** ($0, 74 s):
+  - **The ticket:** a team member could be saved with an empty name, or fields over the model's limits.
+  - **The draft** ($0.10): it found the existing `V4ContentAndTeamTests.cs` and wrote five sensible checks, and its notes flagged its own weakest check.
+  - **`implement`:** ready, $0.26, 34 s, 5/5 checks.
+  - **The patch works:** yemeni-breeze's own tests **143/143** with it; the 4 new tests fail without the fix.
+  - No page errors. No sideways scrolling at 390 px on any page.
+- 200/200 DevCrew tests, typecheck clean.
+
 #### Open decisions
 
 1. **Push.** The branch is on GitHub (16 commits past `main`). The commit recording the real runs is local to the cloud session that made them, not pushed.

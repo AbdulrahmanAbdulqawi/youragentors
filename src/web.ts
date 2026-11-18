@@ -19,17 +19,21 @@ import type { CallModel } from "./agent.ts";
 import { BudgetError, spentThisMonth } from "./budget.ts";
 import { adjustableSettings, type Config, ConfigError, reloadConfig, updateSettings } from "./config.ts";
 import type { Db } from "./db.ts";
-import { DiffError, readChange } from "./diff.ts";
+import { DiffError, readChange, resolveCommit } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
 import { indexRepo } from "./indexer.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
+import { planImplement, proposalFiles, runImplement } from "./implement.ts";
+import { baseReadFileTool, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { OpenPrError, openPr, planOpenPr, type Runner } from "./open-pr.ts";
-import { listProposals, ProposalNotFound, readProposal, recordPullRequest } from "./proposals.ts";
-import { prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
+import { listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
 import type { Finding, ReviewerResult } from "./reviewer.ts";
 import { type Issue, renderReview, synthesize } from "./synthesize.ts";
+import { parseSpec, type Spec, SpecError } from "./spec.ts";
+import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import type { ReviewTracer } from "./trace.ts";
 
 
@@ -150,7 +154,7 @@ export function reviewView(row: ReviewRow, minConfidence: number, decisions: Rec
 
 interface Job {
   id: string;
-  kind: "review" | "refresh" | "pr";
+  kind: "review" | "refresh" | "pr" | "spec" | "implement";
   project: string;
   state: "running" | "done" | "failed";
   /** One line for the person: what is happening, or what went wrong. */
@@ -162,6 +166,8 @@ interface Job {
   proposalId?: string;
   prUrl?: string;
   branch?: string;
+  /** For a spec job: the draft to read and edit, with the base it was drafted at. */
+  draft?: { project: string; base: string; spec: Spec; notes: string; removed: { entry: string; reason: string }[] };
 }
 
 const json = (response: ServerResponse, status: number, body: unknown): void => {
@@ -196,6 +202,17 @@ const text = (body: Record<string, unknown>, name: string): string => {
   }
   return value.trim();
 };
+
+/** A longer text a person wrote, such as a ticket. */
+const longText = (body: Record<string, unknown>, name: string, max: number): string => {
+  const value = body[name];
+  if (typeof value !== "string" || value.trim() === "") throw new HttpError(400, `"${name}" is missing.`);
+  if (value.length > max) throw new HttpError(400, `"${name}" is longer than ${max} characters; split it into smaller tickets.`);
+  return value.trim();
+};
+
+/** The spec the person approved on the screen, checked like a spec file. A draft (with its "draft" line) is refused. */
+const approvedSpec = (body: Record<string, unknown>): Spec => parseSpec(body.spec, "The spec");
 
 /** A git ref a person typed or picked. Never starts with "-", so it cannot be read as an option. */
 const ref = (body: Record<string, unknown>, name: string): string => {
@@ -570,6 +587,63 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       run: async (match) => readProposal(proposalsDir, decodeURIComponent(match[1]!)),
     },
     {
+      // Drafts a spec from a ticket: one model call, read-only tools. The draft stays in the job for the person to edit.
+      method: "POST",
+      pattern: /^\/api\/specs$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const ticket = longText(body, "ticket", 4000);
+        const { name, root } = await project(text(body, "project"));
+        const base = ref(body, "base");
+        const baseCommit = await resolveCommit(root, base);
+        // Planned before the job starts, so a ticket over the budget is refused with nothing spent.
+        const prepared = await prepareSpecWriter({ db, config, toolNames: ["read_file", "search"] }, ticket, root, baseCommit);
+        return start("spec", name, "The spec writer is reading the ticket and the project.", async (job) => {
+          const tools = [
+            baseReadFileTool(root, baseCommit, prepared.boundary),
+            indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
+          ];
+          const draft = await writeSpecDraft({ db, config, callModel: deps.callModel, tools }, ticket, prepared, { repoRoot: root, base, baseCommit });
+          job.draft = { project: name, base, spec: draft.spec, notes: draft.notes, removed: draft.removed };
+          job.message = "The draft is ready for you to read and edit.";
+        });
+      },
+    },
+    {
+      // What an implement run would cost and do, from the approved spec. Spends nothing.
+      method: "POST",
+      pattern: /^\/api\/implement\/plan$/,
+      run: async (_match, request) => {
+        const { planned } = await implementPlan(await readJson(request));
+        return {
+          allowanceUsd: planned.allowanceUsd,
+          implementerUsd: planned.prepared.plan.allowanceUsd,
+          toolCalls: planned.prepared.plan.toolCalls,
+          worstCaseUsd: planned.prepared.plan.worstCaseUsd,
+          reviewCapUsd: planned.reviewCapUsd,
+          shown: planned.prepared.files.filter((f) => f.shown).map((f) => f.path),
+        };
+      },
+    },
+    {
+      // Runs the implementer on the approved spec; the proposal is written to proposals/, never applied.
+      method: "POST",
+      pattern: /^\/api\/implement$/,
+      run: async (_match, request) => {
+        const { spec, name, planned } = await implementPlan(await readJson(request));
+        return start("implement", name, "The implementer is writing the change; then the checks and the reviewers run.", async (job) => {
+          const outcome = await runImplement(
+            { db, config, callModel: deps.callModel, index: { repo: name, embed: await embed() } },
+            spec,
+            planned,
+          );
+          const { id } = await saveProposal(proposalsDir, name, planned.baseCommit, proposalFiles(config, spec, planned, outcome));
+          job.proposalId = id;
+          job.message = outcome.headline;
+        });
+      },
+    },
+    {
       // What open-pr would do, for the person to read. Reads GitHub; pushes nothing.
       method: "GET",
       pattern: /^\/api\/proposals\/([^/]+)\/pr$/,
@@ -609,6 +683,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
     },
   ];
 
+  /** The implement plan for a project at a base, from the spec the person approved. Spends nothing. */
+  async function implementPlan(body: Record<string, unknown>) {
+    const spec = approvedSpec(body);
+    const { name, root } = await project(text(body, "project"));
+    const planned = await planImplement({ db, config, searchAvailable: true }, root, ref(body, "base"), spec);
+    return { spec, name, planned };
+  }
+
   /** The open-pr plan for a proposal that exists in proposals/; refusals come back as OpenPrError. */
   async function prPlan(id: string) {
     await readProposal(proposalsDir, id); // a plain folder name inside proposals/, or a 404
@@ -647,7 +729,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         error instanceof BudgetError ||
         error instanceof ConfigError ||
         error instanceof ProposalNotFound ||
-        error instanceof OpenPrError;
+        error instanceof OpenPrError ||
+        error instanceof SpecError;
       const status = error instanceof HttpError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });

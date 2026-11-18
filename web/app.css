@@ -135,6 +135,27 @@ button, select, input { font: inherit; color: inherit; }
   font-size: 17px;
   width: 100%;
 }
+.field textarea {
+  padding: 14px 18px;
+  border: 1.5px solid var(--ink);
+  border-radius: 14px;
+  background: #fff;
+  font: inherit;
+  font-size: 17px;
+  width: 100%;
+  resize: vertical;
+}
+.field .label { font-weight: 700; }
+.field label > select, .field label > input { display: block; margin-top: 8px; font-weight: 400; }
+.mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace !important; font-size: 15px !important; }
+.form.wide { max-width: 900px; }
+.field.narrow { flex: 0 1 220px; }
+.checks { display: flex; flex-direction: column; gap: 14px; }
+.card.check { padding: 18px 20px; gap: 12px; }
+.card.check > .field, .card.check .pair > .field { flex: 1 1 200px; height: auto; }
+.card.check > .field { flex: none; }
+.card.check .field input, .card.check .field select { height: 48px; }
+.quote { padding: 14px 18px; border-left: 4px solid var(--line-strong); background: var(--panel); border-radius: 0 12px 12px 0; overflow-wrap: anywhere; }
 /* In the column, a field is as tall as its content; flex-basis would make it 240px tall. */
 .form > .field { flex: none; }
 .pair { display: flex; flex-wrap: wrap; gap: 20px; }
@@ -245,3 +266,4 @@ code.inline.cmd { display: block; padding: 10px 12px; font-size: 13px; overflow-
   .display { font-size: 34px; }
   .title { font-size: 28px; }
 }
+.fix .v.notes { font-size: 15px; }

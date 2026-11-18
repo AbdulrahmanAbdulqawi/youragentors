@@ -111,7 +111,10 @@ const db = {
     queries.push({ sql, params });
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
-    if (sql.includes("sum(cost_usd)") || sql.includes("SUM(cost_usd)")) return { rowCount: 1, rows: [{ spent: "21.74", sum: "21.74", total: "21.74" }] };
+    if (sql.includes("FROM repos WHERE name = $1")) {
+      return params[0] === "shop" ? { rowCount: 1, rows: [{ name: "shop", root: target }] } : { rowCount: 0, rows: [] };
+    }
+    if (sql.includes("sum(cost_usd)") || sql.includes("SUM(cost_usd)")) return { rowCount: 1, rows: [{ spent: "1.74", sum: "1.74", total: "1.74" }] };
     return { rowCount: 0, rows: [] };
   },
 } as unknown as Db;
@@ -366,4 +369,41 @@ test("the screen opens a draft pull request only after the word yes, and never p
   assert.equal(again.status, 400);
   assert.match(JSON.parse(again.text).error, /already a pull request/);
   assert.equal(ghCalls.length, 1);
+});
+
+test("an implement plan needs an approved, valid spec; a ticket is checked before anything is spent", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const spec = {
+    ticket: "a should be 2",
+    goal: "a is 2.",
+    files: ["a.js"],
+    checks: [{ id: "two", file: "a.js", pattern: "= 2;", must: "match", why: "the ticket" }],
+    forYou: [],
+  };
+  const plan = (body: unknown) => call("POST", "/api/implement/plan", { origin, body });
+
+  const ok = await plan({ project: "shop", base: "main", spec });
+  assert.equal(ok.status, 200, ok.text);
+  const planned = JSON.parse(ok.text);
+  assert.equal(planned.allowanceUsd, 3);
+  assert.ok(planned.toolCalls >= 1 && planned.worstCaseUsd <= planned.implementerUsd);
+  assert.deepEqual(planned.shown, ["a.js"]);
+
+  // Still a draft: the draft line is only taken off by approving it.
+  const draft = await plan({ project: "shop", base: "main", spec: { draft: "This spec was drafted by implement-spec.", ...spec } });
+  assert.equal(draft.status, 400);
+  assert.match(JSON.parse(draft.text).error, /still a draft/);
+  // Every problem listed.
+  const bad = await plan({ project: "shop", base: "main", spec: { ...spec, goal: "", files: [] } });
+  assert.equal(bad.status, 400);
+  assert.match(JSON.parse(bad.text).error, /goal[\s\S]*files/);
+  assert.equal((await plan({ project: "nope", base: "main", spec })).status, 404);
+  assert.equal((await plan({ project: "shop", base: "no-such-branch", spec })).status, 400);
+  // Not from this page: refused before anything else.
+  assert.equal((await call("POST", "/api/implement", { body: { project: "shop", base: "main", spec } })).status, 403);
+
+  const ticket = (body: unknown) => call("POST", "/api/specs", { origin, body });
+  assert.equal((await ticket({ project: "shop", base: "main", ticket: "  " })).status, 400);
+  assert.match(JSON.parse((await ticket({ project: "shop", base: "main", ticket: "x".repeat(4001) })).text).error, /longer than 4000/);
+  assert.equal((await ticket({ project: "nope", base: "main", ticket: "fix it" })).status, 404);
 });
