@@ -76,20 +76,11 @@ export interface Proposal {
 }
 
 /**
- * Builds the proposal from the new contents of each file it touches (the
- * accepted edits, from checkEdits), hands it to `use`, and removes the
- * scratch repository afterwards. A file keeps the mode it has at the base;
- * a new file is a plain file (100644). The scratch repository is made in
- * `scratchRoot`, the system temp folder unless a test gives its own.
+ * Makes a scratch repository that reads the target's objects (and its shallow
+ * file, when the target is a shallow clone) and has the base in its index.
+ * The caller removes `dir`.
  */
-export async function withProposal<T>(
-  targetRoot: string,
-  base: string,
-  files: ReadonlyMap<string, string>,
-  use: (proposal: Proposal) => Promise<T>,
-  scratchRoot: string = tmpdir(),
-): Promise<T> {
-  if (files.size === 0) throw new ProposalError("No edit was accepted, so there is no change to build.");
+async function makeScratch(targetRoot: string, base: string, scratchRoot: string): Promise<{ dir: string; baseCommit: string }> {
   const target = path.resolve(targetRoot);
   let objects: string;
   try {
@@ -98,7 +89,6 @@ export async function withProposal<T>(
     throw new ProposalError(`${target} is not a git repository.`);
   }
   const baseCommit = await resolveCommit(target, base);
-
   const dir = await mkdtemp(path.join(scratchRoot, SCRATCH_PREFIX));
   try {
     await scratchGit(dir, ["init", "-q"]);
@@ -114,7 +104,30 @@ export async function withProposal<T>(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     await scratchGit(dir, ["read-tree", baseCommit]);
+    return { dir, baseCommit };
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
 
+/**
+ * Builds the proposal from the new contents of each file it touches (the
+ * accepted edits, from checkEdits), hands it to `use`, and removes the
+ * scratch repository afterwards. A file keeps the mode it has at the base;
+ * a new file is a plain file (100644). The scratch repository is made in
+ * `scratchRoot`, the system temp folder unless a test gives its own.
+ */
+export async function withProposal<T>(
+  targetRoot: string,
+  base: string,
+  files: ReadonlyMap<string, string>,
+  use: (proposal: Proposal) => Promise<T>,
+  scratchRoot: string = tmpdir(),
+): Promise<T> {
+  if (files.size === 0) throw new ProposalError("No edit was accepted, so there is no change to build.");
+  const { dir, baseCommit } = await makeScratch(targetRoot, base, scratchRoot);
+  try {
     for (const [file, text] of files) {
       const blob = (await scratchGit(dir, ["hash-object", "-w", "--no-filters", "--stdin"], text)).trim();
       // "<mode> <sha> <stage>\t<path>" for a file already at the base.
@@ -139,6 +152,45 @@ export async function withProposal<T>(
     const change = await readChange(dir, baseCommit, commit);
     const patch = await scratchGit(dir, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", baseCommit, commit, "--"]);
     return await use({ change, patch, commit });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+export interface PatchCommit {
+  /** The commit: the base plus the patch, with `message`. */
+  commit: string;
+  /** The files the patch touches. */
+  files: string[];
+  /** The scratch repository that holds the commit; removed when `use` returns. */
+  dir: string;
+}
+
+/**
+ * Rebuilds a saved proposal (its change.patch) on the base as a commit with
+ * `message`, hands it to `use`, and removes the scratch repository afterwards.
+ * Used by open-pr to push exactly the patch a person read. The target is only read.
+ */
+export async function withPatchCommit<T>(
+  targetRoot: string,
+  base: string,
+  patch: string,
+  message: string,
+  use: (built: PatchCommit) => Promise<T>,
+  scratchRoot: string = tmpdir(),
+): Promise<T> {
+  const { dir, baseCommit } = await makeScratch(targetRoot, base, scratchRoot);
+  try {
+    try {
+      await scratchGit(dir, ["apply", "--cached", "--whitespace=nowarn", "-"], patch);
+    } catch (error) {
+      throw new ProposalError(`The patch does not apply to ${base}: ${stderrOf(error)}`);
+    }
+    const tree = (await scratchGit(dir, ["write-tree"])).trim();
+    const commit = (await scratchGit(dir, ["commit-tree", tree, "-p", baseCommit, "-F", "-"], message)).trim();
+    const files = (await scratchGit(dir, ["diff", "--name-only", baseCommit, commit, "--"])).split("\n").filter(Boolean);
+    if (files.length === 0) throw new ProposalError("The patch changes nothing.");
+    return await use({ commit, files, dir });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

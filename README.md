@@ -249,7 +249,7 @@ node src/cli.ts review-golden golden/reelhub-review.json
 
 ## v2 design: the implementer
 
-> Built, not yet run against a real model. The [v2 checklist](PROGRESS.md#v2-checklist) built this, and each part below names its item. `implement`, `implement-spec` and `implement-golden` work end to end in tests with a fake model; their first real runs are listed in PROGRESS.md.
+> Built and run against a real model: the golden set scores 6/6, and a first change to a real repository (yemeni-breeze) passed that repository's own tests. The [v2 checklist](PROGRESS.md#v2-checklist) built this, and each part below names its item; the real runs are in PROGRESS.md.
 
 The implementer turns a ticket into a suggested change, and has that change checked before a person sees it. It suggests; a person decides, and applies the change if they agree with it.
 
@@ -338,6 +338,18 @@ The result is "Ready for you to look at" when every code check passes, no edit w
 
 The command prints the result's first line and the one command that would apply the patch to the target (`git -C <repo> apply <folder>/change.patch`). It runs nothing; Abdulrahman reads the result and decides.
 
+**Opening a draft pull request.** After reading a ready proposal, Abdulrahman can have DevCrew open it as a draft pull request instead of applying it by hand:
+
+```
+node src/cli.ts open-pr proposals/<folder> --plan-only
+node src/cli.ts open-pr proposals/<folder>
+```
+
+- **What it does:** it prints the plan and waits for `yes`. Then it rebuilds the folder's own `change.patch` on the base as one commit, pushes it to the repository's GitHub `origin` as a new `devcrew/<goal>-<time>` branch, and runs `gh pr create --draft` with the handoff, the review and the "for you to check" list as the description.
+- **What it refuses:** a proposal that is not ready, a remote that is not GitHub, a base that is not a branch there, and a branch that already exists. It pushes with `git push <url> <commit>:refs/heads/devcrew/…`: never forced, never to an existing branch.
+- **What it never does:** merge, or mark the pull request ready. A person does both on GitHub, after CI. `src/boundaries.test.ts` fails if any file other than `src/open-pr.ts` pushes or opens a pull request, or if any file merges or force-pushes.
+- **Sign-ins:** it uses your own git and `gh` sign-ins; DevCrew holds no GitHub token. The local clone is still only read.
+
 **Budget (items 6 and 7).** `DEVCREW_MAX_USD_PER_IMPLEMENT` (default $3.00) covers a whole `implement` run, and the monthly cap applies as everywhere.
 
 - **The implementer's half.** It is planned before any call the same way as a reviewer's share: the plan finds how many tool calls (up to 8) fit if every turn uses the whole output limit and nothing is cached. A job whose prompt does not fit this half is refused with no model call.
@@ -346,7 +358,7 @@ The command prints the result's first line and the one command that would apply 
 
 Each run is a row in `runs` (kinds `implement` and `implement-spec`) with tokens, cost and duration.
 
-**Output limit.** The implementer keeps the shared limit of 3,000 output tokens per turn (`MAX_OUTPUT_TOKENS`), thinking included. That holds roughly 6 to 8 kB of edits: enough for a function and its test, not for a large change. A reply cut off by the limit fails loudly and says to split the ticket; it is never applied in part. A higher limit for the implementer alone is possible, at a higher cost per turn. Whether to raise it is Abdulrahman's decision, once real runs show whether 3,000 is too few.
+**Output limit.** The implementer has its own limit of 8,000 output tokens per turn (`IMPLEMENTER_OUTPUT_TOKENS`), thinking included; everything else keeps the shared 3,000. Abdulrahman raised it on 2026-11-18, after a C# fix with its tests needed about 4,800. A reply cut off by the limit fails loudly and says to split the ticket; it is never applied in part. Since the plan assumes every turn may use the whole limit, the implementer's usual $1.50 share now plans 3 tool calls instead of 6.
 
 **How it is checked (item 9).** An implementer golden set, [golden/implement.json](golden/implement.json): six tickets with hand-written specs, on a fixture shop that [scripts/make-implement-fixtures.mjs](scripts/make-implement-fixtures.mjs) rebuilds on every run (cart, checkout, shipping and formatting code with tests, and a CI workflow):
 

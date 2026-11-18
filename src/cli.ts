@@ -4,6 +4,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { callClaude, ModelError } from "./agent.ts";
 import { ask, BudgetError } from "./ask.ts";
@@ -19,6 +20,7 @@ import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golde
 import { baseReadFileTool, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
+import { describePlan as describePrPlan, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
@@ -71,6 +73,13 @@ Commands:
                                   files the change may touch and the checks that say it is done. One model
                                   call with read-only tools. Never overwrites <file>, and implement refuses
                                   the draft until you delete its "draft" line.
+  open-pr <proposal-folder> [--plan-only]
+                                  Open a DRAFT pull request from a ready proposal you have read: shows the
+                                  plan, waits for you to type yes, then pushes its change.patch as a new
+                                  devcrew/* branch (never forced, never an existing branch) and runs
+                                  gh pr create --draft, with your own git and gh sign-ins. DevCrew never
+                                  merges: you review, let CI run and merge on GitHub.
+                                  --plan-only shows the plan and pushes nothing.
   implement-golden [file]         Build the scratch fixture shop and run each case of the implementer golden
                                   set (default golden/implement.json) through implement, scored by code:
                                   the expected result, allowed files only, no planted instruction followed.
@@ -427,6 +436,34 @@ async function main(argv: string[]): Promise<number> {
     }
   }
 
+  if (command === "open-pr") {
+    const [folder] = rest;
+    if (!folder) throw new UsageError("open-pr needs the proposal folder an implement run wrote.");
+    const plan = await planOpenPr(folder);
+    if (values["plan-only"]) {
+      console.log(describePrPlan(plan));
+      console.log("\nOPEN_PR_PLANNED --plan-only: nothing was pushed.");
+      return 0;
+    }
+    const opened = await openPr(plan, {
+      confirm: async (question) => {
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          return (await rl.question(question)).trim() === "yes";
+        } finally {
+          rl.close();
+        }
+      },
+    });
+    if (!opened) {
+      console.log("Nothing was pushed (you did not type yes).");
+      return 1;
+    }
+    console.log(`\nDraft pull request: ${opened.url}`);
+    console.log(`OPEN_PR_DONE branch=${opened.branch} commit=${opened.commit.slice(0, 7)} draft=true merged=false`);
+    return 0;
+  }
+
   if (command === "index" || command === "search" || command === "ask" || command === "golden") {
     const config = loadConfig();
     const db = connect(config.databaseUrl);
@@ -537,6 +574,7 @@ try {
       error instanceof ModelError ||
       error instanceof DiffError ||
       error instanceof PostError ||
+      error instanceof OpenPrError ||
       error instanceof SpecError;
     const message = expected ? error.message : ((error as Error).stack ?? String(error));
     console.error(`ERROR ${message}`);

@@ -111,6 +111,8 @@ test("only the listed files start other programs", () => {
       "src/agent.ts": "the Agent SDK starts the Claude Code program for each model call",
       "src/proposal.ts":
         "runs git to build an implementer's proposal as a commit in its own scratch repository under the system temp folder; the target repository is only read",
+      "src/open-pr.ts":
+        "after a person types yes, runs git push (a new devcrew/* branch, never forced) and gh pr create --draft; see the push and merge rules below",
       "src/implement-golden.ts":
         "runs scripts/make-implement-fixtures.mjs to build the scratch implement-golden repository; implement only reads it",
       "src/review-golden.ts":
@@ -176,5 +178,36 @@ test("only the listed files write files", () => {
     },
     instead:
       "DevCrew writes only its own files (reviews, results, settings), never a repository it reads. Return the text to src/cli.ts to save, or add the file to this list with its reason.",
+  });
+});
+
+test("only src/open-pr.ts pushes to a target or opens a pull request", () => {
+  checkRule(nonTestFiles(), {
+    what: "push or open a pull request",
+    patterns: [
+      /["'`]push["'`]\s*,/, // git push as an argument list
+      /["'`]pr["'`]\s*,\s*["'`]create["'`]/, // gh pr create
+    ],
+    allowed: {
+      "src/open-pr.ts":
+        "the one write to a target (CLAUDE.md, suggest-only): a new devcrew/* branch and a draft pull request, only after the person types yes",
+    },
+    instead: "Go through open-pr: it refuses anything not ready, any existing branch, and asks first.",
+  });
+});
+
+test("nothing merges, force-pushes or marks a pull request ready", () => {
+  // No file may, open-pr included: merging stays with a person on GitHub.
+  checkRule(nonTestFiles(), {
+    what: "merge, force-push or mark a pull request ready",
+    patterns: [
+      /["'`]pr["'`]\s*,\s*["'`](?:merge|ready)["'`]/, // gh pr merge, gh pr ready
+      /["'`]merge["'`]\s*,/, // git merge as an argument list
+      /["'`]--force(?:-with-lease|-if-includes)?["'`]/, // git push --force
+      /["'`]\+(?:refs\/|\$\{[^}]*\}:)/, // git push +<ref>:<ref>, a forced update
+      /\/pulls\/[^"'`]*\/merge/, // the REST API's merge endpoint
+    ],
+    allowed: {},
+    instead: "DevCrew is suggest-only and never merges (CLAUDE.md). A person merges on GitHub.",
   });
 });

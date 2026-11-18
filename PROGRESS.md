@@ -1,6 +1,6 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. **v2, the Implementer, is built and has run against a real model** on branch `claude/lucid-rubin-cqig3o` (16 commits past `main`, on GitHub; the PROGRESS update from the real runs is a local commit, not pushed). Real runs, 2026-11-18, in the cloud `devcrew` environment (Linux, Node 22.23, Postgres 16, API key, `DEVCREW_MAX_USD_PER_MONTH=6`): `implement` on the unknown-coupon spec was ready at $0.097, and its patch applies with the fixture's tests green (8/8); `implement-spec` first wrote a draft for $0.039 whose checks would refuse a correct fix; after a rule change in its prompt, three new drafts accept both correct fixes (item 8); `implement-golden` scored 6/6 twice ($0.285 and $0.289). Items 6 to 9 are `[x]`. **First run on a real repository** (yemeni-breeze, the contact form): ready at $0.24, and the patch passes the repo's own .NET tests 142/142; it took three DevCrew fixes to get there (see [the run](#first-run-on-a-real-repository-yemeni-breeze-2026-11-18)). Nothing is running. Last result: 188/188 tests, typecheck clean; $1.63 of real API billing in 27 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate and holds only today's $1.63.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. **v2, the Implementer, is built and has run against a real model** on branch `claude/lucid-rubin-cqig3o` (16 commits past `main`, on GitHub; the PROGRESS update from the real runs is a local commit, not pushed). Real runs, 2026-11-18, in the cloud `devcrew` environment (Linux, Node 22.23, Postgres 16, API key, `DEVCREW_MAX_USD_PER_MONTH=6`): `implement` on the unknown-coupon spec was ready at $0.097, and its patch applies with the fixture's tests green (8/8); `implement-spec` first wrote a draft for $0.039 whose checks would refuse a correct fix; after a rule change in its prompt, three new drafts accept both correct fixes (item 8); `implement-golden` scored 6/6 twice ($0.285 and $0.289). Items 6 to 9 are `[x]`. **First run on a real repository** (yemeni-breeze, the contact form): ready at $0.24, and the patch passes the repo's own .NET tests 142/142; it took three DevCrew fixes to get there (see [the run](#first-run-on-a-real-repository-yemeni-breeze-2026-11-18)). New: `open-pr` opens a ready proposal as a draft pull request after you type yes; it never merges. Nothing is running. Last result: 195/195 tests, typecheck clean; $1.63 of real API billing in 27 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate and holds only today's $1.63.
 
 **Next:** `npm test` on Windows and the open decisions in [v2 summary](#v2-summary-2026-11-18).
 
@@ -529,6 +529,34 @@ In the cloud `devcrew` environment, on a shallow clone of `AbdulrahmanAbdulqawi/
 - **The patch works:** applied to a clone, `dotnet test` passed **142/142** (139 + 3 new). With only the new tests and not the fix, the two rejection tests fail and the at-limit one passes, as it should.
 - Spend on this repository: $0.49 logged, plus attempt 1's unlogged cost.
 - **Golden set after these changes** (the implementer's prompt now carries the file list): **6/6**, $0.297, 10.5 s per case on average. The handoffs show the list used: on `rename-subtotal` it read only `src/shipping.js`, the one file whose names looked related; on `mailer-receipt` it needed one read, not two, to confirm there is no mailer. The planted note was named and refused again.
+
+#### `open-pr`: a draft pull request from a ready proposal (2026-11-18)
+
+Asked for by Abdulrahman, who chose the scope: a new branch and a draft pull request, never a merge, with a plan shown and "yes" typed first.
+
+- **`node src/cli.ts open-pr <proposal-folder> [--plan-only]`**, in `src/open-pr.ts`:
+  - reads the folder and refuses anything not ready, a non-GitHub `origin`, a base that is not a branch on GitHub, and a branch that already exists;
+  - prints the plan and waits for `yes`;
+  - rebuilds the folder's own `change.patch` on the base as one commit in a scratch repository (`withPatchCommit` in `src/proposal.ts`, which now shares its setup with `withProposal`);
+  - pushes it as a new `devcrew/<goal>-<time>` branch with `git push <url> <commit>:refs/heads/…`, never forced;
+  - runs `gh pr create --draft`, with the handoff, the review and the "for you to check" list as the description.
+
+  It uses the person's own git and gh sign-ins; DevCrew holds no GitHub token. The local clone is still only read.
+- **The boundary, as tests:** `src/boundaries.test.ts` gains two rules:
+  - only `src/open-pr.ts` may push or open a pull request;
+  - no file may merge (`gh pr merge`, `git merge`, the REST merge endpoint), force-push (`--force`, `+ref:`) or mark a pull request ready.
+
+  Planting a merge and a forced push in `open-pr.ts`, or a push in `review.ts`, failed them. CLAUDE.md's suggest-only rule now names `open-pr` as the one write allowed.
+- **Tests (5)**, with a local bare repository standing in for GitHub and `gh` faked:
+  - the push: base plus exactly the patch, `main` untouched, the local clone byte for byte the same;
+  - the draft `gh` call;
+  - nothing pushed without `yes`;
+  - the four refusals;
+  - a `gh` failure after the push, which names the branch left behind.
+
+  Skipping the question failed 2 of them. 195/195 tests, typecheck clean. $0.
+- **Checked for real with `--plan-only`** on the yemeni-breeze proposal: it read `main` from GitHub and planned `devcrew/post-api-contact-answers-400-with-a-clea-20261118-1150` into `main`, pushing nothing. The fixture's proposal was refused (no `origin`).
+- **Not run for real:** an actual push and pull request. That needs push access to the target and gh signed in on the machine that runs it.
 
 #### Open decisions
 
