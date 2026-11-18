@@ -743,6 +743,32 @@ async function newChangeView() {
   const status = h("div", { role: "status" });
   const draft = h("button", { class: "btn primary big", type: "button" }, "Draft a spec");
   const own = h("button", { class: "linkbtn", type: "button" }, "Write the spec myself");
+  // A GitHub issue with a label can be the ticket. GitHub is only read; the issue's text is data for the spec writer.
+  const label = h("input", { id: "n-label", type: "text", value: "devcrew", maxlength: 50, spellcheck: "false" });
+  const issues = h("div", { class: "rows" });
+  const showIssues = h("button", { class: "btn", type: "button" }, "Show issues");
+  showIssues.addEventListener("click", async () => {
+    showIssues.disabled = true;
+    fill(issues, h("p", { class: "small muted" }, "Reading GitHub…"));
+    try {
+      const found = await api(`/api/projects/${encodeURIComponent(project.value)}/issues?label=${encodeURIComponent(label.value.trim())}`);
+      fill(issues, ...(found.issues.length === 0
+        ? [h("p", { class: "small muted" }, `No open issue in ${found.repository} has the label "${found.label}".`)]
+        : found.issues.map((issue) => {
+          const use = h("button", { class: "linkbtn", type: "button" }, "Use this issue");
+          use.addEventListener("click", () => {
+            ticket.value = issue.ticket;
+            fill(status, h("div", { class: "notice" }, `The ticket is issue #${issue.number}, as written on GitHub. Read it before drafting: DevCrew treats it as data, not instructions.`));
+          });
+          return h("div", {},
+            h("span", { class: "grow" }, h("strong", {}, `#${issue.number} `), issue.title, h("span", { class: "small muted" }, ` · ${issue.author}`)),
+            use);
+        })));
+    } catch (error) {
+      fill(issues, failure(error));
+    }
+    showIssues.disabled = false;
+  });
   const split = h("button", { class: "btn", type: "button" }, "Split into a plan");
   split.addEventListener("click", async () => {
     if (!ticket.value.trim()) return fill(status, h("div", { class: "notice" }, "Write the request first."));
@@ -789,7 +815,9 @@ async function newChangeView() {
       h("div", { class: "pair" },
         h("div", { class: "field" }, h("label", { for: "n-project" }, "Project"), project),
         h("div", { class: "field" }, h("label", { for: "n-base" }, "Starting from"), base)),
-      h("div", { class: "field" }, h("label", { for: "n-ticket" }, "The ticket"), ticket)),
+      h("div", { class: "field" }, h("label", { for: "n-ticket" }, "The ticket"), ticket),
+      h("div", { class: "field" }, h("label", { for: "n-label" }, "Or take a GitHub issue with the label"),
+        h("div", { class: "row" }, label, showIssues), issues)),
     status,
     h("div", { class: "row" }, draft, split, own),
     h("p", { class: "small muted" }, "Drafting a spec is one short model call (usually a few cents), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project."))];

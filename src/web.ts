@@ -38,6 +38,8 @@ import { parseSpec, type Spec, SpecError } from "./spec.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
+import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
+import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
 import type { ReviewTracer } from "./trace.ts";
 
 
@@ -58,6 +60,8 @@ export interface WebDeps {
   openPrRunner?: Runner;
   /** How the sandbox runs a project's tests; tests give a fake. */
   sandboxRun?: (request: SandboxRequest) => Promise<SandboxResult>;
+  /** Reads GitHub (read-only); tests give a fake. Defaults to src/github.ts with config.github. */
+  github?: GitHubReader;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -447,6 +451,33 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         const setup = { image: text(body, "image"), command: parseTestCommand(text(body, "command")) };
         await setProjectTests(db, name, setup);
         return { tests: setup };
+      },
+    },
+    {
+      // The project's open GitHub issues with a label, each as ticket text for a draft spec. Reads GitHub; writes nothing.
+      method: "GET",
+      pattern: /^\/api\/projects\/([^/]+)\/issues$/,
+      run: async (match, _request, url) => {
+        const { root } = await project(decodeURIComponent(match[1]!));
+        const label = url.searchParams.get("label") ?? "devcrew";
+        try {
+          checkLabel(label);
+        } catch (error) {
+          throw new HttpError(400, (error as Error).message);
+        }
+        let repo;
+        try {
+          repo = await projectRepository(root);
+        } catch (error) {
+          throw new HttpError(400, (error as Error).message);
+        }
+        const github = deps.github ?? createGitHubReader(config.github);
+        try {
+          return { repository: `${repo.owner}/${repo.repo}`, label, issues: await issuesForIntake(github, repo, label) };
+        } catch (error) {
+          if (error instanceof GitHubError) throw new HttpError(502, error.message);
+          throw error;
+        }
       },
     },
     {
