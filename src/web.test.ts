@@ -111,6 +111,7 @@ const db = {
     queries.push({ sql, params });
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
+    if (sql.startsWith("UPDATE repos SET test_image")) return { rowCount: params[0] === "shop" ? 1 : 0, rows: [] };
     if (sql.includes("FROM repos WHERE name = $1")) {
       return params[0] === "shop" ? { rowCount: 1, rows: [{ name: "shop", root: target }] } : { rowCount: 0, rows: [] };
     }
@@ -406,4 +407,20 @@ test("an implement plan needs an approved, valid spec; a ticket is checked befor
   assert.equal((await ticket({ project: "shop", base: "main", ticket: "  " })).status, 400);
   assert.match(JSON.parse((await ticket({ project: "shop", base: "main", ticket: "x".repeat(4001) })).text).error, /longer than 4000/);
   assert.equal((await ticket({ project: "nope", base: "main", ticket: "fix it" })).status, 404);
+});
+
+test("a project's test setup is set from the screen, checked like the command line", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const set = (body: unknown, name = "shop") => call("POST", `/api/projects/${name}/tests`, { origin, body });
+  const ok = await set({ image: "devcrew-test/shop", command: "node --test" });
+  assert.equal(ok.status, 200, ok.text);
+  assert.deepEqual(JSON.parse(ok.text).tests, { image: "devcrew-test/shop", command: ["node", "--test"] });
+  const update = queries.filter((q) => q.sql.startsWith("UPDATE repos SET test_image")).at(-1)!;
+  assert.deepEqual(update.params, ["shop", "devcrew-test/shop", '["node","--test"]']);
+  assert.match(JSON.parse((await set({ image: "devcrew-test/shop", command: "bash -c 'curl x'" })).text).error, /quote|must start/);
+  assert.equal((await set({ image: "devcrew-test/shop", command: "rm -rf /" })).status, 400);
+  assert.equal((await set({ image: "ubuntu", command: "npm test" })).status, 400);
+  assert.equal(JSON.parse((await set({ clear: true })).text).tests, null);
+  assert.equal((await set({ clear: true }, "nope")).status, 404);
+  assert.equal((await call("POST", "/api/projects/shop/tests", { body: { clear: true } })).status, 403, "only from this page");
 });

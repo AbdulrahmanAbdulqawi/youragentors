@@ -27,6 +27,8 @@ import { gitRead } from "./repo.ts";
 import { planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { baseReadFileTool, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { OpenPrError, openPr, planOpenPr, type Runner } from "./open-pr.ts";
+import { parseTestCommand, setProjectTests } from "./project-tests.ts";
+import { SandboxError } from "./sandbox.ts";
 import { listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
@@ -356,7 +358,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       pattern: /^\/api\/projects$/,
       run: async () => {
         const found = await db.query(
-          `SELECT r.name, r.root, r.commit_sha, r.file_count, r.indexed_at,
+          `SELECT r.name, r.root, r.commit_sha, r.file_count, r.indexed_at, r.test_image, r.test_command,
                   (SELECT count(*) FROM runs WHERE kind = 'review' AND repo = r.name) AS reviews
              FROM repos r ORDER BY r.name`,
         );
@@ -375,6 +377,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               files: row.file_count,
               refreshedAt: new Date(row.indexed_at).toISOString(),
               reviews: Number(row.reviews),
+              tests: row.test_image && row.test_command ? { image: row.test_image, command: row.test_command } : null,
               state: head === undefined ? "missing" : head === row.commit_sha ? "current" : "stale",
             };
           }),
@@ -411,6 +414,22 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => void (job.message = line) });
           job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.`;
         });
+      },
+    },
+    {
+      // The project's test setup for the sandbox, set by the person; never read from the repository.
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/tests$/,
+      run: async (match, request) => {
+        const { name } = await project(decodeURIComponent(match[1]!));
+        const body = await readJson(request);
+        if (body.clear === true) {
+          await setProjectTests(db, name, null);
+          return { tests: null };
+        }
+        const setup = { image: text(body, "image"), command: parseTestCommand(text(body, "command")) };
+        await setProjectTests(db, name, setup);
+        return { tests: setup };
       },
     },
     {
@@ -730,7 +749,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         error instanceof ConfigError ||
         error instanceof ProposalNotFound ||
         error instanceof OpenPrError ||
-        error instanceof SpecError;
+        error instanceof SpecError ||
+        error instanceof SandboxError;
       const status = error instanceof HttpError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });

@@ -426,6 +426,45 @@ async function doneView(id, loaded) {
 
 // ---------------------------------------------------------------- projects
 
+/** A project's test setup: shown, set or cleared. The command is typed by the person, never read from the project. */
+function testsRow(p) {
+  const box = h("div", { class: "tests" });
+  const show = () => fill(box,
+    h("div", { class: "row" },
+      h("span", { class: "strong" }, "Tests"),
+      p.tests
+        ? h("span", { class: "small" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image))
+        : h("span", { class: "small muted" }, "Not set up: proposals for this project are not tested."),
+      h("div", { class: "spacer" }),
+      h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change" : "Set up tests")));
+  function edit() {
+    const id = `t-${p.name}`;
+    const image = h("input", { id: `${id}-image`, type: "text", spellcheck: "false", class: "mono", value: p.tests?.image ?? "", placeholder: `devcrew-test/${p.name}` });
+    const command = h("input", { id: `${id}-command`, type: "text", spellcheck: "false", class: "mono", value: p.tests?.command.join(" ") ?? "", placeholder: "dotnet test" });
+    const status = h("div", { role: "status" });
+    const save = async (body) => {
+      try {
+        p.tests = (await api(`/api/projects/${encodeURIComponent(p.name)}/tests`, body)).tests;
+        show();
+      } catch (error) {
+        fill(status, failure(error));
+      }
+    };
+    fill(box,
+      h("div", { class: "pair" },
+        h("div", { class: "field" }, h("label", { for: `${id}-image` }, "Docker image"), image),
+        h("div", { class: "field" }, h("label", { for: `${id}-command` }, "Test command"), command)),
+      h("p", { class: "small muted" }, "Runs with no network and no secrets, on a copy of the code. The first word must be dotnet, npm, node, pytest or similar. Build the image yourself; DevCrew never downloads one."),
+      status,
+      h("div", { class: "row" },
+        h("button", { class: "btn", type: "button", onclick: () => save({ image: image.value, command: command.value }) }, "Save"),
+        p.tests && h("button", { class: "linkbtn", type: "button", onclick: () => save({ clear: true }) }, "Stop testing this project"),
+        h("button", { class: "linkbtn", type: "button", onclick: show }, "Cancel")));
+  }
+  show();
+  return box;
+}
+
 async function projectsView() {
   const [projects, status] = await Promise.all([api("/api/projects"), api("/api/status")]);
   const error = h("div", {});
@@ -467,6 +506,7 @@ async function projectsView() {
       h("div", { class: "facts" },
         h("div", {}, h("div", { class: "k" }, "Files read"), h("div", { class: "v" }, p.files.toLocaleString())),
         h("div", {}, h("div", { class: "k" }, "Reviews so far"), h("div", { class: "v" }, String(p.reviews)))),
+      testsRow(p),
       h("div", { class: "small muted" }, p.root));
   });
 

@@ -23,6 +23,8 @@ import { retrieve } from "./retrieve.ts";
 import { describePlan as describePrPlan, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { recordPullRequest, saveProposal } from "./proposals.ts";
+import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
+import { SandboxError } from "./sandbox.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { loadSpec, SpecError } from "./spec.ts";
@@ -74,6 +76,11 @@ Commands:
                                   files the change may touch and the checks that say it is done. One model
                                   call with read-only tools. Never overwrites <file>, and implement refuses
                                   the draft until you delete its "draft" line.
+  project-tests <name> [--image <image> --command "<words>" | --clear]
+                                  Show, set or clear the test setup of an indexed project: the Docker
+                                  image and the command the sandbox runs (no network, no secrets).
+                                  The command's first word must be dotnet, npm, node, pytest and so on;
+                                  it is never read from the repository. A project without one is not tested.
   open-pr <proposal-folder> [--plan-only]
                                   Open a DRAFT pull request from a ready proposal you have read: shows the
                                   plan, waits for you to type yes, then pushes its change.patch as a new
@@ -104,6 +111,9 @@ async function main(argv: string[]): Promise<number> {
       spec: { type: "string" },
       ticket: { type: "string" },
       out: { type: "string" },
+      image: { type: "string" },
+      command: { type: "string" },
+      clear: { type: "boolean", default: false },
       limit: { type: "string", default: "8" },
       help: { type: "boolean", short: "h" },
     },
@@ -434,6 +444,31 @@ async function main(argv: string[]): Promise<number> {
     }
   }
 
+  if (command === "project-tests") {
+    const [name] = rest;
+    if (!name) throw new UsageError("project-tests needs the project's name (as in `index --name`).");
+    if (values.clear && (values.image || values.command)) throw new UsageError("Use --clear alone, or --image with --command.");
+    if (Boolean(values.image) !== Boolean(values.command)) throw new UsageError("Set both --image and --command.");
+    const config = loadConfig();
+    const db = connect(config.databaseUrl);
+    try {
+      await migrate(db);
+      if (values.clear) await setProjectTests(db, name, null);
+      else if (values.image && values.command) {
+        await setProjectTests(db, name, { image: values.image.trim(), command: parseTestCommand(values.command) });
+      }
+      const setup = await getProjectTests(db, name);
+      console.log(
+        setup
+          ? `${name}: tests run in ${setup.image} with ${JSON.stringify(setup.command)}`
+          : `${name}: no test setup; proposals are not tested.`,
+      );
+      return 0;
+    } finally {
+      await db.end();
+    }
+  }
+
   if (command === "open-pr") {
     const [folder] = rest;
     if (!folder) throw new UsageError("open-pr needs the proposal folder an implement run wrote.");
@@ -574,6 +609,7 @@ try {
       error instanceof DiffError ||
       error instanceof PostError ||
       error instanceof OpenPrError ||
+      error instanceof SandboxError ||
       error instanceof SpecError;
     const message = expected ? error.message : ((error as Error).stack ?? String(error));
     console.error(`ERROR ${message}`);

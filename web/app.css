@@ -244,6 +244,7 @@ code.inline {
 .list .cost { flex: 0 0 70px; text-align: right; font-weight: 600; color: #404040; }
 .list .state, .rows .state { flex: 0 0 auto; white-space: nowrap; }
 
+.tests { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .section { display: flex; flex-direction: column; gap: 14px; max-width: 900px; min-width: 0; overflow-wrap: anywhere; }
 .subtitle { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
 .rows .grow, .rows .break { overflow-wrap: anywhere; min-width: 0; text-align: right; }

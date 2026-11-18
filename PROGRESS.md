@@ -10,7 +10,7 @@ v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 
 
 Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billing in the cloud run log: $2.34 in 32 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
 
-**Next:** v3 (D1 to D8 approved 2026-11-18). Item 1.2, the sandbox runner, is done and was run for real with Docker here: no network, no secrets, the fixture's tests green on the proposal and red without the fix. Next: 1.3, the test command per project. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
+**Next:** v3 (D1 to D8 approved 2026-11-18). 1.2 (the sandbox runner) and 1.3 (the test setup per project) are done and run for real. Next: 1.4, `implement` runs the project's tests on the base and on the proposal. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
 
 ## v3: professional multi-agent
 
@@ -71,7 +71,15 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
     About 0.4 s each.
   - **Inside the container:** user 1000, no DevCrew setting or secret in the environment, root file system read-only (`EROFS`), network unreachable (`EAI_AGAIN`). A container that never ends was killed at the 3 s limit. No copy or container was left behind. $0.
   - **Not verified:** Docker Desktop on Windows (`tar` and the volume path there); official images are allowed by name, not yet pinned by digest.
-- [ ] 1.3 **The test command per project** (blocked on D1). It is stored with the project (CLI flag and screen field), picked from an allowlist (`node --test`, `npm test`, `dotnet test`, `pytest` and so on), never from the repository's own files. Done when the CLI and the screen can set it and an unknown command is refused.
+- [x] 1.3 **The test command per project** (blocked on D1). It is stored with the project (CLI flag and screen field), picked from an allowlist (`node --test`, `npm test`, `dotnet test`, `pytest` and so on), never from the repository's own files. Done when the CLI and the screen can set it and an unknown command is refused.
+  - **Done 2026-11-18.**
+    - `repos.test_image` and `repos.test_command` (jsonb) hold the setup. `src/project-tests.ts` parses the command (plain words or a JSON array; quotes, `$`, backticks and backslashes refused, since there is no shell), checks it against the sandbox's allowlists, and stores, reads or clears it.
+    - The command line has `project-tests <name> [--image … --command "…" | --clear]`. On the screen, each project card has a Tests row with "Set up tests" or "Change".
+  - **Tests (4 new):** parsing; the allowlists; set, read and clear, with an unknown project and a refused setup that changes nothing; the screen's route (checked, only from this page). Skipping the check failed 2 of them.
+  - **Run for real:**
+    - command line: yemeni-breeze set to `devcrew-test/yemeni-breeze` with `dotnet test server/YemeniBreeze.Tests --logger trx;LogFileName=r.trx --results-directory .devcrew-results`; `bash -c 'curl evil'` refused (the quote); an unknown project refused;
+    - in Chromium: `rm -rf /` refused with the allowlist message, the dotnet command saved and shown; no page errors.
+  - Postgres had stopped again between passes (the container); restarted, the run log intact. $0.
 - [ ] 1.4 **`implement` runs the tests** (blocked on 1.2 and 1.3). It runs the tests on the base and on the proposal. "Ready" also needs no new failure. The result, the proposal page and `result.json` show the outcome. Done when tests with a fake sandbox cover pass, a new failure, a failure that was already there, a timeout and no test command, and the implement golden set still scores 6/6.
 - [ ] 1.5 **Real run on yemeni-breeze** (blocked on 1.4). Re-run one of the three yemeni-breeze tickets with `dotnet test` in the sandbox. Done when the proposal is "ready" only with the tests green, and the run is recorded (cost, time, test time). `[~]` if Docker is not available where the loop runs.
 

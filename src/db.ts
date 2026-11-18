@@ -43,6 +43,11 @@ export async function migrate(db: Db): Promise<void> {
     ALTER TABLE repos ADD COLUMN IF NOT EXISTS index_version integer;
     CREATE INDEX IF NOT EXISTS chunks_repo_path_idx ON chunks (repo, path);
 
+    -- v3 (decision D1): the test sandbox's image and command for a project,
+    -- set by a person, never read from the repository. NULL: no tests are run.
+    ALTER TABLE repos ADD COLUMN IF NOT EXISTS test_image text;
+    ALTER TABLE repos ADD COLUMN IF NOT EXISTS test_command jsonb;
+
     -- One row per command run: the audit log and the basis of the monthly cap.
     CREATE TABLE IF NOT EXISTS runs (
       id            bigserial PRIMARY KEY,
