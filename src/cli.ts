@@ -28,6 +28,7 @@ import { runInSandbox, SandboxError } from "./sandbox.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { loadSpec, SpecError } from "./spec.ts";
+import { planFiles, preparePlanner, writePlanDraft } from "./planner.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { createReviewTracer, createTracer } from "./trace.ts";
 import { serve } from "./web.ts";
@@ -76,6 +77,11 @@ Commands:
                                   files the change may touch and the checks that say it is done. One model
                                   call with read-only tools. Never overwrites <file>, and implement refuses
                                   the draft until you delete its "draft" line.
+  implement-plan <path> --base <ref> --request <file> --out <folder> [--name <name>] [--plan-only]
+                                  Split a larger request (a text file) into one to six draft specs and the
+                                  order to build them in. One model call with read-only tools, under the
+                                  per-run cap. Writes <folder>/plan.md and spec-N.json (a new folder, never
+                                  an existing one); implement refuses each spec until you delete its "draft" line.
   project-tests <name> [--image <image> --command "<words>" | --clear]
                                   Show, set or clear the test setup of an indexed project: the Docker
                                   image and the command the sandbox runs (no network, no secrets).
@@ -110,6 +116,7 @@ async function main(argv: string[]): Promise<number> {
       post: { type: "string" },
       spec: { type: "string" },
       ticket: { type: "string" },
+      request: { type: "string" },
       out: { type: "string" },
       image: { type: "string" },
       command: { type: "string" },
@@ -312,6 +319,75 @@ async function main(argv: string[]): Promise<number> {
           `model=${report.model} details=${out}`,
       );
       return report.passed === report.total ? 0 : 1;
+    } finally {
+      await db.end();
+    }
+  }
+
+  if (command === "implement-plan") {
+    const [repoPath] = rest;
+    if (!repoPath || !values.base || !values.request || !values.out) {
+      throw new UsageError("implement-plan needs a repository path, --base <ref>, --request <file> and --out <folder>");
+    }
+    const request = (await readFile(values.request, "utf8")).trim();
+    if (request === "") throw new UsageError(`${values.request} is empty`);
+    // Never into an existing folder: it may hold specs someone has already edited.
+    // Checked now, before the plan is paid for, and again by mkdir itself.
+    if (await stat(values.out).then(() => true, () => false)) {
+      throw new UsageError(`${values.out} already exists; choose another --out folder. implement-plan never writes into an existing one.`);
+    }
+    const config = loadConfig();
+    const repoRoot = await resolveRepo(repoPath);
+    const baseCommit = await resolveCommit(repoRoot, values.base);
+    const db = connect(config.databaseUrl);
+    try {
+      await migrate(db);
+      const repo = values.name ?? path.basename(repoRoot).toLowerCase();
+      const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
+      const prepared = await preparePlanner(
+        { db, config, toolNames: indexed ? ["read_file", "search"] : ["read_file"] },
+        request,
+        repoRoot,
+        baseCommit,
+      );
+      const { plan } = prepared;
+      console.log(
+        `Plan for ${repoRoot} at ${values.base} (${baseCommit.slice(0, 7)}). Budget: $${plan.allowanceUsd.toFixed(2)}, ` +
+          `${plan.toolCalls} tool calls, costs at most $${plan.worstCaseUsd.toFixed(2)}. Model ${config.model}. ` +
+          (indexed ? `Index: "${repo}".` : `Index: none for "${repo}", read_file only.`),
+      );
+      if (values["plan-only"]) {
+        console.log("\nIMPLEMENT_PLAN_PLANNED --plan-only: nothing was sent to a model.");
+        return 0;
+      }
+      const tools = [baseReadFileTool(repoRoot, baseCommit, prepared.boundary)];
+      if (indexed) {
+        tools.push(indexSearchTool(db, { repo, embed: await createEmbedder(config.embedding) }, prepared.boundary, IMPLEMENTER_TOOL_BYTES));
+      }
+      const started = Date.now();
+      const draft = await writePlanDraft({ db, config, callModel: callClaude, tools }, request, prepared, {
+        repoRoot,
+        base: values.base,
+        baseCommit,
+      });
+      await mkdir(values.out);
+      for (const [name, text] of Object.entries(planFiles(draft))) await writeFile(path.join(values.out, name), text, { flag: "wx" });
+
+      console.log(`\nPLAN written to ${path.resolve(values.out)}: plan.md and ${draft.specs.length} draft spec${draft.specs.length === 1 ? "" : "s"}.`);
+      for (const p of draft.specs) {
+        console.log(`  ${p.number}. ${p.spec.title ?? p.spec.goal}${p.after.length > 0 ? ` (after ${p.after.join(", ")})` : ""}: ${p.spec.files.join(", ")}`);
+      }
+      for (const sh of draft.shared) console.log(`  shared: ${sh.entry} is allowed by specs ${sh.specs.join(", ")}`);
+      for (const p of draft.specs) for (const r of p.removed) console.log(`  removed from spec ${p.number}: ${r.entry}: ${r.reason}`);
+      if (draft.notes) console.log(`\nNotes from the planner:\n  ${draft.notes}`);
+      console.log(
+        `\nIMPLEMENT_PLAN_DONE specs=${draft.specs.length} shared=${draft.shared.length} ` +
+          `removed=${draft.specs.reduce((n, p) => n + p.removed.length, 0)} tool_calls=${draft.toolCalls.length} ` +
+          `tokens_in=${draft.usage.inputTokens} tokens_out=${draft.usage.outputTokens} ` +
+          `cost=$${draft.usage.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
+          `duration=${((Date.now() - started) / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode}`,
+      );
+      return 0;
     } finally {
       await db.end();
     }
