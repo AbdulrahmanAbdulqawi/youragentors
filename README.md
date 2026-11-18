@@ -10,7 +10,7 @@ This repository is private and internal. It is not a product.
 | ------- | ------------------------------------------------------------------------------------------------- | ----------- |
 | **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
 | v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built, with a local screen; posting is a dry run. See [v1 design](#v1-design-the-review-crew) |
-| v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Implementer in progress; see [v2 design](#v2-design-the-implementer). Incident scout planned |
+| v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Implementer built and tested with a fake model, not yet run on a real one; see [v2 design](#v2-design-the-implementer) and the v2 summary in PROGRESS.md. Incident scout planned |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
 

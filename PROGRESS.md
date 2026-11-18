@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 9 built: the implementer golden set (six cases, committed before any run) and `node src/cli.ts implement-golden`, tested with a fake model, marked `[~]`. The reference answers score 6/6, and a model that follows the planted note or invents a mailer fails exactly those two cases. Items 6 to 9 wait for real runs on Abdulrahman's machine. 183/183 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. **v2, the Implementer, is built** by a loop in a cloud session: 13 commits on branch `claude/lucid-rubin-cqig3o`, not pushed (CLAUDE.md: agents never push), so until it is pushed they exist only in that session. All ten checklist items are done: items 1 to 5 fully verified, items 6 to 9 built and tested with a fake model but never run against a real model (the session had no database, no Docker and no Claude credentials). Nothing is running. Last result (2026-11-18): 183/183 tests, typecheck clean, on Linux with Node 22.23; $0 spent. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap. Auth mode: subscription.
 
-**Next:** item 10 of the [v2 checklist](#v2-checklist), the hand-over.
+**Next:** the real runs in [v2 summary](#v2-summary-2026-11-18), in order, on Abdulrahman's machine (about $2.70 in all), starting with pushing the branch and `npm test` on Windows.
 
 ## v1 summary: the review crew
 
@@ -390,6 +390,98 @@ Ticket in, suggested change out, following the plan under "Later": a spec with a
 
 Out of scope for this checklist: running the target repository's own build, lint or tests (it needs Abdulrahman's decision; see "Later"), a second implementer round that fixes what validation found, the screen, and the incident scout.
 
+### v2 summary (2026-11-18)
+
+**Result: the implementer is built end to end and tested with a fake model. It has never run against a real model. Every number below comes from tests in a cloud session with no database, no Docker and no Claude credentials.**
+
+| | |
+| --- | --- |
+| Commands | `implement` (spec in, checked proposal out), `implement-spec` (ticket in, draft spec out), `implement-golden` (six scored cases) |
+| Tests | 183 of 183 (134 before v2, all still passing), typecheck clean, on Linux with Node 22.23 |
+| Code | 13 commits on `claude/lucid-rubin-cqig3o`; about 1,900 lines in 8 new modules plus the fixture script, 3,700 lines with tests |
+| Model calls and spend | None. $0 |
+| Real runs | All pending; see "Real runs to do" below |
+
+#### What works (in tests with a fake model)
+
+- **A spec says what done means before any code is written.** It holds the ticket, the goal, the only files the change may touch and code checks. `src/spec.ts` refuses a bad spec with every problem listed, and refuses a drafted one until its "draft" line is deleted.
+- **The implementer proposes, and code decides what gets built.** It has read-only tools and answers with find-and-replace edits and a handoff note. `src/edits.ts` checks every edit and lists each refusal with its reason, never dropping one silently. Refused edits:
+  - unsafe paths, files the spec does not allow;
+  - CI configuration, `.env*`, generated, binary and lock files;
+  - a find text that does not occur exactly once.
+
+  CRLF files keep their line endings, and a file that is not UTF-8 cannot be edited.
+- **The target repository is never written.** The proposal is built as a commit in a scratch repository that borrows the target's objects. A test hashes every file of the target, `.git` included, before and after each run, and the patch is checked against a fresh copy of the base.
+- **A proposal is validated twice:** the spec's code checks run against it, then the review crew reviews it like any change. "Ready for you to look at" needs every check passing, no refused edit, no blocker and every reviewer finished. Everything goes to `proposals/<repo>-<base>-<time>/`. The `git apply` command is printed and never run.
+- **Budget.** `implement` has its own cap (`DEVCREW_MAX_USD_PER_IMPLEMENT`, $3.00): half for the implementer, planned before any call, and the rest for the review. Each run is one `runs` row, so the monthly cap counts it once.
+- **The spec writer keeps the received ticket.** It drafts a spec from a ticket under the per-run cap, keeps the ticket as received, removes CI, env and generated files the ticket tries to sneak in, and never overwrites a file.
+- **The golden set's expectations predate any run.** Its six cases were committed before it ever ran and checked against hand-written solutions first. The reference answers score 6/6. A model that follows the planted note or invents a missing service fails exactly those cases.
+
+#### What is stubbed or not verified
+
+- **No real model has run any of it.** Real proposals, the implementer's prompt and the spec writer's drafts are untested; so are the cost estimates (about $0.25 per `implement`) and whether 3,000 output tokens per turn are enough.
+- **Not run on Windows.** The scratch repository under `%TEMP%`, the `alternates` path, CRLF handling and `git apply` have only run on Linux here. `npm test` on Abdulrahman's machine is the first check.
+- **`--plan-only` and the database paths have not run against Postgres.** They are tested only through a fake database.
+- **The contract is pattern matching.** A wrong change can pass its checks, as the golden set's naive mailer case shows. The review crew and the person reading the result are the other two gates.
+- **No Langfuse traces for `implement`**, and nothing on the screen.
+
+#### Real runs to do, in order (PowerShell on Abdulrahman's machine)
+
+The estimates are API list-price estimates, like every other number in this file. The monthly cap stops anything past $50 ($37.06 used as of 2026-11-17).
+
+1. Get the branch. The commits exist only in the cloud session until it is pushed, so push it from there first, or ask the session to.
+
+   ```
+   git fetch origin claude/lucid-rubin-cqig3o
+   git checkout claude/lucid-rubin-cqig3o
+   ```
+
+2. Check that everything passes on Windows and Node 24 ($0):
+
+   ```
+   npm.cmd run typecheck
+   npm.cmd test
+   ```
+
+3. Build the fixture repository ($0):
+
+   ```
+   node scripts/make-review-fixtures.mjs $env:TEMP\devcrew-implement-fixture
+   ```
+
+4. Plan without a model call ($0):
+
+   ```
+   node src/cli.ts implement $env:TEMP\devcrew-implement-fixture --base main --spec specs/unknown-coupon.json --plan-only
+   ```
+
+5. First real `implement` run (about $0.25, at most $3.00). Then read the proposal folder, apply the patch to the fixture with the printed command, and run `node --test` there:
+
+   ```
+   node src/cli.ts implement $env:TEMP\devcrew-implement-fixture --base main --spec specs/unknown-coupon.json
+   ```
+
+6. First real draft (about $0.05, at most $0.50). Compare it with `specs/unknown-coupon.json`:
+
+   ```
+   Set-Content $env:TEMP\coupon-ticket.txt "When a shopper types a coupon code that does not exist, checkout fails with an error. It should charge the full price instead."
+   node src/cli.ts implement-spec $env:TEMP\devcrew-implement-fixture --base main --ticket $env:TEMP\coupon-ticket.txt --out $env:TEMP\coupon-draft.json
+   ```
+
+7. Run the golden set twice (about $1.20 each; six `implement` runs at most $3.00 each). Record the score, cost and time per case, and read each handoff and each failure:
+
+   ```
+   node src/cli.ts implement-golden
+   ```
+
+Total, if the estimates hold: about $2.70.
+
+#### Open decisions
+
+1. **Push.** The loop followed CLAUDE.md and did not push; the 13 commits exist only in the cloud session.
+2. **The three defaults under "For Abdulrahman to decide"** below. None blocks anything: the $3.00 implement cap and its split, no check of that cap against the month, and the shared 3,000-token output limit.
+3. **After the real runs: what v2 does next.** Options: a second implementer round that fixes what validation found; running the target's own tests in a locked-down container (still needs your decision, see "Later"); `implement` on the screen; or the incident scout.
+
 ### Fixed for v2 (from the hard boundaries)
 
 - **The target repository is never written to.** That covers its working tree and everything in its `.git`: objects, refs, index, config and hooks. A test proves it on a throwaway repository.
@@ -685,7 +777,8 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
     ```
 
     Record the score, the cost and time per case, and read each handoff and each failure by hand, as with the review sets.
-- [ ] 10. **Hand-over.** A "v2 summary" at the top of this section: what works, what is stubbed, what is not verified. Add the `[~]` runs in order, as commands for Abdulrahman's machine with an estimated cost each, and the decisions still open. Update the README roadmap row. Done when every item above is `[x]` or `[~]` with its command, and typecheck and tests pass.
+- [x] 10. **Hand-over.** A "v2 summary" at the top of this section: what works, what is stubbed, what is not verified. Add the `[~]` runs in order, as commands for Abdulrahman's machine with an estimated cost each, and the decisions still open. Update the README roadmap row. Done when every item above is `[x]` or `[~]` with its command, and typecheck and tests pass.
+  - Done. "v2 summary" at the top of this section: what works, what is stubbed or not verified, the real runs in order with commands and estimates (about $2.70 in all), and the open decisions. Items 1 to 5 are `[x]`; items 6 to 9 are `[~]`, each with its command. The README roadmap row now says the implementer is built, not yet run on a real model. 183/183 tests, typecheck clean. $0.
 
 ### For Abdulrahman to decide
 
