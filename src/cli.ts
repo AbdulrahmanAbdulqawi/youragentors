@@ -364,7 +364,9 @@ async function main(argv: string[]): Promise<number> {
       }
       console.log(
         `\nIMPLEMENT_SPEC_DONE files=${draft.spec.files.length} checks=${draft.spec.checks.length} removed=${draft.removed.length} ` +
-          `duration=${((Date.now() - started) / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode} (cost and tokens are in the run log)`,
+          `tool_calls=${draft.toolCalls.length} tokens_in=${draft.usage.inputTokens} tokens_out=${draft.usage.outputTokens} ` +
+          `cost=$${draft.usage.costUsd.toFixed(4)}${config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : ""} ` +
+          `duration=${((Date.now() - started) / 1000).toFixed(1)}s model=${config.model} auth=${config.auth.mode}`,
       );
       return 0;
     } finally {

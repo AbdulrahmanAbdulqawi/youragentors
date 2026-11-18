@@ -82,6 +82,8 @@ test("a good draft keeps the ticket as received, and implement refuses it until 
   assert.equal(d.spec.ticket, ticket, "the ticket is the one received, not the model's");
   assert.deepEqual(d.spec.files, goodSpec.files);
   assert.equal(d.notes, "I assumed the test file is new.");
+  assert.equal(d.usage.costUsd, 0.03, "the cost comes back for the command to print");
+  assert.equal(d.usage.inputTokens, 900);
   assert.deepEqual(d.removed, []);
 
   const written = JSON.parse(d.fileText);

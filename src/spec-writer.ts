@@ -195,7 +195,7 @@ export async function writeSpecDraft(
   ticket: string,
   prepared: PreparedSpecWriter,
   where: { repoRoot: string; base: string; baseCommit: string },
-): Promise<SpecDraft> {
+): Promise<SpecDraft & { usage: { inputTokens: number; outputTokens: number; costUsd: number }; toolCalls: string[] }> {
   const { db, config } = deps;
   const started = Date.now();
   const toolCalls: string[] = [];
@@ -233,7 +233,7 @@ export async function writeSpecDraft(
   try {
     const draft = parseDraft(response.text, ticket);
     await log(true, usage, { spec: draft.spec, notes: draft.notes, removed: draft.removed, modelsUsed: response.modelsUsed });
-    return draft;
+    return { ...draft, usage, toolCalls };
   } catch (error) {
     await log(false, usage, { error: (error as Error).message, reply: response.text.slice(0, 2000) });
     throw error;
