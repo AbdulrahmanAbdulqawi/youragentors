@@ -885,6 +885,21 @@ async function editorView({ project, base, spec, notes, removed }) {
     h("div", { class: "row" }, approve))];
 }
 
+const TEST_VERDICT = {
+  passed: "Tests pass",
+  "already failing": "Nothing new fails",
+  "new failures": "New failures",
+  failed: "Tests fail",
+  "cannot judge": "Cannot judge",
+  "timed out": "Timed out",
+  flaky: "Flaky",
+  "could not run": "Could not run",
+  "not run": "Not run",
+};
+const testLine = (run) => run.timedOut ? "timed out"
+  : run.total !== undefined ? `${run.total - (run.failing?.length ?? 0)}/${run.total} pass`
+    : run.exitCode === 0 ? "pass" : `fail (exit ${run.exitCode})`;
+
 async function proposalsView() {
   const proposals = await api("/api/proposals");
   const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
@@ -950,6 +965,16 @@ async function proposalView(id) {
             h("span", { class: "small muted" }, c.why), h("br"),
             h("span", { class: "small muted" }, `${c.file}${c.line ? `:${c.line}` : ""} must ${c.must} `, h("code", { class: "inline" }, c.pattern))),
           h("span", { class: `state ${c.passed ? "good" : "bad"}` }, c.passed ? "Passed" : "Failed"))))),
+    p.tests && section("The project's tests",
+      h("div", { class: "row" },
+        h("span", { class: `state ${p.tests.verdict === "not run" ? "" : p.tests.ok ? "good" : "bad"}` }, TEST_VERDICT[p.tests.verdict] ?? p.tests.verdict),
+        p.tests.command && h("span", { class: "small muted" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image))),
+      h("p", { class: "body" }, p.tests.summary),
+      p.tests.base && p.tests.proposal && h("div", { class: "facts" },
+        h("div", {}, h("div", { class: "k" }, "Before the change"), h("div", { class: "v" }, testLine(p.tests.base))),
+        h("div", {}, h("div", { class: "k" }, "With the change"), h("div", { class: "v" }, testLine(p.tests.proposal)))),
+      (p.tests.newFailures ?? []).length > 0 && h("div", { class: "rows" }, p.tests.newFailures.map((t) => h("div", {}, h("span", { class: "strong break" }, t), h("span", { class: "state bad" }, "Fails only with the change")))),
+      p.tests.proposal && !p.tests.ok && h("details", {}, h("summary", { class: "linkbtn" }, "The test output (its end)"), h("pre", { class: "code" }, p.tests.proposal.outputTail))),
     p.handoff && section("What the implementer says",
       p.handoff.split(/\n\s*\n/).map((para) => h("p", { class: "body" }, withCode(para.replace(/^- /gm, "• "))))),
     p.review && section("What the reviewers found",

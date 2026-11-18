@@ -25,7 +25,10 @@ import {
   runImplementer,
 } from "./implementer.ts";
 import { priceFor } from "./pricing.ts";
+import type { ProjectTests } from "./project-tests.ts";
 import { ProposalError, withProposal } from "./proposal.ts";
+import type { SandboxRequest, SandboxResult } from "./sandbox.ts";
+import { runProjectTests, type TestOutcome } from "./test-run.ts";
 import { indexSearchTool, type ReviewResult, reviewAsJson, runReview } from "./review.ts";
 import type { Spec } from "./spec.ts";
 
@@ -38,6 +41,8 @@ export interface ImplementDeps {
   callModel: CallModel;
   /** Gives the implementer and the reviewers `search`; absent when the repository is not indexed. */
   index?: { repo: string; embed: Embedder };
+  /** The project's test setup (v3): the tests then run on the base and the proposal, and "ready" needs them. */
+  tests?: { setup: ProjectTests; run?: (request: SandboxRequest) => Promise<SandboxResult> };
 }
 
 export interface PlannedImplement {
@@ -115,6 +120,8 @@ export interface ImplementOutcome {
   review?: ReviewResult;
   /** The proposed change as a patch for the target, when one was built. */
   patch?: string;
+  /** The project's own tests on the base and the proposal, when the project has a test setup and a change was built. */
+  tests?: TestOutcome;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
@@ -147,6 +154,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   let contract: ContractResult | undefined;
   let review: ReviewResult | undefined;
   let patch: string | undefined;
+  let tests: TestOutcome | undefined;
 
   // From here on the implementer's money is spent. Whatever fails next is
   // logged with that cost before it is thrown, so the monthly cap counts it.
@@ -189,6 +197,10 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
           if (!(error instanceof ProposalError)) throw error;
           reasons.push(error.message.replace(/\.$/, ""));
         }
+        if (patch !== undefined && deps.tests) {
+          tests = await runProjectTests(deps.tests.setup, { repoRoot: planned.repoRoot, baseCommit: planned.baseCommit, patch }, deps.tests.run);
+          if (!tests.ok) reasons.push(tests.summary.replace(/^The /, "the ").replace(/\.$/, ""));
+        }
         if (contract && !contract.passed) {
           const failed = contract.checks.filter((c) => !c.passed).length;
           reasons.push(`${failed} of ${contract.checks.length} code checks failed`);
@@ -228,7 +240,8 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   const headline =
     status === "ready"
       ? `Ready for you to look at: ${plural(edits!.files.size, "file", "files")} changed, ` +
-        `all ${contract!.checks.length} code checks passed, no blocker in the review.`
+        `all ${contract!.checks.length} code checks passed, no blocker in the review` +
+        (tests ? `, and the project's tests ${tests.verdict === "passed" ? "pass" : "show nothing new failing"}.` : ".")
       : status === "failed"
         ? `Failed: ${reasons.join("; ")}`
         : `Not ready: ${reasons.join("; ")}.`;
@@ -242,6 +255,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     contract,
     review,
     patch,
+    tests,
     inputTokens: implementer.inputTokens + (review?.inputTokens ?? 0),
     outputTokens: implementer.outputTokens + (review?.outputTokens ?? 0),
     costUsd: implementer.costUsd + (review?.costUsd ?? 0),
@@ -293,6 +307,7 @@ export function resultJson(config: Config, spec: Spec, planned: PlannedImplement
     },
     contract,
     review: review && reviewAsJson(config, review),
+    tests: outcome.tests ?? { verdict: "not run", summary: "This project has no test setup, so its tests were not run." },
     inputTokens: outcome.inputTokens,
     outputTokens: outcome.outputTokens,
     costUsd: outcome.costUsd,
@@ -332,6 +347,13 @@ export function proposalFiles(config: Config, spec: Spec, planned: PlannedImplem
 export function describeOutcome(outcome: ImplementOutcome): string {
   const lines = [outcome.headline];
   if (outcome.contract) lines.push("", describeContract(outcome.contract));
+  if (outcome.tests) {
+    const t = outcome.tests;
+    lines.push("", `Tests (${t.command.join(" ")} in ${t.image}): ${t.verdict}. ${t.summary}`);
+    if (t.base && t.proposal) {
+      lines.push(`  base: exit ${t.base.exitCode} in ${(t.base.durationMs / 1000).toFixed(1)}s · proposal: exit ${t.proposal.exitCode} in ${(t.proposal.durationMs / 1000).toFixed(1)}s`);
+    }
+  }
   if (outcome.edits && outcome.edits.refused.length > 0) {
     lines.push("", "Refused edits:", ...outcome.edits.refused.map((r) => `  ${r.file}: ${r.reason}`));
   }

@@ -24,7 +24,7 @@ import { describePlan as describePrPlan, OpenPrError, openPr, planOpenPr } from 
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { recordPullRequest, saveProposal } from "./proposals.ts";
 import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
-import { SandboxError } from "./sandbox.ts";
+import { runInSandbox, SandboxError } from "./sandbox.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { loadSpec, SpecError } from "./spec.ts";
@@ -398,11 +398,17 @@ async function main(argv: string[]): Promise<number> {
       const repo = values.name ?? path.basename(path.resolve(repoPath)).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       const planned = await planImplement({ db, config, searchAvailable: indexed }, repoPath, values.base, spec);
+      const testSetup = indexed ? await getProjectTests(db, repo) : undefined;
       console.log(describePlan(config, planned));
       console.log(
         indexed
           ? `Index: "${repo}" (the implementer and reviewers can search it)`
           : `Index: none for "${repo}", so the implementer and reviewers have read_file only.`,
+      );
+      console.log(
+        testSetup
+          ? `Tests: ${testSetup.command.join(" ")} in ${testSetup.image}, on the base and the proposal, in the sandbox (no network, ${config.sandbox.timeoutS}s each).`
+          : `Tests: none set for "${repo}" (project-tests), so the project's tests are not run.`,
       );
       if (values["plan-only"]) {
         console.log("\nIMPLEMENT_PLANNED --plan-only: nothing was sent to a model.");
@@ -415,6 +421,7 @@ async function main(argv: string[]): Promise<number> {
           config,
           callModel: callClaude,
           index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
+          tests: testSetup && { setup: testSetup, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) },
         },
         spec,
         planned,

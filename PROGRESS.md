@@ -10,7 +10,7 @@ v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 
 
 Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billing in the cloud run log: $2.34 in 32 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
 
-**Next:** v3 (D1 to D8 approved 2026-11-18). 1.2 (the sandbox runner) and 1.3 (the test setup per project) are done and run for real. Next: 1.4, `implement` runs the project's tests on the base and on the proposal. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
+**Next:** v3 (D1 to D8 approved 2026-11-18). 1.2 to 1.4 are done and run for real: `implement` now runs the project's tests in the sandbox and needs them to pass (fixture: 5/5 before, 8/8 after; golden 6/6). Next: 1.5, a real run on yemeni-breeze with `dotnet test` (needs the image `devcrew-test/yemeni-breeze` built). Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
 
 ## v3: professional multi-agent
 
@@ -80,7 +80,18 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
     - command line: yemeni-breeze set to `devcrew-test/yemeni-breeze` with `dotnet test server/YemeniBreeze.Tests --logger trx;LogFileName=r.trx --results-directory .devcrew-results`; `bash -c 'curl evil'` refused (the quote); an unknown project refused;
     - in Chromium: `rm -rf /` refused with the allowlist message, the dotnet command saved and shown; no page errors.
   - Postgres had stopped again between passes (the container); restarted, the run log intact. $0.
-- [ ] 1.4 **`implement` runs the tests** (blocked on 1.2 and 1.3). It runs the tests on the base and on the proposal. "Ready" also needs no new failure. The result, the proposal page and `result.json` show the outcome. Done when tests with a fake sandbox cover pass, a new failure, a failure that was already there, a timeout and no test command, and the implement golden set still scores 6/6.
+- [x] 1.4 **`implement` runs the tests** (blocked on 1.2 and 1.3). It runs the tests on the base and on the proposal. "Ready" also needs no new failure. The result, the proposal page and `result.json` show the outcome. Done when tests with a fake sandbox cover pass, a new failure, a failure that was already there, a timeout and no test command, and the implement golden set still scores 6/6.
+  - **Done 2026-11-18.**
+    - `src/test-run.ts` runs the project's tests on the base and the proposal side by side, and a failing proposal once more. It reads JUnit and TRX reports and judges: passed, already failing, new failures, failed, cannot judge, timed out, flaky, or could not run. Only passed and already failing let a proposal be ready.
+    - `implement` takes the project's test setup, from the command line and the screen, and the configured limits. It puts the verdict in its reasons, headline, output and `result.json` ("not run" when there is no setup). The proposal page has a "The project's tests" section (before and after, new failures, and the output's end when it fails).
+    - The sandbox now makes `.devcrew-results/` in each copy; Node's JUnit reporter does not create it, which the first real run showed as exit 7 on both runs, judged "cannot judge".
+  - **Tests (4 new):** report parsing; every verdict; the runs requested (base once, proposal once, again only on failure, not after a timeout; Docker missing gives "could not run"); `implement` with a fake sandbox (ready only when the tests pass, the proposal's own patch tested, the result recording it, nothing run without a setup). Ignoring the verdict, or letting new failures count as ok, failed them. 214/214.
+  - **Run for real, Docker here.** The review fixture was indexed ($0) with `node --test` and a JUnit reporter in `mcr.microsoft.com/devcontainers/javascript-node:24`, then `implement` ran on the unknown-coupon spec:
+    - ready, "and the project's tests pass": base 5/5 and proposal 8/8, from the report, 0.5 s each;
+    - $0.089, 15.6 s.
+
+    The proposal page showed the same in Chromium, with no errors. The golden set (no test setup) scored **6/6**, $0.306.
+  - Spent this run: $0.50 ($0.11 for the run that found the missing folder, $0.09, $0.31).
 - [ ] 1.5 **Real run on yemeni-breeze** (blocked on 1.4). Re-run one of the three yemeni-breeze tickets with `dotnet test` in the sandbox. Done when the proposal is "ready" only with the tests green, and the run is recorded (cost, time, test time). `[~]` if Docker is not available where the loop runs.
 
 **Stage 2: the fix loop.** The implementer sees what failed and gets another try.

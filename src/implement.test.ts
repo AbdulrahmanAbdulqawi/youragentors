@@ -256,3 +256,47 @@ test("an unexpected error after the implementer is still logged with its cost, t
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("with a test setup, ready also needs the project's tests; the outcome is in the result", async () => {
+  const setup = { image: "devcrew-test/shop", command: ["node", "--test"] };
+  const sandbox = (proposalExit: number) => {
+    const requests: { patch?: string; image: string }[] = [];
+    const run = async (request: { patch?: string; image: string }) => {
+      requests.push(request);
+      const exit = request.patch ? proposalExit : 0;
+      return { exitCode: exit, passed: exit === 0, timedOut: false, outputTooLarge: false, killed: false, outputTail: exit ? "not ok 1 - coupon" : "ok", outputBytes: 2, durationMs: 300, reports: {} };
+    };
+    return { requests, run };
+  };
+  for (const [proposalExit, status] of [[0, "ready"], [1, "not ready"]] as const) {
+    const repo = makeTarget();
+    try {
+      const before = snapshot(repo);
+      const { db, runs } = fakeDb();
+      const { callModel } = fakeModel({ edits: goodEdits, handoff: "Done." });
+      const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+      const fake = sandbox(proposalExit);
+      const outcome = await runImplement({ db, config, callModel, tests: { setup, run: fake.run as never } }, spec, planned);
+      assert.equal(outcome.status, status);
+      assert.equal(fake.requests.filter((r) => r.patch === outcome.patch).length, proposalExit ? 2 : 1, "the proposal's own patch is tested");
+      assert.equal(fake.requests.filter((r) => r.patch === undefined).length, 1, "and the base once");
+      const tests = JSON.parse(runs[0]![7] as string).tests;
+      if (status === "ready") {
+        assert.match(outcome.headline, /and the project's tests pass\.$/);
+        assert.equal(tests.verdict, "passed");
+      } else {
+        assert.equal(outcome.headline, "Not ready: the project's tests fail with the proposal and passed on the base (exit 1).");
+        assert.equal(tests.verdict, "failed");
+      }
+      assert.deepEqual(snapshot(repo), before, "the target is unchanged");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // Without a test setup nothing is run, and the result says so.
+  const { outcome, files } = await implement({ edits: goodEdits, handoff: "Done." });
+  assert.equal(outcome.status, "ready");
+  assert.equal(outcome.tests, undefined);
+  assert.equal(JSON.parse(files["result.json"]!).tests.verdict, "not run");
+});

@@ -67,6 +67,7 @@ interface StoredResult {
   implementer?: { ok?: boolean; error?: string; toolCalls?: string[] };
   edits?: { files?: string[]; created?: string[]; refused?: Array<{ file: string; reason: string }> };
   contract?: { passed?: boolean; checks?: Array<Record<string, unknown> & { passed?: boolean }> };
+  tests?: Record<string, unknown>;
   review?: {
     counts?: { blocker?: number; "should-fix"?: number; nit?: number };
     issues?: unknown[];
@@ -196,6 +197,10 @@ export async function readProposal(proposalsDir: string, id: string) {
     handoff: handoff.replace(/^# Handoff from the implementer\s*/, "").trim(),
     spec: specText === undefined ? undefined : (JSON.parse(specText) as { goal?: string; files?: string[]; forYou?: string[]; ticket?: string }),
     patch: patch ?? null,
+    /** The project's own tests (v3): the verdict and both runs, or "not run" with why. Undefined for proposals made before v3. */
+    tests: result.tests as
+      | { verdict: string; ok?: boolean; summary: string; image?: string; command?: string[]; newFailures?: string[]; base?: Record<string, unknown>; proposal?: Record<string, unknown> }
+      | undefined,
     pullRequest: pr === undefined ? null : (JSON.parse(pr) as PullRequestRecord),
     applyCommand:
       patch === undefined || !result.repoRoot

@@ -9,7 +9,7 @@
 // See "Sandbox design" in PROGRESS.md.
 
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { withPatchCommit } from "./proposal.ts";
@@ -239,6 +239,8 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
     } else {
       await exportTree(spawner, request.repoRoot, request.commit, copyDir, limits.copyMaxBytes);
     }
+    // The folder test commands write JUnit or TRX reports into; most reporters will not create it.
+    await mkdir(path.join(copyDir, RESULTS_DIR), { recursive: true });
     await openUp(copyDir);
 
     const name = `devcrew-sandbox-${path.basename(copyDir).slice(SANDBOX_PREFIX.length).toLowerCase().replace(/[^a-z0-9]/g, "")}-${Date.now()}`;

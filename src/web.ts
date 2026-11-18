@@ -27,8 +27,8 @@ import { gitRead } from "./repo.ts";
 import { planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { baseReadFileTool, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { OpenPrError, openPr, planOpenPr, type Runner } from "./open-pr.ts";
-import { parseTestCommand, setProjectTests } from "./project-tests.ts";
-import { SandboxError } from "./sandbox.ts";
+import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
+import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
 import { listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
@@ -54,6 +54,8 @@ export interface WebDeps {
   proposalsDir?: string;
   /** How open-pr runs git and gh; tests give a fake. */
   openPrRunner?: Runner;
+  /** How the sandbox runs a project's tests; tests give a fake. */
+  sandboxRun?: (request: SandboxRequest) => Promise<SandboxResult>;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -650,9 +652,16 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       pattern: /^\/api\/implement$/,
       run: async (_match, request) => {
         const { spec, name, planned } = await implementPlan(await readJson(request));
+        const testSetup = await getProjectTests(db, name);
         return start("implement", name, "The implementer is writing the change; then the checks and the reviewers run.", async (job) => {
           const outcome = await runImplement(
-            { db, config, callModel: deps.callModel, index: { repo: name, embed: await embed() } },
+            {
+              db,
+              config,
+              callModel: deps.callModel,
+              index: { repo: name, embed: await embed() },
+              tests: testSetup && { setup: testSetup, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) },
+            },
             spec,
             planned,
           );

@@ -134,8 +134,8 @@ test("the proposal's copy is the commit plus the patch; reports come back; the t
     let seen: Record<string, string> = {};
     const fake = fakeDocker({
       run: (copyDir, write) => {
-        seen = Object.fromEntries(readdirSync(copyDir).map((f) => [f, readFileSync(path.join(copyDir, f), "utf8")]));
-        mkdirSync(path.join(copyDir, RESULTS_DIR));
+        assert.ok(existsSync(path.join(copyDir, RESULTS_DIR)), "the reports folder is there for the command to write into");
+        seen = Object.fromEntries(readdirSync(copyDir).filter((f) => f !== RESULTS_DIR).map((f) => [f, readFileSync(path.join(copyDir, f), "utf8")]));
         writeFileSync(path.join(copyDir, RESULTS_DIR, "r.xml"), "<testsuites tests=\"1\" failures=\"0\"/>");
         write("ok 1 - a\n");
         return 0;
