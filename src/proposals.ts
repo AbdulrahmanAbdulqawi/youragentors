@@ -40,6 +40,20 @@ export async function saveProposal(
   return { id, folder };
 }
 
+/** The draft pull request a proposal became, saved by open-pr's callers once it is open. */
+export interface PullRequestRecord {
+  url: string;
+  branch: string;
+  commit: string;
+  openedAt: string;
+}
+
+/** Records the pull request a proposal became. Fails if one is already recorded: one proposal, one pull request. */
+export async function recordPullRequest(folder: string, record: Omit<PullRequestRecord, "openedAt">, now: Date = new Date()): Promise<void> {
+  const full: PullRequestRecord = { ...record, openedAt: now.toISOString() };
+  await writeFile(path.join(folder, "pr.json"), `${JSON.stringify(full, null, 2)}\n`, { flag: "wx" });
+}
+
 interface StoredResult {
   status?: string;
   headline?: string;
@@ -145,6 +159,7 @@ export async function readProposal(proposalsDir: string, id: string) {
   const specText = await readText(folder, "spec.json");
   const patch = await readText(folder, "change.patch");
   const handoff = (await readText(folder, "handoff.md")) ?? "";
+  const pr = await readText(folder, "pr.json");
   return {
     ...summary(id, result, startedAt(id, (await lstat(folder)).mtime)),
     reasons: result.reasons ?? [],
@@ -181,6 +196,7 @@ export async function readProposal(proposalsDir: string, id: string) {
     handoff: handoff.replace(/^# Handoff from the implementer\s*/, "").trim(),
     spec: specText === undefined ? undefined : (JSON.parse(specText) as { goal?: string; files?: string[]; forYou?: string[]; ticket?: string }),
     patch: patch ?? null,
+    pullRequest: pr === undefined ? null : (JSON.parse(pr) as PullRequestRecord),
     applyCommand:
       patch === undefined || !result.repoRoot
         ? null

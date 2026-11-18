@@ -349,6 +349,8 @@ node src/cli.ts open-pr proposals/<folder>
 - **What it refuses:** a proposal that is not ready, a remote that is not GitHub, a base that is not a branch there, and a branch that already exists. It pushes with `git push <url> <commit>:refs/heads/devcrew/…`: never forced, never to an existing branch.
 - **What it never does:** merge, or mark the pull request ready. A person does both on GitHub, after CI. `src/boundaries.test.ts` fails if any file other than `src/open-pr.ts` pushes or opens a pull request, or if any file merges or force-pushes.
 - **Sign-ins:** it uses your own git and `gh` sign-ins; DevCrew holds no GitHub token. The local clone is still only read.
+- **One proposal, one pull request:** once the pull request is open, `pr.json` is saved in the proposal folder and `open-pr` refuses that proposal from then on.
+- **From the screen:** the same thing is on the screen (Implement → a proposal → "Open a draft pull request…"). The page shows the plan and enables the button only when the box holds exactly `yes`. The server refuses the request without that word too, so nothing can be pushed by skipping the page.
 
 **Budget (items 6 and 7).** `DEVCREW_MAX_USD_PER_IMPLEMENT` (default $3.00) covers a whole `implement` run, and the monthly cap applies as everywhere.
 

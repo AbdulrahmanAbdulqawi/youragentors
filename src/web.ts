@@ -24,7 +24,8 @@ import type { Embedder } from "./embed.ts";
 import { indexRepo } from "./indexer.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
-import { listProposals, ProposalNotFound, readProposal } from "./proposals.ts";
+import { OpenPrError, openPr, planOpenPr, type Runner } from "./open-pr.ts";
+import { listProposals, ProposalNotFound, readProposal, recordPullRequest } from "./proposals.ts";
 import { prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
 import type { Finding, ReviewerResult } from "./reviewer.ts";
@@ -45,6 +46,8 @@ export interface WebDeps {
   envFile?: string;
   /** Where implement writes its proposal folders. Defaults to proposals/ in the working directory. */
   proposalsDir?: string;
+  /** How open-pr runs git and gh; tests give a fake. */
+  openPrRunner?: Runner;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -147,7 +150,7 @@ export function reviewView(row: ReviewRow, minConfidence: number, decisions: Rec
 
 interface Job {
   id: string;
-  kind: "review" | "refresh";
+  kind: "review" | "refresh" | "pr";
   project: string;
   state: "running" | "done" | "failed";
   /** One line for the person: what is happening, or what went wrong. */
@@ -155,6 +158,10 @@ interface Job {
   startedAt: string;
   /** The review's run id, once it has finished. */
   reviewId?: number;
+  /** For a pr job: the proposal, and once it is open, the draft pull request and its branch. */
+  proposalId?: string;
+  prUrl?: string;
+  branch?: string;
 }
 
 const json = (response: ServerResponse, status: number, body: unknown): void => {
@@ -562,7 +569,51 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       pattern: /^\/api\/proposals\/([^/]+)$/,
       run: async (match) => readProposal(proposalsDir, decodeURIComponent(match[1]!)),
     },
+    {
+      // What open-pr would do, for the person to read. Reads GitHub; pushes nothing.
+      method: "GET",
+      pattern: /^\/api\/proposals\/([^/]+)\/pr$/,
+      run: async (match) => {
+        const plan = await prPlan(decodeURIComponent(match[1]!));
+        return {
+          repository: `${plan.github.owner}/${plan.github.repo}`,
+          remoteUrl: plan.remoteUrl,
+          branch: plan.branch,
+          baseBranch: plan.baseBranch,
+          files: plan.files,
+          title: plan.title,
+          baseMoved: plan.remoteBaseCommit !== plan.baseCommit,
+        };
+      },
+    },
+    {
+      // The one write to a target the screen can make (CLAUDE.md): only with the word yes, typed by the person.
+      method: "POST",
+      pattern: /^\/api\/proposals\/([^/]+)\/pr$/,
+      run: async (match, request) => {
+        const id = decodeURIComponent(match[1]!);
+        const body = await readJson(request);
+        if (body.confirm !== "yes") throw new HttpError(400, 'Type yes in the box to push the branch and open the draft pull request.');
+        const plan = await prPlan(id);
+        return start("pr", plan.github.repo, `Pushing ${plan.branch} and opening a draft pull request.`, async (job) => {
+          job.proposalId = id;
+          job.branch = plan.branch;
+          // The person has already typed yes; openPr's own question is answered with that.
+          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner });
+          if (!opened) throw new Error("Nothing was pushed.");
+          await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit });
+          job.prUrl = opened.url;
+          job.message = `The draft pull request is open: ${opened.url}`;
+        });
+      },
+    },
   ];
+
+  /** The open-pr plan for a proposal that exists in proposals/; refusals come back as OpenPrError. */
+  async function prPlan(id: string) {
+    await readProposal(proposalsDir, id); // a plain folder name inside proposals/, or a 404
+    return planOpenPr(path.join(path.resolve(proposalsDir), id), { run: deps.openPrRunner });
+  }
 
   return async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.setHeader(name, value);
@@ -595,7 +646,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         error instanceof DiffError ||
         error instanceof BudgetError ||
         error instanceof ConfigError ||
-        error instanceof ProposalNotFound;
+        error instanceof ProposalNotFound ||
+        error instanceof OpenPrError;
       const status = error instanceof HttpError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });

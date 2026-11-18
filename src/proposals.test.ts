@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { listProposals, ProposalNotFound, readProposal, saveProposal } from "./proposals.ts";
+import { listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 
 const result = (over: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -52,6 +52,11 @@ test("a saved proposal is listed newest first and read back whole; nothing is ov
     assert.equal(one.review!.reviewers[0]!.findings, 1);
     assert.equal((await readProposal(dir, newer.id)).patch, null, "no patch, no apply command");
     assert.equal((await readProposal(dir, newer.id)).applyCommand, null);
+
+    assert.equal(one.pullRequest, null);
+    await recordPullRequest(older.folder, { url: "https://github.com/acme/shop/pull/7", branch: "devcrew/x", commit: "abc" }, new Date("2026-11-18T13:00:00Z"));
+    assert.deepEqual((await readProposal(dir, older.id)).pullRequest, { url: "https://github.com/acme/shop/pull/7", branch: "devcrew/x", commit: "abc", openedAt: "2026-11-18T13:00:00.000Z" });
+    await assert.rejects(recordPullRequest(older.folder, { url: "u", branch: "b", commit: "c" }), /EEXIST/, "one proposal, one pull request");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

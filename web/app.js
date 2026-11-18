@@ -255,9 +255,25 @@ async function jobView(id) {
       message.textContent = "The server was restarted, so it no longer knows about it. Check History.";
       return;
     }
-    title.textContent = job.kind === "review" ? "The reviewers are reading your change." : `Reading ${job.project}.`;
+    title.textContent = job.kind === "review" ? "The reviewers are reading your change."
+      : job.kind === "pr" ? "Opening a draft pull request."
+        : `Reading ${job.project}.`;
     message.textContent = job.message;
     if (job.state === "running") return void setTimeout(poll, 1500);
+    if (job.kind === "pr") {
+      main.querySelector(".bar")?.remove();
+      const back = h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(job.proposalId ?? "")}` }, "Back to the proposal");
+      if (job.state === "done") {
+        title.textContent = "The draft pull request is open.";
+        const url = /^https:\/\/github\.com\//.test(job.prUrl ?? "") ? job.prUrl : null;
+        message.textContent = `Branch ${job.branch}. Review it on GitHub, let CI run, and merge it yourself when it is right.`;
+        fill(extra, h("div", { class: "row" }, url && h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub"), back));
+      } else {
+        title.textContent = "The pull request was not opened.";
+        fill(extra, back);
+      }
+      return;
+    }
     if (job.state === "done" && job.kind === "review" && job.reviewId) return void (location.hash = `#/review/${job.reviewId}`);
     if (job.state === "done") return void (location.hash = "#/projects");
     title.textContent = "That did not work.";
@@ -597,6 +613,64 @@ function copyButton(label, text) {
   return button;
 }
 
+/** The pull request box on a proposal page: plan first, then a typed yes. */
+function prBox(p) {
+  const box = h("div", { class: "form" });
+  if (p.pullRequest) {
+    const url = /^https:\/\/github\.com\//.test(p.pullRequest.url) ? p.pullRequest.url : null;
+    fill(box,
+      h("h2", { class: "subtitle" }, "Already a pull request"),
+      h("p", { class: "small muted" }, `Opened ${when(p.pullRequest.openedAt)} from branch ${p.pullRequest.branch}.`),
+      url ? h("div", { class: "row" }, h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub")) : h("p", {}, p.pullRequest.url));
+    return box;
+  }
+  if (p.status !== "ready") {
+    fill(box, h("p", { class: "small muted" }, "Only a ready proposal can become a pull request."));
+    return box;
+  }
+  const open = h("button", { class: "btn primary", type: "button" }, "Open a draft pull request…");
+  open.addEventListener("click", async () => {
+    open.disabled = true;
+    fill(box, h("p", { class: "muted" }, "Checking GitHub…"));
+    let plan;
+    try {
+      plan = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`);
+    } catch (error) {
+      fill(box, failure(error), h("div", {}, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Try again")));
+      return;
+    }
+    const typed = h("input", { id: "pr-yes", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "yes" });
+    const go = h("button", { class: "btn primary", type: "button", disabled: true }, "Push and open the draft");
+    const status = h("div", { role: "status" });
+    typed.addEventListener("input", () => (go.disabled = typed.value !== "yes"));
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      try {
+        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`, { confirm: typed.value });
+        location.hash = `#/job/${job.id}`;
+      } catch (error) {
+        fill(status, failure(error));
+        go.disabled = typed.value !== "yes";
+      }
+    });
+    fill(box,
+      h("h2", { class: "subtitle" }, "A draft pull request"),
+      h("div", { class: "rows" },
+        h("div", {}, h("span", { class: "muted" }, "Repository"), h("span", { class: "strong" }, plan.repository)),
+        h("div", {}, h("span", { class: "muted" }, "New branch"), h("span", { class: "strong break" }, plan.branch)),
+        h("div", {}, h("span", { class: "muted" }, "Into"), h("span", { class: "strong" }, `${plan.baseBranch}, as a draft`)),
+        h("div", {}, h("span", { class: "muted" }, "Title"), h("span", { class: "strong break" }, plan.title))),
+      plan.baseMoved && h("div", { class: "notice" }, `${plan.baseBranch} has changed on GitHub since this proposal was made, so the pull request may show conflicts.`),
+      h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch and opens a draft pull request with your git and gh sign-ins. It never merges: you review it, let CI run and merge it on GitHub."),
+      h("div", { class: "field" }, h("label", { for: "pr-yes" }, "Type yes to push the branch and open the draft"), typed),
+      h("div", { class: "row" }, go, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Cancel")),
+      status);
+    typed.focus();
+  });
+  fill(box, h("div", { class: "row" }, open));
+  return box;
+}
+
 async function proposalsView() {
   const proposals = await api("/api/proposals");
   const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
@@ -642,11 +716,11 @@ async function proposalView(id) {
       h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(p.costUsd))),
       h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(p.durationMs))),
       h("div", {}, h("div", { class: "k" }, "Files"), h("div", { class: "v" }, String(p.changedFiles.length)))),
+    prBox(p),
     p.applyCommand && h("div", { class: "form" },
       h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
       h("code", { class: "inline cmd" }, p.applyCommand),
       h("p", { class: "small muted" }, "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project.")),
-    h("div", { id: "pr-box" }),
     h("div", { class: "push row" }, h("a", { class: "btn", href: "#/implement" }, "All proposals")));
 
   const section = (title, ...children) => h("div", { class: "section" }, h("h2", { class: "subtitle" }, title), ...children);

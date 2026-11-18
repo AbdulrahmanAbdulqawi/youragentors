@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
@@ -10,6 +11,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { runProgram, type Runner } from "./open-pr.ts";
 import { createApp, refusal, type ReviewRow, reviewView } from "./web.ts";
 
 const hosts = ["127.0.0.1:4400", "localhost:4400"];
@@ -130,6 +132,43 @@ writeFileSync(
 );
 writeFileSync(path.join(proposalsDir, proposalId, "change.patch"), "diff --git a/a.js b/a.js\n");
 
+// A ready proposal whose target's origin is "GitHub": a local bare repository stands in for it, gh is faked.
+const GITHUB_URL = "https://github.com/acme/shop.git";
+const gitIn = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
+const bare = path.join(envDir, "github.git");
+const target = path.join(envDir, "target");
+gitIn(envDir, "init", "-q", "--bare", "-b", "main", bare);
+mkdirSync(target);
+gitIn(target, "init", "-q", "-b", "main");
+writeFileSync(path.join(target, "a.js"), "const a = 1;\n");
+gitIn(target, "add", "-A");
+gitIn(target, "commit", "-q", "-m", "base");
+gitIn(target, "push", "-q", bare, "main");
+gitIn(target, "remote", "add", "origin", GITHUB_URL);
+const targetBase = gitIn(target, "rev-parse", "HEAD").trim();
+writeFileSync(path.join(target, "a.js"), "const a = 2;\n");
+const prPatch = gitIn(target, "diff", "--no-color");
+gitIn(target, "checkout", "-q", "--", "a.js");
+const prId = `shop-${targetBase.slice(0, 7)}-2026-11-18T12-00-00-000Z`;
+mkdirSync(path.join(proposalsDir, prId));
+writeFileSync(
+  path.join(proposalsDir, prId, "result.json"),
+  JSON.stringify({ status: "ready", headline: "Ready.", goal: "Raise a to 2.", repoRoot: target, base: "main", baseCommit: targetBase, edits: { files: ["a.js"] } }),
+);
+writeFileSync(path.join(proposalsDir, prId, "spec.json"), JSON.stringify({ goal: "Raise a to 2.", forYou: [] }));
+writeFileSync(path.join(proposalsDir, prId, "handoff.md"), "# Handoff from the implementer\n\nRaised a.\n");
+writeFileSync(path.join(proposalsDir, prId, "review.md"), "# Review\n\nNothing.\n");
+writeFileSync(path.join(proposalsDir, prId, "change.patch"), prPatch);
+const ghCalls: string[][] = [];
+const openPrRunner: Runner = async (program, args, opts) => {
+  if (program === "gh") {
+    ghCalls.push(args);
+    return "https://github.com/acme/shop/pull/9\n";
+  }
+  return runProgram(program, args.map((a) => (a === GITHUB_URL ? bare : a)), opts);
+};
+
 before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
@@ -146,6 +185,7 @@ before(async () => {
       staticDir: path.join(import.meta.dirname, "..", "web"),
       envFile,
       proposalsDir,
+      openPrRunner,
     },
     [`127.0.0.1:${port}`],
   );
@@ -271,11 +311,59 @@ test("planning needs a known project, and is refused when it is not sent as JSON
 test("proposals are listed and read back; anything outside proposals/ is a 404", async () => {
   const list = await call("GET", "/api/proposals");
   assert.equal(list.status, 200);
-  assert.deepEqual(JSON.parse(list.text).map((p: { id: string; status: string }) => [p.id, p.status]), [[proposalId, "ready"]]);
+  assert.deepEqual(JSON.parse(list.text).map((p: { id: string; status: string }) => [p.id, p.status]).sort(), [[proposalId, "ready"], [prId, "ready"]].sort());
   const one = await call("GET", `/api/proposals/${proposalId}`);
   assert.equal(one.status, 200);
   assert.equal(JSON.parse(one.text).patch, "diff --git a/a.js b/a.js\n");
   for (const bad of ["..", "%2e%2e", "..%2fenv", "nope"]) {
     assert.equal((await call("GET", `/api/proposals/${bad}`)).status, 404, bad);
   }
+});
+
+test("the screen opens a draft pull request only after the word yes, and never pushes otherwise", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const branches = () => gitIn(bare, "for-each-ref", "--format=%(refname)").trim().split("\n");
+
+  const plan = await call("GET", `/api/proposals/${prId}/pr`);
+  assert.equal(plan.status, 200, plan.text);
+  const planned = JSON.parse(plan.text);
+  assert.equal(planned.repository, "acme/shop");
+  assert.match(planned.branch, /^devcrew\/raise-a-to-2-/);
+  assert.equal(planned.baseMoved, false);
+
+  // A proposal that open-pr refuses (no spec, no handoff) is a 400 with the reason.
+  assert.equal((await call("GET", `/api/proposals/${proposalId}/pr`)).status, 400);
+
+  // Not from this page, or without exactly "yes": refused, nothing pushed, gh never run.
+  assert.equal((await call("POST", `/api/proposals/${prId}/pr`, { body: { confirm: "yes" } })).status, 403);
+  for (const body of [{}, { confirm: "Yes" }, { confirm: "yes " }, { confirm: true }, { confirm: "y" }]) {
+    const refused = await call("POST", `/api/proposals/${prId}/pr`, { origin, body });
+    assert.equal(refused.status, 400, JSON.stringify(body));
+    assert.match(JSON.parse(refused.text).error, /Type yes/);
+  }
+  assert.deepEqual(branches(), ["refs/heads/main"]);
+  assert.equal(ghCalls.length, 0);
+
+  const started = await call("POST", `/api/proposals/${prId}/pr`, { origin, body: { confirm: "yes" } });
+  assert.equal(started.status, 200, started.text);
+  let job = JSON.parse(started.text);
+  for (let i = 0; i < 100 && job.state === "running"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    job = JSON.parse((await call("GET", `/api/jobs/${job.id}`)).text);
+  }
+  assert.equal(job.state, "done", job.message);
+  assert.equal(job.prUrl, "https://github.com/acme/shop/pull/9");
+  assert.equal(job.proposalId, prId);
+  assert.deepEqual(branches().sort(), ["refs/heads/main", `refs/heads/${job.branch}`].sort());
+  assert.equal(gitIn(bare, "rev-parse", "main").trim(), targetBase, "main is not touched");
+  assert.equal(gitIn(bare, "show", `${job.branch}:a.js`), "const a = 2;\n");
+  assert.equal(ghCalls.length, 1);
+  assert.deepEqual(ghCalls[0]!.slice(0, 3), ["pr", "create", "--draft"]);
+
+  // Recorded: the page shows it, and a second pull request for the same proposal is refused.
+  assert.equal(JSON.parse((await call("GET", `/api/proposals/${prId}`)).text).pullRequest.url, "https://github.com/acme/shop/pull/9");
+  const again = await call("POST", `/api/proposals/${prId}/pr`, { origin, body: { confirm: "yes" } });
+  assert.equal(again.status, 400);
+  assert.match(JSON.parse(again.text).error, /already a pull request/);
+  assert.equal(ghCalls.length, 1);
 });

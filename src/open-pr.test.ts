@@ -156,7 +156,7 @@ test("without yes nothing is pushed and no pull request is opened", async () => 
   }
 });
 
-test("refused before anything is pushed: not ready, not GitHub, no such base branch, branch already there", async () => {
+test("refused before anything is pushed: not ready, not GitHub, no such base branch, already a pull request, branch already there", async () => {
   const notReady = makeWorld({ status: "not ready" });
   const gitlab = makeWorld({ origin: "https://gitlab.com/acme/shop.git" });
   const w = makeWorld();
@@ -168,6 +168,10 @@ test("refused before anything is pushed: not ready, not GitHub, no such base bra
     writeFileSync(path.join(w.proposal, "result.json"), JSON.stringify({ ...result, base: "release" }));
     await assert.rejects(planOpenPr(w.proposal, { run: w.run, now: NOW }), /"release" is not a branch on acme\/shop/);
     writeFileSync(path.join(w.proposal, "result.json"), JSON.stringify(result));
+
+    writeFileSync(path.join(w.proposal, "pr.json"), JSON.stringify({ url: "https://github.com/acme/shop/pull/3" }));
+    await assert.rejects(planOpenPr(w.proposal, { run: w.run, now: NOW }), /already a pull request: https:\/\/github\.com\/acme\/shop\/pull\/3/);
+    rmSync(path.join(w.proposal, "pr.json"));
 
     git(w.bare, "branch", "devcrew/raise-a-to-2-keep-the-rest-20261118-1130", "main");
     await assert.rejects(planOpenPr(w.proposal, { run: w.run, now: NOW }), /already exists.*only pushes new branches/);

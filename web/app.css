@@ -221,11 +221,12 @@ code.inline {
 .list .t { display: block; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .list .d { display: block; font-size: 15px; color: var(--muted); }
 .list .cost { flex: 0 0 70px; text-align: right; font-weight: 600; color: #404040; }
-.list .state { flex: 0 0 auto; white-space: nowrap; }
+.list .state, .rows .state { flex: 0 0 auto; white-space: nowrap; }
 
 .section { display: flex; flex-direction: column; gap: 14px; max-width: 900px; min-width: 0; overflow-wrap: anywhere; }
 .subtitle { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
-.rows .grow { overflow-wrap: anywhere; }
+.rows .grow, .rows .break { overflow-wrap: anywhere; min-width: 0; text-align: right; }
+.rows .grow { text-align: left; }
 .finding { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
 .finding-title { font-size: 20px; font-weight: 800; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 code.inline.cmd { display: block; padding: 10px 12px; font-size: 13px; overflow-wrap: anywhere; user-select: all; }

@@ -147,6 +147,11 @@ export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?
       `This proposal is "${String(result.status)}", not ready: ${String(result.headline)} Only a ready proposal is opened as a pull request.`,
     );
   }
+  const already = await readFile(path.join(dir, "pr.json"), "utf8").then(
+    (text) => (JSON.parse(text) as { url?: string }).url ?? "a pull request",
+    () => undefined,
+  );
+  if (already) throw new OpenPrError(`This proposal is already a pull request: ${already}. One proposal opens one pull request.`);
   const patch = await readProposalFile(dir, "change.patch");
   const handoff = await readProposalFile(dir, "handoff.md");
   const review = await readProposalFile(dir, "review.md");

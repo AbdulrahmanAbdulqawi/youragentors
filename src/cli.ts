@@ -22,7 +22,7 @@ import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { describePlan as describePrPlan, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
-import { saveProposal } from "./proposals.ts";
+import { recordPullRequest, saveProposal } from "./proposals.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { loadSpec, SpecError } from "./spec.ts";
@@ -455,6 +455,7 @@ async function main(argv: string[]): Promise<number> {
       console.log("Nothing was pushed (you did not type yes).");
       return 1;
     }
+    await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit });
     console.log(`\nDraft pull request: ${opened.url}`);
     console.log(`OPEN_PR_DONE branch=${opened.branch} commit=${opened.commit.slice(0, 7)} draft=true merged=false`);
     return 0;
