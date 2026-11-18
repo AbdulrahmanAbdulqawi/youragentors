@@ -145,6 +145,8 @@ test("only the listed files use the network", () => {
       "src/embed.ts": "downloads the embedding model from Hugging Face on first use, into the model cache",
       "src/trace.ts": "sends one trace per run to the self-hosted Langfuse, when it is configured",
       "src/web.ts": "serves the local screen on 127.0.0.1",
+      "src/github.ts":
+        "reads GitHub's REST API (decision D5): GET requests only, to the configured API host, with the read-only token from config; never writes to GitHub",
       "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
       "scripts/make-review-fixtures.mjs":
         "makes no network call of its own: `fetch(` is only sample code inside the planted injection case",

@@ -102,6 +102,9 @@ const schema = z.object({
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
+  // Decision D5: a fine-grained, read-only token for the chosen repositories. Never logged.
+  DEVCREW_GITHUB_TOKEN: optional,
+  DEVCREW_GITHUB_API: z.string().trim().url("DEVCREW_GITHUB_API must be a URL").default("https://api.github.com"),
 });
 
 export interface Config {
@@ -177,6 +180,11 @@ export interface Config {
     readonly host: string;
     readonly publicKey: string;
     readonly secretKey: string;
+  };
+  /** Reading GitHub (v3, decision D5): read-only. The token is undefined when none is set (public repositories only). */
+  readonly github: {
+    readonly apiUrl: string;
+    readonly token?: string;
   };
 }
 
@@ -262,6 +270,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
             secretKey: e.LANGFUSE_SECRET_KEY,
           })
         : undefined,
+    github: Object.freeze({ apiUrl: e.DEVCREW_GITHUB_API.replace(/\/+$/, ""), token: e.DEVCREW_GITHUB_TOKEN }),
   });
 }
 
@@ -475,5 +484,6 @@ export function redactConfig(config: Config): unknown {
     langfuse: config.langfuse
       ? { ...config.langfuse, secretKey: mask(config.langfuse.secretKey) }
       : "not configured",
+    github: { ...config.github, token: config.github.token ? mask(config.github.token) : "not set (public repositories only)" },
   };
 }
