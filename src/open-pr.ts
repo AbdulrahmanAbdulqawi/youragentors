@@ -95,6 +95,8 @@ export interface PrPlan {
   title: string;
   body: string;
   patch: string;
+  /** The commit the reviewers read, in DevCrew's scratch repository; the body names it until the real one is pushed. */
+  reviewedCommit?: string;
 }
 
 interface SavedResult {
@@ -104,6 +106,7 @@ interface SavedResult {
   base?: unknown;
   baseCommit?: unknown;
   edits?: { files?: unknown };
+  review?: { change?: { headCommit?: unknown } };
 }
 
 async function readProposalFile(dir: string, name: string): Promise<string> {
@@ -200,6 +203,7 @@ export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?
     title,
     body: prBody(result, spec, handoff, review, dir),
     patch,
+    reviewedCommit: typeof result.review?.change?.headCommit === "string" ? result.review.change.headCommit : undefined,
   };
 }
 
@@ -259,7 +263,8 @@ export async function openPr(
               "--title", plan.title,
               "--body-file", "-",
             ],
-            { input: plan.body },
+            // The review names the scratch commit it read; the same change is pushed as built.commit.
+            { input: plan.reviewedCommit ? plan.body.replaceAll(plan.reviewedCommit.slice(0, 7), built.commit.slice(0, 7)) : plan.body },
           )
         ).trim();
       } catch (error) {

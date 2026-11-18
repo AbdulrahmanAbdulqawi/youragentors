@@ -67,7 +67,7 @@ function makeWorld(options: { status?: string; origin?: string } = {}): World {
   mkdirSync(proposal);
   writeFileSync(path.join(proposal, "change.patch"), patch);
   writeFileSync(path.join(proposal, "handoff.md"), "# Handoff from the implementer\n\nRaised a to 2 and added a test.\n");
-  writeFileSync(path.join(proposal, "review.md"), "# Review: `proposal (not applied)` into `main`\n\n**Nothing worth raising.**\n");
+  writeFileSync(path.join(proposal, "review.md"), "# Review: `proposal (not applied)` into `main`\n\n**Nothing worth raising.**\n\nReviewed 2 files, `base000`..`5c4a7c4`.\n");
   writeFileSync(
     path.join(proposal, "spec.json"),
     JSON.stringify({ ticket: "t", goal: "Raise a to 2. Keep the rest.", files: ["app.js", "test/"], checks: [], forYou: ["a is 2 in the app"] }),
@@ -81,6 +81,7 @@ function makeWorld(options: { status?: string; origin?: string } = {}): World {
       base: "main",
       baseCommit: base,
       edits: { files: ["app.js", "test/app.test.js"] },
+      review: { change: { headCommit: "5c4a7c4f0000000000000000000000000000beef" } },
     }),
   );
 
@@ -144,6 +145,8 @@ test("a ready proposal is pushed as a new branch and opened as a draft, after ye
     assert.match(input!, /Nothing here is merged/);
     assert.match(input!, /## Handoff from the implementer\n\nRaised a to 2/);
     assert.match(input!, /- \[ \] a is 2 in the app/);
+    assert.ok(input!.includes(`\`base000\`..\`${opened!.commit.slice(0, 7)}\``), "the review names the pushed commit");
+    assert.ok(!input!.includes("5c4a7c4"), "not the scratch commit the reviewers read");
 
     assert.deepEqual(snapshot(w.target), before, "the local target, .git included, is unchanged");
   } finally {
