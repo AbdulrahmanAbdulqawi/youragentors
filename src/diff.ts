@@ -185,7 +185,7 @@ export class DiffError extends Error {
   }
 }
 
-async function resolveCommit(root: string, ref: string): Promise<string> {
+export async function resolveCommit(root: string, ref: string): Promise<string> {
   // A ref is user input and may come from a PR title or branch name: never let
   // it be read as an option.
   if (ref.startsWith("-") || /[\s\0]/.test(ref) || ref === "") {

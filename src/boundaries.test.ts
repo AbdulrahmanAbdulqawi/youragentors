@@ -109,6 +109,8 @@ test("only the listed files start other programs", () => {
       "src/repo.ts":
         "runs git to read repositories (ls-files, rev-parse, merge-base, diff, ls-tree, cat-file, for-each-ref, branch --show-current); other files reach git through gitRead here",
       "src/agent.ts": "the Agent SDK starts the Claude Code program for each model call",
+      "src/proposal.ts":
+        "runs git to build an implementer's proposal as a commit in its own scratch repository under the system temp folder; the target repository is only read",
       "src/review-golden.ts":
         "runs the fixture script, then switches branches (git checkout) in the scratch repository it built",
       "scripts/make-review-fixtures.mjs":
@@ -160,6 +162,8 @@ test("only the listed files write files", () => {
       "src/config.ts":
         "the Settings page saves the spending and confidence limits to .env (to a temporary file first, then renamed into place)",
       "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",
+      "src/proposal.ts":
+        "creates, fills and removes its own scratch repository (mkdtemp under the system temp folder) to build an implementer's proposal; never writes the target repository",
       "scripts/make-review-fixtures.mjs":
         "builds the scratch review-golden repository; it refuses any folder not under the system temp folder or named *review-golden*",
     },

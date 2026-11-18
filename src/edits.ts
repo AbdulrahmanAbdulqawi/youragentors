@@ -85,12 +85,21 @@ export function forbiddenFile(path: string): string | undefined {
 export type BaseFile = { text: string } | { missing: true } | { refused: string };
 export type ReadBase = (path: string) => Promise<BaseFile>;
 
-/** Reads files at the base commit from git's object store. Read-only. */
+/**
+ * Reads files at the base commit from git's object store. Read-only. A file
+ * that is not UTF-8 is refused: git hands its text over decoded as UTF-8, so
+ * writing it back would silently change bytes on lines no edit touched.
+ */
 export const baseFileReader =
   (repoRoot: string, baseCommit: string): ReadBase =>
   async (path) => {
     const found = await lookUpFile(repoRoot, baseCommit, path);
-    return "sha" in found ? readBlobText(repoRoot, found.sha) : found;
+    if (!("sha" in found)) return found;
+    const blob = await readBlobText(repoRoot, found.sha);
+    if ("text" in blob && blob.text.includes("�")) {
+      return { refused: "it is not UTF-8 text, so it cannot be edited without changing other lines" };
+    }
+    return blob;
   };
 
 export interface AcceptedEdit {

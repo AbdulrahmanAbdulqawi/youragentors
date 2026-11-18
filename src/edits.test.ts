@@ -150,6 +150,7 @@ test("the base reader reads files at the base commit, not the working tree", asy
     git(repo, "init", "-q", "-b", "main");
     writeFileSync(path.join(repo, "a.js"), "base\r\n");
     writeFileSync(path.join(repo, "data.bin"), Buffer.from([1, 0, 2]));
+    writeFileSync(path.join(repo, "latin1.txt"), Buffer.from("caf\xe9\n", "latin1"));
     let linked = true;
     try {
       symlinkSync("a.js", path.join(repo, "link.js"));
@@ -166,6 +167,9 @@ test("the base reader reads files at the base commit, not the working tree", asy
     assert.deepEqual(await read("a.js"), { text: "base\r\n" }, "exact bytes, CRLF kept");
     assert.deepEqual(await read("new.js"), { missing: true });
     assert.deepEqual(await read("data.bin"), { refused: "it is a binary file" });
+    assert.deepEqual(await read("latin1.txt"), {
+      refused: "it is not UTF-8 text, so it cannot be edited without changing other lines",
+    });
     if (linked) assert.deepEqual(await read("link.js"), { refused: "it is a symbolic link, and links are not followed" });
   } finally {
     rmSync(repo, { recursive: true, force: true });

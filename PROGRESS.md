@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 3 done: the implementer's edits are read, checked and applied in memory (`src/edits.ts`). 151/151 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 4 done: the proposed change is built as a commit in a scratch repository (`src/proposal.ts`). A test shows the target unchanged byte for byte and the patch applying to the base. 153/153 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
 
-**Next:** item 4 of the [v2 checklist](#v2-checklist), building the proposed change in a scratch repository without touching the target.
+**Next:** item 5 of the [v2 checklist](#v2-checklist), the contract checks.
 
 ## v1 summary: the review crew
 
@@ -496,11 +496,30 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
     - The README lists the forbidden files.
   - Checked that the tests can fail: turning off the CI rule failed 2 tests, and accepting a `find` found twice failed 1. 151/151 tests (9 new), typecheck clean. $0.
   - Known gap: a create under a path that is a file at the base (`src/a.js/b.js`) passes here; item 4's tree build must fail loudly on it.
-- [ ] 4. **The proposed change, without touching the target.** Build the new contents as a commit on top of the base ref in a scratch repository DevCrew owns, read it back with `readChange`, and write the patch. Add `src/boundaries.test.ts` entries with their reasons. Done when a test on a throwaway repository shows all of these:
+- [x] 4. **The proposed change, without touching the target.** Build the new contents as a commit on top of the base ref in a scratch repository DevCrew owns, read it back with `readChange`, and write the patch. Add `src/boundaries.test.ts` entries with their reasons. Done when a test on a throwaway repository shows all of these:
   - the patch applies with `git apply --check` to a fresh copy of the base;
   - `readChange` gives the right new line numbers;
   - the target's working tree, HEAD, every ref, its index file and its object count are the same before and after;
   - the scratch repository is removed afterwards.
+  - Done. `withProposal(target, base, files, use)` in `src/proposal.ts` works in five steps:
+    1. It makes `devcrew-proposal-*` under the system temp folder and points that repository at the target's objects with an `alternates` file.
+    2. It runs `read-tree` at the base, stores each file with `hash-object --no-filters`, keeping a changed file's mode (new files get 100644), and builds a commit with `commit-tree`.
+    3. It reads the commit back with `readChange` and writes the patch with `git diff`.
+    4. It hands the proposal to `use`.
+    5. It removes the scratch repository in a `finally`.
+  - The target is only read (`rev-parse`). Scratch git commands run with `core.autocrlf=false`, no commit signing, `gc.auto=0` and literal pathspecs, so the user's own git config cannot change the bytes. A path git refuses, such as a new file under a file (item 3's known gap), fails with `ProposalError` naming the file.
+  - `resolveCommit` is now exported from `src/diff.ts`. The boundaries lists gained `src/proposal.ts`, with reasons, for starting git and writing its scratch folder.
+  - Also, in `src/edits.ts`: the base reader refuses a file that is not UTF-8, since git hands it over decoded as UTF-8 and writing it back would change other lines. The README says so.
+  - Tests, on a throwaway target with a base commit, a later commit, an uncommitted edit, an untracked file, a CRLF file and an executable:
+    - every file of the target, `.git` included, hashes the same before and after;
+    - HEAD, refs, `count-objects` and status are unchanged;
+    - the right new-line numbers come back from `readChange`;
+    - the executable stays 100755;
+    - the patch passes `git apply --check` on a fresh clone at the base, and applying it gives the proposed files byte for byte, CRLF included;
+    - no scratch folder is left, also when the caller throws or git refuses a path;
+    - bad refs, a non-repository and an empty change are refused.
+  - Checked that the tests can fail: writing one object into the target failed both tests, and skipping the removal failed both.
+  - Fixed on the way: closing stdin on every git command gave `EPIPE` under the parallel test run; only `hash-object` gets input now. 153/153 tests on three full runs, typecheck clean. $0.
 - [ ] 5. **Contract checks.** Run the spec's code checks against the proposed files (plain code, no model) and report pass or fail for each, with the line that matched. List the checks for a person as "for you to check". Done when tests cover a pass, a must-not-match failure, a check on a file the proposal did not touch, and a check on a deleted file.
 - [ ] 6. **The implementer.** `src/implementer.ts` holds:
   - a fixed system prompt;

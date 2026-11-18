@@ -287,7 +287,7 @@ An empty `edits` list with a handoff that says why is a valid answer, as "I don'
 - its path is unsafe, or outside the spec's `files`;
 - it touches CI configuration (anything in a `.github`, `.gitlab`, `.circleci` or `.buildkite` folder, or a file named `.gitlab-ci.yml`, `azure-pipelines.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `.travis.yml` or `.drone.yml`, at any depth and in any letter case);
 - it touches an environment file (`.env`, `.env.local`, `.env.example` and the like), generated code, or a binary, lock or media file;
-- it touches a symbolic link or a binary file at the base;
+- it touches a symbolic link, a binary file or a file that is not UTF-8 text at the base (writing that back would change bytes on lines no edit touched);
 - its `find` does not occur exactly once in the file, as the earlier edits left it;
 - it creates a file that already exists.
 
@@ -299,7 +299,7 @@ Refused edits are listed in the result, never dropped silently. The rest are app
 2. reads that commit back with `readChange`, the same code `review` uses;
 3. writes the change as a patch.
 
-The scratch repository is deleted at the end. The target's working tree and `.git` are only read, and a test checks its working tree, HEAD, refs, index file and object count before and after.
+Every git command there runs with the user's line-ending conversion and commit signing turned off, so a CRLF file stays byte for byte as proposed. A changed file keeps its mode, so an executable stays executable. The scratch repository is deleted at the end, also when something fails. The target's working tree and `.git` are only read. A test hashes every file of the target, `.git` included, and checks HEAD, refs, object count and status before and after.
 
 Considered and not chosen:
 
