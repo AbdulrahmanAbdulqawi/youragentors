@@ -66,13 +66,25 @@ test("the API key is optional to load but required to call Claude", () => {
   assert.deepEqual(config.auth, { mode: "api_key", apiKey: undefined });
   assert.throws(() => requireCredentials(config), (e: unknown) => {
     assert.ok(e instanceof ConfigError);
-    assert.match(e.message, /ANTHROPIC_API_KEY is required/);
+    assert.match(e.message, /ANTHROPIC_API_KEY \(or DEVCREW_ANTHROPIC_API_KEY\) is required/);
     return true;
   });
   assert.deepEqual(requireCredentials(parseConfig({ ANTHROPIC_API_KEY: key })), {
     mode: "api_key",
     apiKey: key,
   });
+});
+
+test("the key can come under DevCrew's own name, which wins, and is masked like the other", () => {
+  const own = "sk-ant-test-0000000000009999";
+  assert.deepEqual(requireCredentials(parseConfig({ DEVCREW_ANTHROPIC_API_KEY: own })), { mode: "api_key", apiKey: own });
+  assert.deepEqual(requireCredentials(parseConfig({ ANTHROPIC_API_KEY: key, DEVCREW_ANTHROPIC_API_KEY: own })), {
+    mode: "api_key",
+    apiKey: own,
+  });
+  const shown = JSON.stringify(redactConfig(parseConfig({ DEVCREW_ANTHROPIC_API_KEY: own })));
+  assert.ok(!shown.includes(own), "the key is never printed");
+  assert.match(shown, /…9999/);
 });
 
 test("subscription mode is opt-in and never carries the API key", () => {

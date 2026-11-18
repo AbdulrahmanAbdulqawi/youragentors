@@ -85,7 +85,7 @@ Embeddings are computed locally with `Xenova/multilingual-e5-small` (384 dimensi
 
 Ask a question about it. This calls Claude, so it needs credentials, set in `.env`:
 
-- `DEVCREW_AUTH=api_key` (the default) with `ANTHROPIC_API_KEY`: billed per token. Use this on servers and for anything run for someone else; Anthropic's terms require API keys for products built on the Agent SDK.
+- `DEVCREW_AUTH=api_key` (the default) with `ANTHROPIC_API_KEY`, or `DEVCREW_ANTHROPIC_API_KEY` where the environment is shared with a Claude Code session (a cloud environment), so that session cannot pick the key up: billed per token. Use this on servers and for anything run for someone else; Anthropic's terms require API keys for products built on the Agent SDK.
 - `DEVCREW_AUTH=subscription`: your own Claude plan, for local runs on your own machine only. It uses `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) when set, otherwise this machine's Claude Code login (`claude auth login`). Usage counts against your plan's limits, and the cost shown per run is the SDK's estimate of the API price, not a charge. The dollar caps count those estimates.
 
 ```bash

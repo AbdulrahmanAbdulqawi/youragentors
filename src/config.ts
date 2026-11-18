@@ -29,6 +29,10 @@ const schema = z.object({
     .enum(["api_key", "subscription"], { error: 'DEVCREW_AUTH must be "api_key" or "subscription"' })
     .default("api_key"),
   ANTHROPIC_API_KEY: optional,
+  // The same key under a name only DevCrew reads. Use it where the environment is
+  // shared with a Claude Code session (a cloud environment), which would otherwise
+  // pick ANTHROPIC_API_KEY up for its own calls. It wins when both are set.
+  DEVCREW_ANTHROPIC_API_KEY: optional,
   CLAUDE_CODE_OAUTH_TOKEN: optional,
   DEVCREW_MODEL: z.string().trim().min(1).default("claude-opus-5-5"),
   // One model per reviewer; unset or empty means DEVCREW_MODEL.
@@ -193,7 +197,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     auth:
       e.DEVCREW_AUTH === "subscription"
         ? Object.freeze({ mode: "subscription" as const, oauthToken: e.CLAUDE_CODE_OAUTH_TOKEN })
-        : Object.freeze({ mode: "api_key" as const, apiKey: e.ANTHROPIC_API_KEY }),
+        : Object.freeze({ mode: "api_key" as const, apiKey: e.DEVCREW_ANTHROPIC_API_KEY ?? e.ANTHROPIC_API_KEY }),
     model: e.DEVCREW_MODEL,
     budget: Object.freeze({
       maxUsdPerRun: e.DEVCREW_MAX_USD_PER_RUN,
@@ -411,7 +415,7 @@ export function requireCredentials(config: Config): Credentials {
   if (config.auth.mode === "subscription") return config.auth;
   if (!config.auth.apiKey) {
     throw new ConfigError([
-      "ANTHROPIC_API_KEY is required (or set DEVCREW_AUTH=subscription to use your Claude plan for local runs)",
+      "ANTHROPIC_API_KEY (or DEVCREW_ANTHROPIC_API_KEY) is required (or set DEVCREW_AUTH=subscription to use your Claude plan for local runs)",
     ]);
   }
   return { mode: "api_key", apiKey: config.auth.apiKey };

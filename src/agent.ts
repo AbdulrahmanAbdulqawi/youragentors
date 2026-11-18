@@ -118,7 +118,9 @@ function subprocessEnv(credentials: Credentials): Record<string, string | undefi
   // change how it runs: measured at about 9,000 extra tokens on every tool
   // round, nine times the cost of the same call from a plain terminal.
   for (const name of Object.keys(env)) {
-    if (/^(claude|anthropic)/i.test(name)) delete env[name];
+    // DevCrew's own name for the key goes too: the subprocess gets the key
+    // only as ANTHROPIC_API_KEY, set below.
+    if (/^(claude|anthropic|devcrew_anthropic)/i.test(name)) delete env[name];
   }
   if (credentials.mode === "api_key") env.ANTHROPIC_API_KEY = credentials.apiKey;
   // Subscription without a token: the SDK falls back to this machine's Claude Code login.
