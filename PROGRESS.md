@@ -10,7 +10,7 @@ v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 
 
 Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billing in the cloud run log: $2.34 in 32 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
 
-**Next:** v3 is planned (see [v3: professional multi-agent](#v3-professional-multi-agent)). Its first item, 1.1, is the test-sandbox design. It needs nothing from you to write, but items 1.2 onwards wait for decision D1 (running the target's tests). Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
+**Next:** v3 item 1.1, the [sandbox design](#sandbox-design-item-11-for-decision-d1), is written. **Waiting on Abdulrahman: decision D1** (and D2, Docker). Every later v3 item is blocked until D1 says `Approved:`, because each needs the sandbox or comes after it. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
 
 ## v3: professional multi-agent
 
@@ -30,7 +30,7 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
 
 **Stage 1: a test sandbox.** "Ready" comes to mean "the project's own tests pass".
 
-- [ ] 1.1 **Sandbox design (decision D1, design only, no code).** Write "Sandbox design" under this section:
+- [x] 1.1 **Sandbox design (decision D1, design only, no code).** Write "Sandbox design" under this section:
   - isolation: Docker with `--network none`, no secrets and no env passed in, a throwaway copy of the base plus the patch (never the target folder), read-only except a scratch folder, removed afterwards;
   - limits: CPU, memory, time and output size, and what happens when one is hit;
   - Docker Desktop on Windows, and what DevCrew does when Docker is missing;
@@ -39,6 +39,7 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
   - which images are allowed, and who pulls them.
 
   Done when: the design is written with options and a recommendation, and D1 lists what to approve.
+  - Done 2026-11-18: [Sandbox design](#sandbox-design-item-11-for-decision-d1) below, and D1 now lists the seven points to approve. Its main finding is that dependencies cannot be downloaded with the network off. The recommendation is a prepared image per project, built by Abdulrahman from a Dockerfile he controls; a restore step with the network on would run target code online. Nothing was run; $0.
 - [ ] 1.2 **The runner** (blocked on D1). `src/sandbox.ts` runs one command on a copy of a commit plus a patch under the limits, and returns the exit code, the output's tail and the duration. Done when tests show:
   - no network inside the container;
   - no env passed in;
@@ -90,6 +91,76 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
 - [ ] 6.3 **Langfuse traces for implement**, as review already has. Done when one real implement run appears as a trace with a span per agent.
 - [ ] 6.4 **Docker Compose and Coolify config** for DevCrew itself (not for targets), configured only by env vars. Done when `docker compose up` starts it and the golden set runs inside it. `[~]` where Docker is not available.
 
+### Sandbox design (item 1.1, for decision D1)
+
+How DevCrew would run a target's own tests, with nothing from the target able to reach the network, a secret or the target folder. This is the design only: nothing here is built until D1 says `Approved:`.
+
+**What runs, where.**
+
+- DevCrew calls the `docker` command line with an argument list and no shell, as it calls `git` today. There is no Docker SDK and no new npm dependency.
+- **The copy.** DevCrew writes the base commit (`git archive`, without `.git`) into a new folder under the system temp folder, then applies the proposal's `change.patch` there. The target folder is never mounted and never written. The same tree-hash check as `implement`'s tests proves it.
+- **Two runs per proposal:** the base copy, then the base plus the patch. Same image, same command, same limits. Each copy is removed afterwards, pass or fail.
+
+**Isolation, on every `docker run`.**
+
+| Setting | Why |
+| --- | --- |
+| `--network none` | test code cannot reach anything, local or remote |
+| no `-e`/`--env-file`; image defaults only | no DevCrew setting or secret is inside (the API key, the database URL, a GitHub token) |
+| copy mounted at `/work`; container root read-only (`--read-only`, `--tmpfs /tmp`) | the only writable places are the throwaway copy and /tmp |
+| `--user 1000:1000`, `--cap-drop ALL`, `--security-opt no-new-privileges` | no root and no extra kernel powers |
+| `--pids-limit 512`, `--cpus 2`, `--memory 2g` (swap off) | a fork bomb or runaway test stops at the limit |
+| `--rm` plus DevCrew's own removal of the copy | nothing is left behind |
+
+Docker is a strong boundary, not a perfect one: a kernel or Docker flaw could still let code out. That is why D1 is per project: only repositories Abdulrahman switches on, which means his own and his clients' code, not random repositories.
+
+**Limits, and what happens at each.**
+
+| Limit | Default | When hit |
+| --- | --- | --- |
+| time per run | 10 minutes (`DEVCREW_SANDBOX_TIMEOUT_S`) | container killed; result "timed out"; the proposal is not ready |
+| output | last 64 kB kept of at most 4 MB | the tail is kept; the rest is counted, not stored |
+| CPU and memory | 2 CPUs, 2 GB | out of memory is reported as such (exit 137) and the proposal is not ready |
+| copy size | 500 MB | refused before Docker starts |
+
+These are settings, read through `src/config.ts`. Raising one is Abdulrahman's choice, like the USD caps.
+
+**The hard part: dependencies without a network.** `dotnet test` and `npm test` normally download packages first, and a package install can run code (npm install scripts, MSBuild targets). The options:
+
+| Option | How | Risk | Recommendation |
+| --- | --- | --- | --- |
+| (a) prepared image per project | Abdulrahman builds an image once from a Dockerfile he controls, e.g. `FROM mcr.microsoft.com/dotnet/sdk:10.0` plus a restore of the project's packages, tagged `devcrew-test/yemeni-breeze`. DevCrew only runs tests in it, offline. | none at test time; the image is rebuilt when dependencies change, and a stale image shows as a failing base run | **yes, first** |
+| (b) a restore step with the network on | a separate run with the network on, scripts off (`npm ci --ignore-scripts`; `dotnet restore` still runs MSBuild), then tests offline | the restore step runs target code with the network on | no, or later, only behind its own decision |
+| (c) the copy brings its packages | vendored folders, as some repositories do | rare | supported as it is: the tests simply run |
+
+**What "tests pass" means.**
+
+- The proposal's run must exit 0. Otherwise it fails, with one exception for failures that were already there.
+- **Failures already on the base.** If the base run also fails, DevCrew compares the failing test names when the command writes a JUnit or TRX report into `/work/.devcrew-results/` (`dotnet test --logger trx`, `node --test --test-reporter=junit`). "Ready" then means "no test fails that passed on the base". Without a report, a failing base is shown as "cannot judge: the base already fails", and the proposal is not ready.
+- **Flaky tests.** A test that fails on the proposal is run once more; if it then passes, it is reported as flaky and the proposal is not ready. A person decides.
+- **Shown everywhere:** pass, fail, timed out or cannot judge appear in the result, on the proposal page and in `result.json`, with the output's tail, the duration and the counts.
+
+**How the test command is chosen.**
+
+- **Per project, set by Abdulrahman:** an image name and a command, stored with the project (`repos.test_image`, `repos.test_command`), set on the screen or with `--test-image`/`--test-command`. Never read from the target repository: not its `package.json`, CI file or README. A repository could otherwise choose what DevCrew runs.
+- **The command is an argument list** (`["dotnet","test","--logger","trx;LogFileName=r.trx"]`) whose first word is on an allowlist: `dotnet`, `npm`, `node`, `npx`, `pnpm`, `yarn`, `pytest`, `python`, `go`, `cargo`, `mvn`, `gradle`. Anything else is refused.
+- **No test command means no sandbox:** the proposal keeps v2's meaning of "ready", and the result says the tests were not run.
+
+**Images.**
+
+- Allowed: images whose name starts with `devcrew-test/` (prepared by Abdulrahman, option (a)), or an official image on a short list pinned by digest (`mcr.microsoft.com/dotnet/sdk`, `node`, `python`).
+- DevCrew never pulls: an image missing locally is refused with the exact `docker pull` or `docker build` command to run. That keeps DevCrew itself off the network for this feature.
+
+**Docker on Windows.**
+
+- Docker Desktop with WSL 2 runs Linux containers. The copies go under `%TEMP%`, inside `C:\Users`, which Docker Desktop shares by default.
+- Before a run, DevCrew checks `docker version` once. Docker missing or stopped is refused with a clear message, before any model call when `implement` is asked to test. Nothing falls back silently.
+- This cloud container has no Docker, so the runner's real runs (1.2, 1.5) are marked `[~]` with commands for Abdulrahman's machine.
+
+**Cost and time.** $0 in API money. Time: yemeni-breeze's 139 tests took about 15 s plus build here, so about 1 to 2 minutes for both runs. The two runs can go side by side, on different copies.
+
+**Untrusted output.** Test output is target text. It is shown to people as text, never as HTML. When stage 2 feeds it to the implementer, it is fenced as data like files and tickets, and cut to its tail.
+
 ### Decisions for Abdulrahman (v3)
 
 Each blocks the items named. Write `Approved: <date>` (and the option) under one to unblock them.
@@ -99,6 +170,14 @@ Each blocks the items named. Write `Approved: <date>` (and the option) under one
     - (a) Docker, no network, limits, only for projects you switch on, with a test command you choose;
     - (b) keep the rule; you run the tests yourself.
   - Recommendation: (a). It is the largest step in trust; your three yemeni-breeze PRs were each proven exactly this way, by hand. 1.1 writes the full design first.
+  - To approve, as in the [sandbox design](#sandbox-design-item-11-for-decision-d1):
+    1. DevCrew may run a target's tests in Docker, for projects you switch on.
+    2. The isolation flags and default limits (10 minutes, 2 CPUs, 2 GB, 64 kB of output kept).
+    3. Option (a): a prepared image per project, built by you; DevCrew never pulls or builds images.
+    4. The test command is set per project by you, from the allowlist, never read from the repository.
+    5. "Pass" means: the proposal exits 0, or no newly failing test when a JUnit or TRX report exists; flaky means not ready.
+    6. New settings `DEVCREW_SANDBOX_TIMEOUT_S` and friends, and new columns `repos.test_image` and `repos.test_command`.
+    7. `src/sandbox.ts` goes on the boundaries list to start `docker`.
 - **D2. Docker as a requirement.** It is a program, not an npm package, so it adds no dependency to `package.json`. Docker Desktop is needed on Windows; without it, the sandbox refuses clearly and "ready" falls back to v2's meaning, said in the result. Recommendation: yes, optional per project.
 - **D3. The fix loop's budget.**
   - Options:
