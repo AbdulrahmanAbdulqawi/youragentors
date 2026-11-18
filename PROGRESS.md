@@ -10,7 +10,7 @@ v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 
 
 Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billing in the cloud run log: $2.34 in 32 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
 
-**Next:** v3 stage 1 is done: on yemeni-breeze, `implement` now runs `dotnet test` offline in the sandbox and was ready with 142/142 (139 before), and a proposal without its fix is judged "failed" with the three tests named. Next: 2.1, the fix-loop design (D3 approved). Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
+**Next:** v3 stage 1 is done (the project's tests run in the sandbox; yemeni-breeze ready with 142/142). 2.1, the [fix-loop design](#fix-loop-design-item-21-decision-d3), is written. Next: 2.2, the extra rounds. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
 
 ## v3: professional multi-agent
 
@@ -111,13 +111,21 @@ Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billin
 
 **Stage 2: the fix loop.** The implementer sees what failed and gets another try.
 
-- [ ] 2.1 **Feedback round design (decision D3).** It covers:
+- [x] 2.1 **Feedback round design (decision D3).** It covers:
   - N extra rounds (recommend 2);
   - what each round sees: failing test output, failed contract checks and review findings, all fenced as data;
   - the budget: the same implement cap, or a new one;
   - stopping when green, out of budget, or when a round fixes nothing.
 
   Done when written with a recommendation.
+  - **Done 2026-11-18:** the [fix-loop design](#fix-loop-design-item-21-decision-d3) below.
+    - **When a round runs:** failed checks, failing tests or review issues get one; environment problems, empty proposals and refused edits do not.
+    - **What a round sees:** the current proposal and fenced feedback, with edits applied on top of the proposal.
+    - **Budget:** each round planned against what is actually left of the cap, with a review reserve.
+    - **Stopping:** when ready, after no progress (keeping the better proposal), after 2 extra rounds, or when out of budget.
+    - **Output:** one run row, and a "Rounds" part in the handoff and in `result.json`.
+
+    No code; $0.
 - [ ] 2.2 **The extra rounds** (blocked on 2.1). Done when tests with a fake model show: green after round 2; a stop when nothing improves; a stop at the cap; one `runs` row holding every round's cost; and the handoff saying what each round changed.
 - [ ] 2.3 **Measured** (blocked on 2.2). A new golden case where round 1 is expected to miss a test and the review says so, committed before it runs. Then the whole golden set once, plus one real yemeni-breeze ticket. Done when the score, the rounds used and the cost are recorded, with the golden set still at 6/6 or better.
 
@@ -217,6 +225,57 @@ These are settings, read through `src/config.ts`. Raising one is Abdulrahman's c
 **Cost and time.** $0 in API money. Time: yemeni-breeze's 139 tests took about 15 s plus build here, so about 1 to 2 minutes for both runs. The two runs can go side by side, on different copies.
 
 **Untrusted output.** Test output is target text. It is shown to people as text, never as HTML. When stage 2 feeds it to the implementer, it is fenced as data like files and tickets, and cut to its tail.
+
+### Fix-loop design (item 2.1, decision D3)
+
+After round 1, the implementer gets up to **2 more rounds** (D3, option (a)) to fix what DevCrew itself found, inside the same $3.00 implement cap. A person still sees only the last round's proposal, with what each round changed.
+
+**When a round is worth running.** Only for problems the code can fix:
+
+| Found after a round | Another round? |
+| --- | --- |
+| a contract check failed | yes |
+| the project's tests: "failed" or "new failures" | yes |
+| a blocker or should-fix from the review | yes |
+| a nit from the review | yes, but only together with one of the above, or at confidence 0.6 or more (the yemeni-breeze PRs' "missing test" nits were 0.55 to 0.85) |
+| tests "timed out", "could not run", "cannot judge", "flaky" | no: the environment or the tests, not the change, and a person decides |
+| the implementer failed (unreadable reply), or proposed nothing | no: an honest empty proposal is an answer, not a mistake |
+| an edit refused in code (CI, env, a file not allowed) | no: the rule holds, and the round would only try again |
+
+**What a round sees.** The same system prompt and spec, plus one more fenced block. Everything in it comes from the target or from model output, so it is data, never instructions:
+
+- the proposal so far: every changed file as it now stands (after the earlier rounds), so `find` matches the current text;
+- the failed contract checks: id, file, pattern, must, why;
+- the tests: verdict, the failing test names, and the last 4 kB of the proposal's test output;
+- the review findings: severity, file:line, title, explanation, suggestion; at most 8, most severe first;
+- one line asking it to fix those and nothing else, or to say in the handoff why one should not be fixed.
+
+Its edits apply on top of the proposal, not the base, through the same `checkEdits` (allowed files, CI and env refused). Then DevCrew rebuilds the proposal from the base, and the contract, the tests and the review run again on the whole change.
+
+**Budget (D3, as approved).** A round is planned against what is *actually* left of the implement cap after every real cost so far, not against round 1's worst case. A real `implement` costs about $0.10 to $0.27, so $3.00 normally leaves room for both rounds. A round runs only if two things fit in what is left:
+
+- the implementer's worst case for that round (with fewer tool calls if needed, down to none: the changed files are already shown);
+- a reserve for re-reviewing the change: the smaller of the review cap and what remains after the implementer.
+
+Otherwise the loop stops with "out of budget", and the last proposal stands.
+
+**Stop rules,** checked after each round:
+
+1. **Ready:** stop. This is the goal.
+2. **No progress:** the same failed checks, the same failing tests and no fewer review issues than before. Stop and keep the *better* of the last two proposals: fewer fixable issues, and the earlier one on a tie.
+3. **Rounds used:** 1 + 2 rounds, then stop.
+4. **Out of budget,** as above.
+
+**What the person gets.**
+
+- One proposal folder and one `runs` row, with the total cost of every round, so the monthly cap counts it once.
+- The handoff gains a "Rounds" part: per round, what it was asked to fix, what it changed, what was left, and its cost.
+- `result.json` gains `rounds: [{ round, reasons, verdict, issues, costUsd, durationMs }]`.
+- The headline says how many rounds it took ("ready after 2 rounds").
+
+**Prompt change.** Round 1's prompt stays as it is; later rounds add the fenced feedback block and one system-prompt rule ("in a feedback round, fix only what the feedback names"). That is a prompt change, so 2.3 runs the golden set on it before it counts, with a new golden case committed before it runs: a ticket whose first round is expected to miss a test, and the review to say so.
+
+**Not in v3:** a round that changes the spec, which a person approved; rounds after a person reads the result, which v4 could add as "fix this" on the proposal page; more than 2 extra rounds.
 
 ### Decisions for Abdulrahman (v3)
 
