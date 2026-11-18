@@ -2,7 +2,7 @@
 // the screen, and that a decision is recorded only for a real finding.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
@@ -120,6 +120,15 @@ let port = 0;
 const envDir = mkdtempSync(path.join(tmpdir(), "devcrew-web-env-"));
 const envFile = path.join(envDir, ".env");
 writeFileSync(envFile, "DEVCREW_AUTH=subscription\n");
+// A throwaway proposals/ with one proposal in it.
+const proposalsDir = path.join(envDir, "proposals");
+const proposalId = "shop-a9be953-2026-11-18T11-00-51-059Z";
+mkdirSync(path.join(proposalsDir, proposalId), { recursive: true });
+writeFileSync(
+  path.join(proposalsDir, proposalId, "result.json"),
+  JSON.stringify({ status: "ready", headline: "Ready.", goal: "Raise a.", repoRoot: "/code/shop", base: "main", baseCommit: "a9be953", costUsd: 0.1, durationMs: 1000 }),
+);
+writeFileSync(path.join(proposalsDir, proposalId, "change.patch"), "diff --git a/a.js b/a.js\n");
 
 before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -136,6 +145,7 @@ before(async () => {
       },
       staticDir: path.join(import.meta.dirname, "..", "web"),
       envFile,
+      proposalsDir,
     },
     [`127.0.0.1:${port}`],
   );
@@ -256,4 +266,16 @@ test("planning needs a known project, and is refused when it is not sent as JSON
   assert.equal(missing.status, 404);
   const notJson = await call("POST", "/api/plan", { origin, body: { project: "nope" }, type: "text/plain" });
   assert.equal(notJson.status, 403);
+});
+
+test("proposals are listed and read back; anything outside proposals/ is a 404", async () => {
+  const list = await call("GET", "/api/proposals");
+  assert.equal(list.status, 200);
+  assert.deepEqual(JSON.parse(list.text).map((p: { id: string; status: string }) => [p.id, p.status]), [[proposalId, "ready"]]);
+  const one = await call("GET", `/api/proposals/${proposalId}`);
+  assert.equal(one.status, 200);
+  assert.equal(JSON.parse(one.text).patch, "diff --git a/a.js b/a.js\n");
+  for (const bad of ["..", "%2e%2e", "..%2fenv", "nope"]) {
+    assert.equal((await call("GET", `/api/proposals/${bad}`)).status, 404, bad);
+  }
 });

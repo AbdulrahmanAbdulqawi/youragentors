@@ -561,6 +561,127 @@ async function settingsView() {
     list)];
 }
 
+// ---------------------------------------------------------------- implement
+
+// A proposal's status in everyday words.
+const STATUS = {
+  ready: { label: "Ready to look at", tone: "good", tag: "blue" },
+  "not ready": { label: "Not ready", tone: "warn", tag: "warn" },
+  failed: { label: "Did not finish", tone: "bad", tag: "bad" },
+};
+const statusOf = (status) => STATUS[status] ?? { label: status, tone: "", tag: "" };
+
+/** A patch as lines a person can read: added, removed and context lines, each as text. */
+function diffView(patch) {
+  return h("pre", { class: "code diff" }, patch.replace(/\n$/, "").split("\n").map((line) => {
+    const kind = /^(diff --git|index |new file|deleted file|similarity|rename |--- |\+\+\+ )/.test(line) ? "meta"
+      : line.startsWith("@@") ? "hunk"
+        : line.startsWith("+") ? "add"
+          : line.startsWith("-") ? "del"
+            : "";
+    return h("span", { class: kind ? `ln ${kind}` : "ln" }, line || " ");
+  }));
+}
+
+function copyButton(label, text) {
+  const button = h("button", { class: "btn", type: "button" }, label);
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Could not copy: select it below";
+    }
+    setTimeout(() => (button.textContent = label), 2500);
+  });
+  return button;
+}
+
+async function proposalsView() {
+  const proposals = await api("/api/proposals");
+  const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
+  const side = h("section", { class: "side" },
+    h("div", {},
+      h("h1", { class: "display" }, "Proposed changes."),
+      h("p", { class: "lede" }, "DevCrew writes a change from a spec, checks it against the spec and has the three reviewers read it. Then you decide.")),
+    h("div", { class: "rows" },
+      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Never applied for you"), h("br"), h("span", { class: "small muted" }, "Your project is only read. Each proposal is a patch you can apply yourself."))),
+      h("div", {}, h("span", {}, h("span", { class: "strong" }, "A pull request only when you say so"), h("br"), h("span", { class: "small muted" }, "A ready proposal can become a draft pull request after you type yes. DevCrew never merges.")))));
+  return [side, h("section", { class: "main" },
+    h("div", { class: "row" },
+      h("h1", { class: "title" }, "Proposals"),
+      h("div", { class: "spacer" }),
+      h("span", { class: "muted" }, `${plural(proposals.length, "proposal")} · ${money(total)} spent on them`)),
+    proposals.length === 0
+      ? h("p", { class: "body" }, "No proposals yet. They appear here after an implement run.")
+      : h("div", { class: "list" }, proposals.map((p) =>
+          h("a", { href: `#/proposal/${encodeURIComponent(p.id)}` },
+            h("span", { class: "grow" },
+              h("span", { class: "t" }, p.goal || "A change"),
+              h("span", { class: "d" }, [
+                p.project,
+                when(p.startedAt),
+                p.files > 0 ? plural(p.files, "file") : "no change",
+                p.checksTotal > 0 ? `${p.checksPassed} of ${p.checksTotal} checks passed` : "",
+              ].filter(Boolean).join(" · "))),
+            h("span", { class: `state ${statusOf(p.status).tone}` }, statusOf(p.status).label),
+            h("span", { class: "cost" }, money(p.costUsd))))))];
+}
+
+async function proposalView(id) {
+  const p = await api(`/api/proposals/${encodeURIComponent(id)}`);
+  const status = statusOf(p.status);
+  const findings = p.review ? items({ issues: p.review.issues, unsure: [] }) : [];
+
+  const side = h("section", { class: "side wide" },
+    h("div", {},
+      h("div", { class: "kicker" }, `${p.project} · into ${p.base} · ${when(p.startedAt)}`),
+      h("h1", { class: "display" }, status.label + "."),
+      h("p", { class: "lede" }, p.headline)),
+    h("div", { class: "facts" },
+      h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(p.costUsd))),
+      h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(p.durationMs))),
+      h("div", {}, h("div", { class: "k" }, "Files"), h("div", { class: "v" }, String(p.changedFiles.length)))),
+    p.applyCommand && h("div", { class: "form" },
+      h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
+      h("code", { class: "inline cmd" }, p.applyCommand),
+      h("p", { class: "small muted" }, "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project.")),
+    h("div", { id: "pr-box" }),
+    h("div", { class: "push row" }, h("a", { class: "btn", href: "#/implement" }, "All proposals")));
+
+  const section = (title, ...children) => h("div", { class: "section" }, h("h2", { class: "subtitle" }, title), ...children);
+  const main = h("section", { class: "main" },
+    section("The goal", h("p", { class: "body" }, withCode(p.goal))),
+    p.implementerError && h("div", { class: "notice bad" }, p.implementerError),
+    p.checks.length > 0 && section("Checks from the spec",
+      h("div", { class: "rows" }, p.checks.map((c) =>
+        h("div", {},
+          h("span", { class: "grow" },
+            h("span", { class: "strong" }, c.id), h("br"),
+            h("span", { class: "small muted" }, c.why), h("br"),
+            h("span", { class: "small muted" }, `${c.file}${c.line ? `:${c.line}` : ""} must ${c.must} `, h("code", { class: "inline" }, c.pattern))),
+          h("span", { class: `state ${c.passed ? "good" : "bad"}` }, c.passed ? "Passed" : "Failed"))))),
+    p.handoff && section("What the implementer says",
+      p.handoff.split(/\n\s*\n/).map((para) => h("p", { class: "body" }, withCode(para.replace(/^- /gm, "• "))))),
+    p.review && section("What the reviewers found",
+      reviewerRows(p.review),
+      findings.length === 0
+        ? h("p", { class: "body" }, "Nothing worth raising.")
+        : findings.map((item) =>
+            h("div", { class: "finding" },
+              h("div", { class: "row" }, h("span", { class: `tag ${item.tag.tone}` }, item.tag.label), h("span", { class: "muted small" }, `${item.file}:${item.line} · ${item.by} · ${item.sure}`)),
+              h("h3", { class: "finding-title" }, item.title),
+              h("p", { class: "body" }, withCode(item.why)),
+              item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix)))))),
+    p.refused.length > 0 && section("Edits refused by DevCrew",
+      h("div", { class: "rows" }, p.refused.map((r) => h("div", {}, h("span", { class: "strong" }, r.file), h("span", { class: "small muted" }, r.reason))))),
+    section("The change",
+      p.patch
+        ? [h("p", { class: "small muted" }, `${plural(p.changedFiles.length, "file")}: ${p.changedFiles.join(", ")}`), diffView(p.patch)]
+        : h("p", { class: "body" }, "No change was proposed.")));
+  return [side, main];
+}
+
 // ---------------------------------------------------------------- router
 
 async function refreshSpend() {
@@ -576,7 +697,7 @@ async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const [section = "review", id, sub, n] = parts;
   for (const link of document.querySelectorAll("[data-nav]")) {
-    const on = link.dataset.nav === (section === "job" ? "" : section);
+    const on = link.dataset.nav === (section === "job" ? "" : section === "proposal" ? "implement" : section);
     if (on) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -586,6 +707,8 @@ async function route() {
     if (section === "projects") content = await projectsView();
     else if (section === "history") content = await historyView();
     else if (section === "settings") content = await settingsView();
+    else if (section === "implement") content = await proposalsView();
+    else if (section === "proposal" && id) content = await proposalView(decodeURIComponent(id));
     else if (section === "job" && id) content = await jobView(id);
     else if (section === "review" && id && sub === "done") content = await doneView(id);
     else if (section === "review" && id) content = await decideView(id, sub === "item" ? Number(n) : undefined);

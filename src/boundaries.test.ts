@@ -165,7 +165,9 @@ test("only the listed files write files", () => {
     ],
     allowed: {
       "src/cli.ts":
-        "saves reviews to reviews/, proposals to proposals/ and golden-set results to golden/results/, all in DevCrew's own folder, and a drafted spec to the new file named by --out (never overwriting one)",
+        "saves reviews to reviews/ and golden-set results to golden/results/, all in DevCrew's own folder, and a drafted spec to the new file named by --out (never overwriting one)",
+      "src/proposals.ts":
+        "creates a new folder under DevCrew's own proposals/ (never overwriting one) holding an implement run's result, for the command line and the screen",
       "src/config.ts":
         "the Settings page saves the spending and confidence limits to .env (to a temporary file first, then renamed into place)",
       "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",

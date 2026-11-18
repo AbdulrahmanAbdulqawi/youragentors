@@ -221,10 +221,25 @@ code.inline {
 .list .t { display: block; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .list .d { display: block; font-size: 15px; color: var(--muted); }
 .list .cost { flex: 0 0 70px; text-align: right; font-weight: 600; color: #404040; }
+.list .state { flex: 0 0 auto; white-space: nowrap; }
+
+.section { display: flex; flex-direction: column; gap: 14px; max-width: 900px; min-width: 0; overflow-wrap: anywhere; }
+.subtitle { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
+.rows .grow { overflow-wrap: anywhere; }
+.finding { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+.finding-title { font-size: 20px; font-weight: 800; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+code.inline.cmd { display: block; padding: 10px 12px; font-size: 13px; overflow-wrap: anywhere; user-select: all; }
+.diff { padding: 12px 0; }
+.diff .ln { display: block; padding: 0 18px; min-height: 1.6em; }
+.diff .add { background: rgba(34, 197, 94, 0.18); color: #bbf7d0; }
+.diff .del { background: rgba(244, 63, 94, 0.18); color: #fecdd3; }
+.diff .hunk { color: #93c5fd; }
+.diff .meta { color: #a3a3a3; font-weight: 700; }
 
 @media (max-width: 720px) {
   .top { padding: 8px 16px; gap: 4px 20px; }
-  .nav a { height: 48px; }
+  .nav { gap: 20px; max-width: 100%; overflow-x: auto; }
+  .nav a { height: 48px; flex: 0 0 auto; }
   .side, .main { padding: 28px 16px; max-width: none; }
   .display { font-size: 34px; }
   .title { font-size: 28px; }

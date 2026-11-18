@@ -24,6 +24,7 @@ import type { Embedder } from "./embed.ts";
 import { indexRepo } from "./indexer.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
+import { listProposals, ProposalNotFound, readProposal } from "./proposals.ts";
 import { prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
 import type { Finding, ReviewerResult } from "./reviewer.ts";
@@ -42,6 +43,8 @@ export interface WebDeps {
   staticDir: string;
   /** The .env file the Settings page edits. Defaults to .env in the working directory. */
   envFile?: string;
+  /** Where implement writes its proposal folders. Defaults to proposals/ in the working directory. */
+  proposalsDir?: string;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -213,6 +216,7 @@ const SECURITY_HEADERS = {
 export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
   const { db } = deps;
   const envFile = deps.envFile ?? ".env";
+  const proposalsDir = deps.proposalsDir ?? "proposals";
   // Replaced when the Settings page changes a limit; a job already running
   // keeps the limits it started with.
   let config = deps.config;
@@ -548,6 +552,16 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         return { markdown };
       },
     },
+    {
+      method: "GET",
+      pattern: /^\/api\/proposals$/,
+      run: async () => listProposals(proposalsDir),
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/proposals\/([^/]+)$/,
+      run: async (match) => readProposal(proposalsDir, decodeURIComponent(match[1]!)),
+    },
   ];
 
   return async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -577,8 +591,12 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       // A refusal the person can act on: a bad branch, a change over the
       // budget, a missing credential. Anything else is a fault, said loudly.
       const expected =
-        error instanceof HttpError || error instanceof DiffError || error instanceof BudgetError || error instanceof ConfigError;
-      const status = error instanceof HttpError ? error.status : expected ? 400 : 500;
+        error instanceof HttpError ||
+        error instanceof DiffError ||
+        error instanceof BudgetError ||
+        error instanceof ConfigError ||
+        error instanceof ProposalNotFound;
+      const status = error instanceof HttpError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });
     }

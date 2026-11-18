@@ -22,6 +22,7 @@ import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { describePlan as describePrPlan, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
+import { saveProposal } from "./proposals.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { loadSpec, SpecError } from "./spec.ts";
@@ -407,12 +408,7 @@ async function main(argv: string[]): Promise<number> {
         planned,
       );
       // The proposal folder: everything a person needs to judge it. proposals/ is git-ignored.
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const folder = path.resolve("proposals", `${repo}-${planned.baseCommit.slice(0, 7)}-${stamp}`);
-      await mkdir(folder, { recursive: true });
-      for (const [name, text] of Object.entries(proposalFiles(config, spec, planned, outcome))) {
-        await writeFile(path.join(folder, name), text);
-      }
+      const { folder } = await saveProposal("proposals", repo, planned.baseCommit, proposalFiles(config, spec, planned, outcome));
 
       console.log(`\n${"=".repeat(72)}\n${describeOutcome(outcome)}\n${"=".repeat(72)}`);
       console.log(`\nHandoff, review and result: ${folder}`);
