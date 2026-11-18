@@ -480,6 +480,29 @@ The estimates are API list-price estimates, like every other number in this file
 
 Total, if the estimates hold: about $2.70.
 
+**Or in the cloud `devcrew` environment** (made 2026-11-18, personal). It has:
+
+- network: `api.anthropic.com` plus package registries;
+- `DATABASE_URL` for a local Postgres;
+- `DEVCREW_ANTHROPIC_API_KEY`, which DevCrew reads instead of `ANTHROPIC_API_KEY` so the session's own Claude Code cannot pick it up. Abdulrahman replaces its placeholder value in Settings → Environments;
+- a setup script that installs pgvector and runs `npm ci`.
+
+A session there clones the pushed branch, so push first. The setup script cannot leave a server running, so the session starts Postgres itself:
+
+```bash
+pg_ctlcluster 16 main start
+```
+
+```bash
+su postgres -c "psql -q -c \"CREATE ROLE devcrew LOGIN PASSWORD 'devcrew';\" -c \"CREATE DATABASE devcrew OWNER devcrew;\""
+```
+
+```bash
+su postgres -c "psql -q -d devcrew -c 'CREATE EXTENSION IF NOT EXISTS vector;'"
+```
+
+Then steps 3 to 7 above with Linux paths: build the fixture in `/tmp/devcrew-implement-fixture`, put the ticket in a file with `printf`, and run `node src/cli.ts …`. The costs are real API billing on that key.
+
 #### Open decisions
 
 1. **Push.** The loop followed CLAUDE.md and did not push; the 13 commits exist only in the cloud session.
