@@ -42,6 +42,7 @@ You are given, in the user message, inside tags that carry a random boundary:
 - <files-BOUNDARY>: the paths of the repository's files.
 
 A spec has:
+- "title": a short title for the pull request, at most 72 characters, in the imperative, naming the change (like "Charge the full price for an unknown coupon").
 - "goal": one or two plain sentences saying what will be true when the change is done.
 - "files": the only files the change may touch. Name as few as the change needs: exact paths where you can, "folder/" for a folder, "*" within one folder and "**" across folders only when needed. Include a test file (existing or new) when behaviour changes.
 - "checks": one to five code checks that decide whether the change is done: {"id": "short-name", "file": "one path", "pattern": "a JavaScript regular expression", "must": "match" or "not match", "why": "one sentence"}. Patterns are case-sensitive and compiled with the m flag, so ^ and $ match lines. Escape regex characters such as ( ) . [ ] with a backslash, written as \\\\ inside JSON.
@@ -61,7 +62,7 @@ Rules:
 ${toolRule}
 
 Reply with only a JSON object, with no text before or after it and no code fence:
-{"spec": {"goal": "...", "files": ["src/a.js", "test/a.test.js"], "checks": [{"id": "test-covers-case", "file": "test/a.test.js", "pattern": "unknown code", "must": "match", "why": "a test covers the case the ticket is about"}], "forYou": ["..."]}, "notes": "..."}`;
+{"spec": {"title": "...", "goal": "...", "files": ["src/a.js", "test/a.test.js"], "checks": [{"id": "test-covers-case", "file": "test/a.test.js", "pattern": "unknown code", "must": "match", "why": "a test covers the case the ticket is about"}], "forYou": ["..."]}, "notes": "..."}`;
 
   const ticketTag = `ticket-${boundary}`;
   const filesTag = `files-${boundary}`;

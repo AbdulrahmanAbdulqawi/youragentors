@@ -751,6 +751,7 @@ function showEditor(state) {
 }
 
 async function editorView({ project, base, spec, notes, removed }) {
+  const title = h("input", { id: "e-title", type: "text", maxlength: 72, value: spec.title ?? "", placeholder: "Reject a blank team member name" });
   const goal = h("textarea", { id: "e-goal", rows: 3 }, spec.goal);
   const files = h("textarea", { id: "e-files", rows: 3, spellcheck: "false", class: "mono" }, spec.files.join("\n"));
   const forYou = h("textarea", { id: "e-foryou", rows: 3 }, spec.forYou.join("\n"));
@@ -778,6 +779,7 @@ async function editorView({ project, base, spec, notes, removed }) {
   }
   const current = () => ({
     ticket: spec.ticket,
+    ...(title.value.trim() ? { title: title.value.trim() } : {}),
     goal: goal.value.trim(),
     files: lines(files),
     checks: [...checks.children].map((card) => Object.fromEntries([...card.querySelectorAll("[data-k]")].map((el) => [el.dataset.k, el.value.trim()]))),
@@ -787,7 +789,7 @@ async function editorView({ project, base, spec, notes, removed }) {
     fill(plan);
   }
   for (const c of spec.checks) checkCard(c);
-  for (const el of [goal, files, forYou]) el.addEventListener("input", changed);
+  for (const el of [title, goal, files, forYou]) el.addEventListener("input", changed);
 
   const approve = h("button", { class: "btn primary big", type: "button" }, "Approve and see the cost");
   approve.addEventListener("click", async () => {
@@ -833,6 +835,7 @@ async function editorView({ project, base, spec, notes, removed }) {
     h("h2", { class: "title" }, "The spec"),
     h("div", { class: "form wide" },
       h("div", { class: "field" }, h("span", { class: "label" }, "The ticket, as received"), h("p", { class: "quote" }, spec.ticket)),
+      h("div", { class: "field" }, h("label", { for: "e-title" }, "Title: the pull request's name, at most 72 characters"), title),
       h("div", { class: "field" }, h("label", { for: "e-goal" }, "Goal: what is true when it is done"), goal),
       h("div", { class: "field" }, h("label", { for: "e-files" }, "Files it may touch, one per line (folder/ or * patterns allowed)"), files),
       h("div", { class: "field" }, h("span", { class: "label" }, "Checks: a correct change passes them all"), checks,

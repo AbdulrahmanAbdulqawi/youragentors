@@ -113,6 +113,13 @@ test("a ready proposal is pushed as a new branch and opened as a draft, after ye
     assert.equal(plan.branch, "devcrew/raise-a-to-2-keep-the-rest-20261118-1130");
     assert.deepEqual(plan.github, { owner: "acme", repo: "shop" });
     assert.equal(plan.title, "Raise a to 2.");
+
+    // The spec's own title wins over the cut goal.
+    const specFile = path.join(w.proposal, "spec.json");
+    const original = readFileSync(specFile, "utf8");
+    writeFileSync(specFile, JSON.stringify({ ...JSON.parse(original), title: "Raise a to two" }));
+    assert.equal((await planOpenPr(w.proposal, { run: w.run, now: NOW })).title, "Raise a to two");
+    writeFileSync(specFile, original);
     assert.equal(plan.remoteBaseCommit, w.base);
 
     let asked = "";

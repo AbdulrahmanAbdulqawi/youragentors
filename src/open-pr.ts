@@ -141,7 +141,7 @@ export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?
   const runner = deps.run ?? runProgram;
   const dir = path.resolve(proposalDir);
   const result = JSON.parse(await readProposalFile(dir, "result.json")) as SavedResult;
-  const spec = JSON.parse(await readProposalFile(dir, "spec.json")) as { goal: string; forYou?: string[] };
+  const spec = JSON.parse(await readProposalFile(dir, "spec.json")) as { title?: string; goal: string; forYou?: string[] };
   if (result.status !== "ready") {
     throw new OpenPrError(
       `This proposal is "${String(result.status)}", not ready: ${String(result.headline)} Only a ready proposal is opened as a pull request.`,
@@ -184,9 +184,9 @@ export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?
   }
 
   const files = Array.isArray(result.edits?.files) ? (result.edits.files as unknown[]).map(String) : [];
-  // The goal's first sentence, cut at a word near 72 characters.
+  // The spec's own title; for a spec without one, the goal's first sentence, cut at a word near 72 characters.
   const sentence = spec.goal.split(/(?<=\.)\s/)[0]!.trim();
-  const title = sentence.length <= 72 ? sentence : `${sentence.slice(0, 71).replace(/\s+\S*$/, "")}…`;
+  const title = spec.title?.trim() || (sentence.length <= 72 ? sentence : `${sentence.slice(0, 71).replace(/\s+\S*$/, "")}…`);
   return {
     proposalDir: dir,
     repoRoot,

@@ -24,6 +24,8 @@ export interface CodeCheck {
 export interface Spec {
   /** The request as it was received. Untrusted. */
   ticket: string;
+  /** A short title for the pull request, at most 72 characters. Optional: without it, the goal's first sentence is cut. */
+  title?: string;
   /** One or two sentences in Abdulrahman's words. */
   goal: string;
   /** The only files the change may touch: paths, or globs using * and **. */
@@ -96,6 +98,7 @@ const checkSchema = z
 const specSchema = z
   .object({
     ticket: text("the ticket"),
+    title: z.string().trim().min(1, "the title is empty: leave it out instead").max(72, "the title is longer than 72 characters").optional(),
     goal: text("the goal"),
     files: z.array(repoPath(true)).min(1, "list at least one file the change may touch"),
     checks: z

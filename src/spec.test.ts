@@ -143,3 +143,10 @@ test("a spec that still has the draft line is refused, with its other problems l
   ]);
   assert.deepEqual(problemsOf({ draft: "edit me", ...valid() }).length, 1, "a draft that is otherwise valid is still refused");
 });
+
+test("a title is optional, at most 72 characters, and never empty", () => {
+  assert.equal(parseSpec(valid(), "spec.json").title, undefined, "a spec without a title is still valid");
+  assert.equal(parseSpec({ ...valid(), title: "  Charge the full price for an unknown coupon " }, "spec.json").title, "Charge the full price for an unknown coupon");
+  assert.match(problemsOf({ ...valid(), title: "   " }).join(" "), /title is empty/);
+  assert.match(problemsOf({ ...valid(), title: "x".repeat(73) }).join(" "), /longer than 72/);
+});
