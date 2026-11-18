@@ -1,8 +1,8 @@
 # DevCrew MVP progress
 
-**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 checklist written; 134/134 tests, typecheck clean, after fixing a web test that failed outside Windows. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
+**Status:** The MVP (Librarian), v1 (review crew), the local screen and small-steps tasks 1 to 13 are all on `main` on GitHub at `7374e13`. v2, the Implementer, is being built by a loop in a cloud session on branch `claude/lucid-rubin-cqig3o`: see [v2: the implementer](#v2-the-implementer). That session has no database, no Docker and no Claude credentials, so it makes no model calls; real runs wait for Abdulrahman's machine. Last result (2026-11-18): v2 item 1 done, the design note in README ("v2 design: the implementer"). The scratch-repository approach was checked by hand and leaves the target unchanged. 134/134 tests, typecheck clean. Spend this month (run log, as of 2026-11-17): $37.06 of the $50 cap, of which $0.40 is real API billing and the rest subscription estimates. Auth mode: subscription. On Abdulrahman's machine at last report: the `devcrew-db-1` database running, Langfuse stopped.
 
-**Next:** item 1 of the [v2 checklist](#v2-checklist), the design note.
+**Next:** item 2 of the [v2 checklist](#v2-checklist), the spec file.
 
 ## v1 summary: the review crew
 
@@ -431,7 +431,7 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
 
 ### v2 checklist
 
-- [ ] 1. **Design note.** Write a "v2 design: the implementer" section in README.md, kept to what this checklist builds. It covers:
+- [x] 1. **Design note.** Write a "v2 design: the implementer" section in README.md, kept to what this checklist builds. It covers:
   - the input: a local repository, a base ref and a spec file;
   - the spec and its validation contract;
   - the implementer's tools and its reply;
@@ -442,6 +442,11 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
   - what is out of scope.
 
   Set the roadmap row for v2 to "In progress (implementer)". Docs only. Done when the note covers each point above and names the checklist item that builds each part.
+  - Done. README "v2 design: the implementer" covers every point above and names the item that builds each part; the roadmap row says the implementer is in progress. Choices:
+    - **Scratch repository.** The change is built in a scratch repository that borrows the target's objects through git's `alternates` file. Not chosen: a worktree or branch in the target (writes its `.git`), `git clone --shared` (copies refs for nothing), and an in-memory diff (a second diff and `read_file` to maintain).
+    - **Edit format.** Edits are find-and-replace, so a reply fits the shared 3,000-token output limit. A cut-off reply fails loudly.
+    - **Budget.** `DEVCREW_MAX_USD_PER_IMPLEMENT` is split in half between the implementer and the review.
+  - The scratch-repository approach was tried by hand on a throwaway repository. A one-line change was committed in the scratch repository. Its patch applied with `git apply --check`. The target's HEAD, refs, index file, object count and working-tree hashes (an untracked file included) were the same before and after. Docs only otherwise; 134/134 tests, typecheck clean. $0.
 - [ ] 2. **Spec file.** `src/spec.ts`: a zod schema and loader for a spec in JSON. A spec holds:
   - the ticket (text);
   - the goal in one or two sentences;
@@ -493,4 +498,7 @@ Stop the loop instead of carrying on when typecheck or tests fail and the fix li
 
 ### For Abdulrahman to decide
 
-Nothing yet.
+None of these block the loop. Each records a default the loop chose, which you can change later.
+
+- **Default cap for `implement`: $3.00** (item 1), split in half between the implementer and the review. Why: a review alone is capped at $2.00 and a proposal is a small change. The implementer needs more turns than a reviewer, and on Opus each turn's worst case is about $0.06 of output alone. Change it with `DEVCREW_MAX_USD_PER_IMPLEMENT`.
+- **The implementer's output limit stays 3,000 tokens per turn** (item 1), shared with every agent. A larger proposal fails loudly and asks for a smaller ticket. Decide after the first real runs whether to give the implementer its own higher limit, which costs more per turn.

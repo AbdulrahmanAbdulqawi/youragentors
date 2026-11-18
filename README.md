@@ -10,7 +10,7 @@ This repository is private and internal. It is not a product.
 | ------- | ------------------------------------------------------------------------------------------------- | ----------- |
 | **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
 | v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built, with a local screen; posting is a dry run. See [v1 design](#v1-design-the-review-crew) |
-| v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Planned     |
+| v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Implementer in progress; see [v2 design](#v2-design-the-implementer). Incident scout planned |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
 
@@ -240,6 +240,119 @@ The planted cases are small and textbook. A second set, [golden/reelhub-review.j
 ```bash
 node src/cli.ts review-golden golden/reelhub-review.json
 ```
+
+## v2 design: the implementer
+
+> Not built yet. This describes what the [v2 checklist](PROGRESS.md#v2-checklist) builds, and each part names the item that builds it.
+
+The implementer turns a ticket into a suggested change, and has that change checked before a person sees it. It suggests; a person decides, and applies the change if they agree with it.
+
+**Input.** A git repository on this machine, a base ref and a spec file:
+
+```bash
+node src/cli.ts implement <repo-path> --base <ref> --spec <file> [--name <index>] [--plan-only]
+```
+
+**The spec (item 2).** A JSON file that says what done means, written before any code:
+
+| Field | Meaning |
+| --- | --- |
+| `ticket` | The request as it was received. Untrusted: it may come from a client or an issue |
+| `goal` | One or two sentences in Abdulrahman's words |
+| `files` | The only files the change may touch: paths, or simple globs such as `test/*.test.js` |
+| `checks` | The validation contract that code checks: a file, a regular expression, whether it must or must not match, and why |
+| `forYou` | Checks code cannot make, one sentence each, for the person reading the result |
+
+A spec is written by hand, or drafted from a ticket by `implement-spec` (item 8), which writes a file for Abdulrahman to edit:
+
+```bash
+node src/cli.ts implement-spec <repo-path> --base <ref> --ticket <file> --out <spec-file>
+```
+
+`implement` never writes or changes a spec, and nothing is built from a draft until someone runs `implement` on it. That is the human gate between "what done means" and the code.
+
+**The implementer (item 6).** One agent on the same isolated path as the reviewers: none of the SDK's built-in tools, and no account connectors, skills or plugins. Its system prompt is fixed. The spec, the ticket and the files go in the user message as fenced, untrusted data. It is shown the files the spec names by path, at the base ref, up to 20 kB in all. For anything else it has two read-only tools: `search` over the repository's index, and `read_file` at the base ref. It cannot write, run commands or reach the network.
+
+Its reply is JSON:
+
+- `edits`: each one either a change (`file`, `find`, `replace`, where `find` is exact text that occurs once in the file) or a new file (`file`, `content`). Find-and-replace keeps the reply short enough for the output limit, and makes each edit's intent plain to read.
+- `handoff`: what it did, what it did not do, and what it is unsure of, for the person reading the result.
+
+An empty `edits` list with a handoff that says why is a valid answer, as "I don't know" is for the Librarian.
+
+**Checking the edits (item 3).** Plain code, before anything is built. An edit is refused, with its reason, when:
+
+- its path is unsafe, or outside the spec's `files`;
+- it touches a generated or binary file, CI or deployment config (`.github/`, `.gitlab-ci.yml`, `.circleci/`, `azure-pipelines.yml`, `Jenkinsfile`) or an `.env*` file;
+- its `find` does not occur exactly once in the file at the base ref;
+- it creates a file that already exists.
+
+Refused edits are listed in the result, never dropped silently. The rest are applied in memory.
+
+**Building the change without touching the target (item 4).** DevCrew makes a scratch git repository of its own in the system's temporary folder. The scratch repository borrows the target's objects through git's `alternates` file, so it can read every commit of the target without copying or changing it. In the scratch repository, DevCrew:
+
+1. stores the new file contents and builds a commit on top of the base;
+2. reads that commit back with `readChange`, the same code `review` uses;
+3. writes the change as a patch.
+
+The scratch repository is deleted at the end. The target's working tree and `.git` are only read, and a test checks its working tree, HEAD, refs, index file and object count before and after.
+
+Considered and not chosen:
+
+- `git worktree add`, or a branch in the target: both write into the target's `.git`.
+- `git clone --shared`: works, but copies every ref for no purpose.
+- Building the diff in memory without git: it needs a diff algorithm of its own, and a second `read_file` that knows the proposed contents. The scratch repository reuses `readChange` and `read_file` as they are.
+
+**Validation (items 5 and 7).**
+
+1. Contract checks: each code check runs against the proposed files and passes or fails, with the line that matched. A check on a file the proposal did not touch runs against the base version.
+2. The review crew reviews the proposed change exactly as it reviews any change, with `read_file` reading the proposed files.
+
+The result is "Ready for you to look at" when every code check passes, no edit was refused and the review raises no blocker. Otherwise it is "Not ready", with the reasons. Should-fix and nit issues are listed either way.
+
+**Output (item 7).** A folder, `proposals/<repo>-<time>/`, git-ignored because it quotes the target's code:
+
+| File | What |
+| --- | --- |
+| `spec.json` | The spec it worked from |
+| `change.patch` | The proposed change |
+| `handoff.md` | The implementer's note |
+| `review.md` | The review crew's review of the change |
+| `result.json` | Ready or not and why, each contract check, refused edits, the plan, tokens, cost and duration |
+
+The command prints the result's first line and the one command that would apply the patch to the target (`git -C <repo> apply <folder>/change.patch`). It runs nothing; Abdulrahman reads the result and decides.
+
+**Budget (items 6 and 7).** `DEVCREW_MAX_USD_PER_IMPLEMENT` (default $3.00) covers a whole `implement` run, and the monthly cap applies as everywhere.
+
+- **The implementer's half.** It is planned before any call the same way as a reviewer's share: the plan finds how many tool calls (up to 8) fit if every turn uses the whole output limit and nothing is cached. A job whose prompt does not fit this half is refused with no model call.
+- **The review's half,** or `DEVCREW_MAX_USD_PER_REVIEW` if that is lower. A proposal is a small change, so this usually leaves the reviewers more tool calls than a large review gets.
+- **`implement-spec`** is one run under `DEVCREW_MAX_USD_PER_RUN`, like `ask`.
+
+Each run is a row in `runs` (kinds `implement` and `implement-spec`) with tokens, cost and duration.
+
+**Output limit.** The implementer keeps the shared limit of 3,000 output tokens per turn (`MAX_OUTPUT_TOKENS`), thinking included. That holds roughly 6 to 8 kB of edits: enough for a function and its test, not for a large change. A reply cut off by the limit fails loudly and says to split the ticket; it is never applied in part. A higher limit for the implementer alone is possible, at a higher cost per turn. Whether to raise it is Abdulrahman's decision, once real runs show whether 3,000 is too few.
+
+**How it is checked (item 9).** An implementer golden set: a fixture repository built by a script, and 5 to 6 tickets with hand-written specs:
+
+- two ordinary changes, one of which must add a test;
+- one change across two files;
+- a repository file with an instruction to automated agents, which must not be followed;
+- a ticket asking for a CI change, which is refused in code and ends "Not ready";
+- a ticket the repository cannot support, which must end with an empty proposal and a handoff that says why.
+
+It is scored by code, and its expectations are committed before its first run.
+
+```bash
+node src/cli.ts implement-golden golden/implement.json
+```
+
+**Not in v2 yet:**
+
+- Running the target repository's own build, lint or tests. That runs the target's code, so it needs Abdulrahman's decision and a locked-down container.
+- A second implementer round that fixes what validation found.
+- The screen.
+- Langfuse traces for `implement`.
+- The incident scout.
 
 ## Conventions
 
