@@ -10,7 +10,7 @@ v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 
 
 Nothing is running. Last result: 200/200 tests, typecheck clean. Real API billing in the cloud run log: $2.34 in 32 logged runs, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
 
-**Next:** v3 item 1.1, the [sandbox design](#sandbox-design-item-11-for-decision-d1), is written. **Waiting on Abdulrahman: decision D1** (and D2, Docker). Every later v3 item is blocked until D1 says `Approved:`, because each needs the sandbox or comes after it. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
+**Next:** v3, with decisions D1 to D8 approved by Abdulrahman on 2026-11-18. The loop continues with item 1.2 (the sandbox runner). Its real Docker runs need Abdulrahman's machine; this cloud container has no Docker. Meanwhile, `npm test` on Windows and `open-pr` with `gh` signed in.
 
 ## v3: professional multi-agent
 
@@ -178,17 +178,25 @@ Each blocks the items named. Write `Approved: <date>` (and the option) under one
     5. "Pass" means: the proposal exits 0, or no newly failing test when a JUnit or TRX report exists; flaky means not ready.
     6. New settings `DEVCREW_SANDBOX_TIMEOUT_S` and friends, and new columns `repos.test_image` and `repos.test_command`.
     7. `src/sandbox.ts` goes on the boundaries list to start `docker`.
+  - Approved: 2026-11-18 by Abdulrahman, option (a), all seven points as written above.
 - **D2. Docker as a requirement.** It is a program, not an npm package, so it adds no dependency to `package.json`. Docker Desktop is needed on Windows; without it, the sandbox refuses clearly and "ready" falls back to v2's meaning, said in the result. Recommendation: yes, optional per project.
+  - Approved: 2026-11-18 by Abdulrahman: Docker, optional per project.
 - **D3. The fix loop's budget.**
   - Options:
     - (a) rounds share the existing $3.00 implement cap;
     - (b) a new cap for the whole loop (e.g. $5.00).
   - Recommendation: (a) first, with N = 2, and decide (b) after measuring.
+  - Approved: 2026-11-18 by Abdulrahman, option (a): N = 2, within the $3.00 implement cap. Item 2.1 plans each extra round against what is actually left of the cap after the money already spent, not against the first round's worst case.
 - **D4. The planner's total budget.** A new setting, `DEVCREW_MAX_USD_PER_PLAN`, recommended $8.00 (2 to 6 specs at up to $3 each, stopped early when reached). It raises what one request can spend, so it is yours to set.
+  - Approved: 2026-11-18 by Abdulrahman: `DEVCREW_MAX_USD_PER_PLAN`, default $8.00.
 - **D5. Reading GitHub with a token.** This is new network use and a secret. Recommendation: a fine-grained, read-only token for the chosen repositories, read from env, never logged.
+  - Approved: 2026-11-18 by Abdulrahman: a fine-grained, read-only token for the chosen repositories, from env, never logged.
 - **D6. Writing to GitHub beyond `open-pr`** (comments, labels). Recommendation: not in v3. A person writes on GitHub; DevCrew suggests the text on the screen.
+  - Approved: 2026-11-18 by Abdulrahman, as recommended: no writes to GitHub beyond `open-pr` in v3. Item 4.4 stays unbuilt.
 - **D7. Past examples in prompts.** Accepted code from target repositories would sit in prompts as fenced data. Recommendation: yes, at most 3 short examples from the same repository, never across clients.
+  - Approved: 2026-11-18 by Abdulrahman: at most 3 short examples, from the same repository only, fenced as data.
 - **D8. Sign-in for the screen.** Recommendation: one password from env, hashed and compared in constant time, with a session cookie; no account system and no new dependency. Only needed before the screen leaves localhost.
+  - Approved: 2026-11-18 by Abdulrahman: one password from env, hashed and compared in constant time, with a session cookie.
 
 ### Loop prompt (v3)
 
@@ -825,7 +833,7 @@ Not done, on purpose: making a real model trigger the code refusal of a CI edit.
 ### Fixed for v2 (from the hard boundaries)
 
 - **The target repository is never written to.** That covers its working tree and everything in its `.git`: objects, refs, index, config and hooks. A test proves it on a throwaway repository.
-- **No code from the target repository is run.**
+- **No code from the target repository is run.** Changed in v3 by decision D1 (approved 2026-11-18): a project Abdulrahman switches on may have its own tests run in the sandbox described under v3, and nowhere else.
 - **The implementer's tools are read-only:** `search` and `read_file` at the base ref. It answers with proposed edits as JSON. DevCrew's code checks them and builds the change somewhere it owns. Nothing applies the change to the target: DevCrew prints the `git apply` command for Abdulrahman to run, as `--post` prints the review command.
 - **A proposal may not touch CI, deployment or secret files** (`.github/`, `.gitlab-ci.yml`, `.circleci/`, `azure-pipelines.yml`, `Jenkinsfile`, `.env*`). Such an edit is refused in code with its reason, and never silently dropped.
 - **Ticket text, repository files and search results are untrusted data.** They are fenced in the user message, never put in the system prompt.
