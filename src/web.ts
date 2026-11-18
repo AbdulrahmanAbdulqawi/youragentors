@@ -117,7 +117,9 @@ export function reviewView(row: ReviewRow, minConfidence: number, decisions: Rec
   const count = (severity: string) => issues.filter((issue) => issue.severity === severity).length;
   return {
     id: Number(row.id),
-    project: row.repo ?? path.basename(detail.repoRoot ?? "") ?? "",
+    // Stored runs hold the path of the machine that ran them, often Windows;
+    // win32's basename splits on both separators, so this works on Linux too.
+    project: row.repo ?? path.win32.basename(detail.repoRoot ?? ""),
     base: detail.base ?? "",
     head: detail.head ?? "",
     startedAt: new Date(row.started_at).toISOString(),
