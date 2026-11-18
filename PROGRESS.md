@@ -421,7 +421,11 @@ Out of scope for this checklist: running the target repository's own build, lint
 
 - **No real model has run any of it.** Real proposals, the implementer's prompt and the spec writer's drafts are untested; so are the cost estimates (about $0.25 per `implement`) and whether 3,000 output tokens per turn are enough.
 - **Not run on Windows.** The scratch repository under `%TEMP%`, the `alternates` path, CRLF handling and `git apply` have only run on Linux here. `npm test` on Abdulrahman's machine is the first check.
-- **`--plan-only` and the database paths have not run against Postgres.** They are tested only through a fake database.
+- **Checked once against a real Postgres, without a model (2026-11-18, cloud session).** Postgres 16 with pgvector 0.6.0, installed in the container. `migrate` created the tables.
+  - `implement --plan-only` on the implement fixture planned $3.00: implementer $1.50, 6 of 8 tool calls, at most $1.31; review up to $1.50.
+  - `implement-spec --plan-only` planned $0.50: 2 of 4 tool calls, at most $0.36. The spec writer gets half its tool calls under the per-run cap, the same "plan too tight" issue as the reviewers.
+  - A full `implement` with no API key stopped before any model call with the credentials message. Nothing was logged in `runs` and no `proposals/` folder was written.
+  - Not run against Postgres: a run that logs (it needs a model call).
 - **The contract is pattern matching.** A wrong change can pass its checks, as the golden set's naive mailer case shows. The review crew and the person reading the result are the other two gates.
 - **No Langfuse traces for `implement`**, and nothing on the screen.
 
