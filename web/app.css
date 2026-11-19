@@ -585,6 +585,8 @@ code.inline {
 .list .state.warn, .section .state.warn { background: var(--warn-bg); }
 .list .state.bad, .section .state.bad { background: var(--bad-bg); }
 .rows .state { font-family: var(--mono); font-size: 12px; }
+/* A row's action ("Use this issue", "Change") keeps its words on one line beside the row's text. */
+.rows > * > .linkbtn { flex: none; white-space: nowrap; }
 /* A list inside a card: a sunken box, each row ending in a small arrow. */
 .card .list { background: var(--sunk); box-shadow: none; border-radius: 12px; }
 .card .list a::after {
