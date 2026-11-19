@@ -140,8 +140,12 @@ test("the reply must be the JSON asked for; a cut-off reply is never applied", (
   assert.throws(() => parseImplementerReply('{"edits": [], "handoff": "  "}'), /no "handoff" note/);
 });
 
+/** No line-ending conversion from this computer's git settings: a CRLF fixture is committed as CRLF. */
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd, encoding: "utf8" });
+  return execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false", ...args], {
+    cwd,
+    encoding: "utf8",
+  });
 }
 
 test("the base reader reads files at the base commit, not the working tree", async () => {

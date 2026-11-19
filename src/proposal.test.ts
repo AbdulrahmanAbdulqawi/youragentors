@@ -8,8 +8,9 @@ import { test } from "node:test";
 import { addedLines, DiffError } from "./diff.ts";
 import { ProposalError, SCRATCH_PREFIX, withProposal } from "./proposal.ts";
 
+/** No line-ending conversion from this computer's git settings, in the target, the clone or the patch. */
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args], {
+  return execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false", ...args], {
     cwd,
     encoding: "utf8",
   });
@@ -106,8 +107,8 @@ test("a proposal is built without touching the target, its patch applies to the 
     const patchFile = path.join(copy, "..", `${path.basename(copy)}.patch`);
     writeFileSync(patchFile, result.patch);
     try {
-      git(copy, "-c", "core.autocrlf=false", "apply", "--check", patchFile);
-      git(copy, "-c", "core.autocrlf=false", "apply", patchFile);
+      git(copy, "apply", "--check", patchFile);
+      git(copy, "apply", patchFile);
     } finally {
       rmSync(patchFile, { force: true });
     }
