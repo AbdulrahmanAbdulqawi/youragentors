@@ -295,6 +295,21 @@ button, select, input, textarea { font: inherit; color: inherit; }
   gap: 20px;
 }
 .side.wide { flex-basis: 440px; }
+/* A side column of separate cards, with a quiet note under them. */
+.side.stack { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; gap: 16px; }
+.side.stack > .card { padding: 26px; gap: 8px; }
+.side.stack > .steps.card { padding: 10px; gap: 2px; }
+.side.stack > .note { padding: 0 6px; }
+.side.stack > .note.lock { padding-left: 26px; }
+.card.big { padding: 32px; gap: 22px; border-radius: 16px; }
+.card .form, .card .facts, .card .notice { max-width: none; }
+/* A small mono label over a section: "New review", "Problem 1 of 3". */
+.caps { font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+/* A drawn padlock before a line that says DevCrew only reads. */
+.lock { position: relative; padding-left: 26px; }
+.lock::before, .lock::after { content: ""; position: absolute; top: 0.78em; }
+.lock::before { left: 8px; width: 8px; height: 7px; margin-top: -7px; border: 2px solid currentColor; border-bottom: 0; border-radius: 5px 5px 0 0; }
+.lock::after { left: 6px; width: 12px; height: 8px; margin-top: -1px; border-radius: 2px; background: currentColor; }
 .main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
 .kicker { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .display { font-size: 30px; line-height: 1.15; font-weight: 600; letter-spacing: -0.025em; }

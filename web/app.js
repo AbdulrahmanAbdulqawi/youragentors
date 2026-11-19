@@ -178,21 +178,23 @@ const failure = (error) => h("div", { class: "notice bad", role: "alert" }, erro
 async function startView() {
   // A project whose folder is not on this computer cannot be reviewed from here.
   const projects = (await api("/api/projects")).filter((p) => p.state !== "missing");
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("h1", { class: "display" }, "Review a change."),
       h("p", { class: "lede" }, "Three reviewers read your change and tell you what to fix.")),
-    h("ol", { class: "steps" },
+    h("ol", { class: "steps card" },
       h("li", { class: "on" }, h("span", { class: "n" }, "1"), h("span", {}, h("span", { class: "t" }, "Pick a change"), h("span", { class: "d" }, "Choose a project and the branch you worked on."))),
       h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, h("span", { class: "t" }, "Reviewers read it"), h("span", { class: "d" }, "One looks for bugs, one for security, one for tests."))),
       h("li", {}, h("span", { class: "n" }, "3"), h("span", {}, h("span", { class: "t" }, "You decide"), h("span", { class: "d" }, "Go through each problem, one at a time.")))),
-    h("div", { class: "push small muted" }, "DevCrew only reads your code. It never changes it."));
+    h("p", { class: "note lock small muted" }, "DevCrew only reads your code. It never changes it."));
 
   if (projects.length === 0) {
     return [side, h("section", { class: "main" },
-      h("h2", { class: "title" }, "Add a project first."),
-      h("p", { class: "body" }, "DevCrew needs to read a project once before it can review changes to it."),
-      h("div", {}, h("a", { class: "btn primary big", href: "#/projects" }, "Go to Projects")))];
+      h("span", { class: "caps" }, "New review"),
+      h("div", { class: "card big" },
+        h("h2", { class: "title" }, "Add a project first."),
+        h("p", { class: "body" }, "DevCrew needs to read a project once before it can review changes to it."),
+        h("div", {}, h("a", { class: "btn primary big", href: "#/projects" }, "Go to Projects"))))];
   }
 
   const project = h("select", { id: "f-project" }, projects.map((p) => h("option", { value: p.name }, p.name)));
@@ -216,7 +218,7 @@ async function startView() {
         h("div", { class: "facts" },
           h("div", {}, h("div", { class: "k" }, "Size"), h("div", { class: "v" }, plural(p.files, "file"))),
           h("div", {}, h("div", { class: "k" }, "Costs at most"), h("div", { class: "v" }, money(p.worstCaseUsd))),
-          h("div", {}, h("div", { class: "k" }, "Lines"), h("div", { class: "v" }, `+${p.added} −${p.deleted}`))),
+          h("div", {}, h("div", { class: "k" }, "Lines"), h("div", { class: "v" }, h("span", { class: "good" }, `+${p.added}`), " ", h("span", { class: "bad" }, `−${p.deleted}`)))),
         p.toolCalls === 0 && h("p", { class: "small muted" }, "This is a large change: the reviewers will read the change itself but will not be able to look around the rest of the project."));
       go.disabled = false;
     } catch (error) {
@@ -263,14 +265,16 @@ async function startView() {
   loadBranches();
 
   return [side, h("section", { class: "main" },
-    h("h2", { class: "title" }, "What should be checked?"),
-    h("div", { class: "form" },
-      h("div", { class: "field" }, h("label", { for: "f-project" }, "Project"), project),
-      h("div", { class: "pair" },
-        h("div", { class: "field" }, h("label", { for: "f-head" }, "The change"), head),
-        h("div", { class: "field" }, h("label", { for: "f-base" }, "Compared with"), base))),
-    plan,
-    h("div", { class: "row push" }, go, h("span", { class: "muted" }, "You see the cost before anything is spent.")))];
+    h("span", { class: "caps" }, "New review"),
+    h("div", { class: "card big" },
+      h("h2", { class: "title" }, "What should be checked?"),
+      h("div", { class: "form" },
+        h("div", { class: "field" }, h("label", { for: "f-project" }, "Project"), project),
+        h("div", { class: "pair" },
+          h("div", { class: "field" }, h("label", { for: "f-head" }, "The change"), head),
+          h("div", { class: "field" }, h("label", { for: "f-base" }, "Compared with"), base))),
+      plan),
+    h("div", { class: "row" }, go, h("span", { class: "small muted" }, "You see the cost before anything is spent.")))];
 }
 
 // ---------------------------------------------------------------- waiting
