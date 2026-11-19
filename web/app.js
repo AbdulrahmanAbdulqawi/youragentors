@@ -646,21 +646,31 @@ async function settingsView() {
           !locked && h("button", { class: "btn", type: "button", onclick: () => save({ [s.key]: Number(input.value) }, `${s.label} saved.`) }, "Save")),
         s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd >= s.value &&
           h("div", { class: "notice" }, `This month has already spent ${money(spentUsd)}, so nothing can run until the limit is above that.`),
-        s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd < s.value &&
-          h("div", { class: "small muted" }, `Spent this month: ${money(spentUsd)}. ${money(s.value - spentUsd)} left.`));
+        s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd < s.value && spentLine(s.value));
     }));
+  }
+
+  /** This month's spending against the monthly limit: a thin bar over the sentence. */
+  function spentLine(limit) {
+    const used = h("i", {});
+    // Set through the style object: the page's policy blocks style attributes.
+    used.style.width = `${limit > 0 ? Math.min(100, (spentUsd / limit) * 100) : 0}%`;
+    return h("div", { class: "spent" },
+      h("span", { class: "meter", "aria-hidden": "true" }, used),
+      h("div", { class: "kicker" }, `Spent this month: ${money(spentUsd)}. ${money(limit - spentUsd)} left.`));
   }
   draw();
 
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("h1", { class: "display" }, "Settings."),
       h("p", { class: "lede" }, "The limits that stop DevCrew before it spends, and the keys and tokens it uses. Raise the limits to test more; reset them when you are done.")),
-    h("div", { class: "rows" },
-      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Saved on this computer"), h("br"), h("span", { class: "small muted" }, "In DevCrew's .env file. The command line uses them too."))),
-      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Checked before every call"), h("br"), h("span", { class: "small muted" }, "A review that could cost more than its limit is refused before anything is spent.")))),
+    h("div", { class: "card" },
+      h("div", { class: "rows" },
+        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Saved on this computer"), h("br"), h("span", { class: "small muted" }, "In DevCrew's .env file. The command line uses them too."))),
+        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Checked before every call"), h("br"), h("span", { class: "small muted" }, "A review that could cost more than its limit is refused before anything is spent."))))),
     h("button", {
-      class: "btn push",
+      class: "btn",
       type: "button",
       onclick: () => {
         const changes = Object.fromEntries(settings.filter((s) => s.source === "file").map((s) => [s.key, null]));
@@ -682,7 +692,7 @@ async function settingsView() {
  */
 async function keysSection() {
   let { auth, keys } = await api("/api/keys");
-  const using = h("p", { class: "small muted" });
+  const using = h("p", { class: "notice info" });
   const list = h("div", { class: "settings" });
   // Each card says what happened to it, in the card itself.
   const statusOf = new Map();
@@ -731,7 +741,7 @@ async function keysSection() {
           h("div", { class: "setting-input key" }, input)),
         k.note && h("div", { class: "notice" }, k.note),
         h("div", { class: "row small" },
-          h("span", { class: k.set ? "strong" : "muted" },
+          h("span", { class: k.set ? "strong set-dot on" : "muted set-dot" },
             locked ? "Set outside DevCrew (shell or Docker), so it is locked here."
               : !k.set ? "Not set."
               : k.kind === "secret" ? `Set, ending in ${k.shown}.`

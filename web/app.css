@@ -518,6 +518,14 @@ code.inline {
 /* ---------------------------------------------------------------- settings and lists */
 
 .settings { display: flex; flex-direction: column; gap: 14px; max-width: 860px; }
+.main > .settings, .main > .keys, .main > .keys .settings { max-width: none; }
+.spent { display: flex; flex-direction: column; gap: 6px; }
+/* Which DevCrew pays with: a blue note, information rather than a warning. */
+.notice.info { max-width: none; background: var(--info-bg); color: var(--text); font-weight: 400; font-size: 14px; }
+/* A key's state: a green dot when set, a grey one when not. */
+.set-dot { display: inline-flex; align-items: center; gap: 8px; }
+.set-dot::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--line-3); }
+.set-dot.on::before { background: var(--good); }
 .setting { padding: 18px 22px; gap: 12px; }
 /* The value stays beside its description, however long the text. */
 .setting > .row:first-child { flex-wrap: nowrap; align-items: flex-start; }
