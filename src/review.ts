@@ -237,6 +237,7 @@ export async function runReview(deps: ReviewDeps, change: Change): Promise<Revie
       return runReviewer({ callModel: deps.callModel, credentials, model: plan.model, tools }, kind, change, prepared.rendered, {
         maxUsd: plan.reviewerUsd,
         maxToolCalls: plan.toolCalls,
+        toolBytes: REVIEW_TOOL_BYTES,
         boundary,
       });
     }),

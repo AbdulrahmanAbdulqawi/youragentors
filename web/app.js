@@ -1071,7 +1071,7 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
       fill(plan,
         h("div", { class: "facts" },
           h("div", {}, h("div", { class: "k" }, "Costs at most"), h("div", { class: "v" }, money(p.allowanceUsd))),
-          h("div", {}, h("div", { class: "k" }, "Implementer"), h("div", { class: "v" }, `${money(p.implementerUsd)} · ${plural(p.toolCalls, "read")}`)),
+          h("div", {}, h("div", { class: "k" }, "Implementer"), h("div", { class: "v" }, p.toolCalls > 0 ? `${money(p.implementerUsd)} · up to ${plural(p.toolCalls, "step")}` : money(p.implementerUsd))),
           h("div", {}, h("div", { class: "k" }, "Review"), h("div", { class: "v" }, `up to ${money(p.reviewCapUsd)}`))),
         h("p", { class: "small muted" }, "Usually far less than the most it may cost. The result is a proposal for you to read; nothing is applied."),
         h("div", { class: "row" }, run));

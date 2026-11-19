@@ -837,7 +837,6 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           allowanceUsd: planned.allowanceUsd,
           implementerUsd: planned.prepared.plan.allowanceUsd,
           toolCalls: planned.prepared.plan.toolCalls,
-          worstCaseUsd: planned.prepared.plan.worstCaseUsd,
           reviewCapUsd: planned.reviewCapUsd,
           shown: planned.prepared.files.filter((f) => f.shown).map((f) => f.path),
         };

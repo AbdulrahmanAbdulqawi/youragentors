@@ -8,6 +8,7 @@ import {
   gatherFiles,
   IMPLEMENTER_FILE_BYTES,
   IMPLEMENTER_OUTPUT_TOKENS,
+  IMPLEMENTER_TOOL_BYTES,
   IMPLEMENTER_TOOL_CALLS,
   prepareImplementer,
   runImplementer,
@@ -81,9 +82,10 @@ test("a good reply is checked and applied in memory; the ticket stays out of the
   assert.equal(requests.length, 1);
   const [request] = requests;
   assert.equal(request!.maxUsd, 1.5, "the call is capped at the allowance");
-  assert.equal(request!.tools?.maxCalls, prepared.plan.toolCalls);
-  assert.ok(prepared.plan.toolCalls >= 1 && prepared.plan.toolCalls <= IMPLEMENTER_TOOL_CALLS);
-  assert.ok(prepared.plan.worstCaseUsd <= 1.5);
+  assert.equal(request!.tools?.maxCalls, IMPLEMENTER_TOOL_CALLS, "money, not an up-front worst case, limits the calls (D12)");
+  assert.equal(IMPLEMENTER_TOOL_CALLS, 60, "the ceiling in v4 item B1");
+  assert.equal(request!.tools?.resultBytes, IMPLEMENTER_TOOL_BYTES, "the check before each call knows how large an answer can be");
+  assert.ok(prepared.plan.firstTurnUsd <= 1.5);
   assert.ok(!request!.system.includes("Checkout crashes") && !request!.system.includes(spec.goal), "no spec or ticket text in the system prompt");
   const b = prepared.boundary;
   assert.ok(request!.user.includes(`<ticket-${b}>\n${ticket}\n</ticket-${b}>`), "the ticket is fenced");
@@ -151,12 +153,19 @@ test("a job too large for the cap is refused before any model call", async () =>
       error instanceof BudgetError && /cannot be implemented within \$0\.01.*No model call was made.*DEVCREW_MAX_USD_PER_IMPLEMENT/s.test(error.message),
   );
 
-  // A tight allowance gets fewer tool calls rather than a refusal.
-  const tight = await prepareImplementer(spec, readBase, { allowanceUsd: 0.8, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
+  // An allowance that covers the first turn but not reading one tool answer: no tools, rather than a refusal.
   const roomy = await prepareImplementer(spec, readBase, { allowanceUsd: 5, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
-  assert.ok(tight.plan.toolCalls < roomy.plan.toolCalls, `${tight.plan.toolCalls} < ${roomy.plan.toolCalls}`);
-  assert.equal(roomy.plan.toolCalls, IMPLEMENTER_TOOL_CALLS);
-  assert.match(tight.prompt.system, new RegExp(`You have ${tight.plan.toolCalls} tool call`), "the prompt states the calls the plan allows");
+  const tightUsd = roomy.plan.firstTurnUsd + 0.01;
+  const tight = await prepareImplementer(spec, readBase, { allowanceUsd: tightUsd, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
+  assert.equal(tight.plan.toolCalls, 0);
+  assert.match(tight.prompt.system, /You have no tools/);
+  // Any allowance that covers one round gets the whole ceiling: the money limits the calls while it runs.
+  for (const allowanceUsd of [0.8, 5]) {
+    const plan = (await prepareImplementer(spec, readBase, { allowanceUsd, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" })).plan;
+    assert.equal(plan.toolCalls, IMPLEMENTER_TOOL_CALLS, `$${allowanceUsd}`);
+  }
+  assert.match(roomy.prompt.system, new RegExp(`You may make up to ${IMPLEMENTER_TOOL_CALLS} tool calls \\(read_file\\) while the budget lasts`));
+  assert.match(roomy.prompt.system, /When a tool answers that the budget is reached, or that it was your last call, make no more tool calls/);
 });
 
 test("named files are shown while they fit, and the rest are listed with why", async () => {

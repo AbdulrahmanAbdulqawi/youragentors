@@ -110,7 +110,7 @@ export function describePlan(config: Config, planned: PlannedImplement): string 
     `Files shown to the implementer: ${shown.length > 0 ? shown.join(", ") : "none"}` +
       (files.length > shown.length ? `; ${files.length - shown.length} more named, to read with tools` : ""),
     `Budget: allowance $${planned.allowanceUsd.toFixed(2)} (cap $${config.budget.maxUsdPerImplement.toFixed(2)}): ` +
-      `implementer $${plan.allowanceUsd.toFixed(2)}, ${plan.toolCalls} tool calls, costs at most $${plan.worstCaseUsd.toFixed(2)}; ` +
+      `implementer $${plan.allowanceUsd.toFixed(2)}, up to ${plan.toolCalls} tool calls while that lasts; ` +
       `review of the proposal up to $${planned.reviewCapUsd.toFixed(2)}. Model ${config.model}.`,
   ].join("\n");
 }

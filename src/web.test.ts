@@ -451,7 +451,8 @@ test("an implement plan needs an approved, valid spec; a ticket is checked befor
   assert.equal(ok.status, 200, ok.text);
   const planned = JSON.parse(ok.text);
   assert.equal(planned.allowanceUsd, 3);
-  assert.ok(planned.toolCalls >= 1 && planned.worstCaseUsd <= planned.implementerUsd);
+  assert.equal(planned.toolCalls, 60, "a ceiling; the money decides how many are made");
+  assert.ok(planned.implementerUsd <= planned.allowanceUsd);
   assert.deepEqual(planned.shown, ["a.js"]);
 
   // Still a draft: the draft line is only taken off by approving it.

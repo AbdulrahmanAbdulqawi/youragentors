@@ -110,7 +110,7 @@ const deps = (callModel: CallModel, tools = [readFileTool(async (p) => `contents
   model: "claude-opus-5-5",
   tools,
 });
-const options = { maxUsd: 0.6, maxToolCalls: 2, boundary: "abc123" };
+const options = { maxUsd: 0.6, maxToolCalls: 2, toolBytes: 9000, boundary: "abc123" };
 
 test("a reviewer run returns checked findings, its tool calls and its cost", async () => {
   const seen: Parameters<CallModel>[0][] = [];

@@ -18,6 +18,35 @@ Nothing is running. Last result: 253/253 tests (on Windows, 2026-11-19, after it
 
 **`npm test` on Windows, 2026-11-19:** 238/241 at first. All three failures came from Windows line endings (git for Windows sets `core.autocrlf=true` for the whole machine). One was a real bug: the sandbox's copy (`git archive`) turned every LF into CRLF before the tests ran in the Linux container, which can break shell scripts and text checks; it now pins `core.autocrlf=false` and `core.eol=lf`, with a test that fails on any computer without the pin. The other two were the tests' own throwaway repositories; their git helpers now turn the conversion off. A fourth problem showed up on the second run: the open-pr web test allowed its job about 5 seconds and it took 6.9; every job wait in the web tests now allows a minute, then fails with the job's message. Then 242/242 three runs in a row. Branch `claude/windows-line-endings`, pushed at Abdulrahman's request. $0.
 
+## v4: big tasks
+
+**Goal:** the implementer can carry out a big spec (a new feature across 10 or more files, like WhatsApp in ReelHub) instead of saying it cannot. **Planned 2026-11-19, after the first big task failed; nothing built yet.** Branch `claude/big-tasks`, on top of `claude/graphite-ui`.
+
+**What went wrong on 2026-11-19.** The WhatsApp request for ReelHub (on `dev`) became a plan of 4 specs. Spec 1 (connect and disconnect a WhatsApp number) came back empty after 27 seconds and $0.14. The implementer said the change needed files the spec did not list (`ReelHub.Server/Program.cs` to register the service, the connect page), was too big for one reply, and it could not find how Instagram tokens are encrypted. All four limits are DevCrew's, not the model's:
+
+1. **One reply holds the whole change.** The implementer writes every edit inside one JSON answer of at most 8,000 tokens (`IMPLEMENTER_OUTPUT_TOKENS`). A feature with an entity, a service, a controller and tests does not fit, so its rule 6 tells it to give up.
+2. **Few looks around.** At most 8 tool calls (`IMPLEMENTER_TOOL_CALLS`), and only `read_file` and the index `search`. There is no way to search code for an exact name (it never found `ITokenProtector`) or to list a folder.
+3. **Worst-case budget up front.** Before the call, `planImplementer` assumes every turn writes 8,000 tokens and nothing is cached. On Opus that makes each extra look cost about $0.30 in the worst case, so the $1.50 implementer share allows only a few, whatever the real cost would be.
+4. **The planner and spec writer cannot see big repositories.** They get the file list cut at 8 kB (`FILE_LIST_BYTES`: about 200 of ReelHub's 2,245 files) and 4 tool calls, so they miss wiring files such as `Program.cs`.
+
+**The plan**, one item per commit:
+
+- [x] B1 **Budget per turn** (decision D12). Instead of planning for the worst case before the first call, `callClaude` checks before each extra turn that one more turn at its worst (everything sent again, the full output limit) still fits what is left of the cap. When it does not, the model is told to finish now. A run still never spends past its cap; it just uses the money it really has. Tool calls are limited by money and by a ceiling (60 turns).
+  - Done 2026-11-19. `TurnLedger` (budget.ts) counts what each turn really cost, from the stream's own events; `answerToolCall` (agent.ts) runs a tool only while the turn that reads its answer, at its worst, still fits, with room for a refusal beside it. Otherwise the model gets "Budget reached: … reply now", and if not even that fits, the call stops (B5 will keep the work). Every caller now says how large one tool answer can be. The implementer's ceiling is 60 tool calls; its plan only checks that the first turn fits. Found on the way: the SDK's per-turn messages carry the output counted when a turn *starts* (24 tokens where the turn really wrote 57), so the old running estimate undercounted output; the ledger reads the turn's final count instead. What it buys, in a simulated cached run (40 kB prompt, 9 kB reads): Opus at $1.50 gets about 17 tool calls instead of 3 (it stops at about $0.79 really spent; the rest stays in reserve for one worst-case turn), Opus at $3.00 about 37 instead of 5. Checked: typecheck, `npm test` 266/266; 11 new tests and 3 changed ones, shown to fail by 9 deliberate breaks of the code (each break caught); three real Haiku calls through `callClaude` (10 tool calls under a roomy cap; under a $0.0035 cap, 5 calls, then "Budget reached", then an honest reply; $0.0010 to $0.0016 each); the screen's cost box now reads "Implementer $1.50 · up to 60 steps". About $0.005 in all, in scratch calls that are not in the run log.
+- [ ] B2 **Edits as tools.** The implementer gets `edit_file` (find and replace) and `create_file`. Each edit is checked the moment it is made, with the same rules as today (allowed file, never CI, environment, generated, lock or binary files, `find` occurs exactly once), and the answer tells the model at once what was refused and why, so it can fix it. Edits build up in DevCrew's memory, never in the target. The final reply is only the handoff. The old one-JSON reply still works.
+- [ ] B3 **Finding tools.** `grep` (exact text or a regular expression, over the base commit with `git grep`, results capped) and `list_files` (one folder), for the implementer, the spec writer and the planner. When a repository's file list does not fit, the prompt shows a folder overview instead of a cut list.
+- [ ] B4 **Files outside the spec** (decision D10, option a). `edit_file` and `create_file` take `why_outside`. Such a file is accepted and listed with its reason; the proposal page shows "Changed outside the spec" and the pull request box stays closed until a person presses "Accept these files". Forbidden files stay refused, with or without a reason.
+- [ ] B5 **Unfinished work is kept.** When the money runs out mid-change, the edits made so far are built and shown, marked "not ready: stopped at the budget", with the handoff saying what is left.
+- [ ] B6 **Planner and spec writer find the wiring.** More tool calls (by money, B1), `grep` and `list_files` (B3), and a rule: find how a similar existing feature is wired (startup registration, routes, screens, tests) and list those files; generated files such as EF migration designers and snapshots go to "for you to check by hand", as the command that makes them.
+- [ ] B7 **Checked for real.** `npm test` and typecheck after every item, each new test shown to fail once; the implementer golden set (7/7 last time, about $0.40); then WhatsApp spec 1 on ReelHub again, through the screen (up to $3.00).
+
+### Decision D12 (v4)
+
+- **D12. Budget per turn instead of worst case up front (item B1).** Today a run may only start if its worst case fits the cap, and the worst case assumes nothing is cached, so a big task gets very few steps. Options:
+  - (a) **Check before every turn (recommended).** Before each extra turn, DevCrew makes sure one more turn at its worst still fits what is left; when it would not, the model must finish. The cap is never passed; big tasks get every step the money really allows.
+  - (b) **Keep the worst case up front,** and raise `DEVCREW_MAX_USD_PER_IMPLEMENT` for big tasks instead. Simple, but each step still counts as if nothing were cached, so the money buys far fewer steps.
+  - Approved: 2026-11-19 by Abdulrahman, option (a).
+
 ## v3: professional multi-agent
 
 **Goal:** from "one ticket, one checked proposal" to a crew that runs the project's tests, fixes its own failures, splits bigger work, picks work up from GitHub, learns from what is merged, and runs as a service. **Planned 2026-11-18; nothing built yet.** It is built by the loop prompt at the end of this section, one item per run.
@@ -392,6 +421,12 @@ Each blocks the items named. Write `Approved: <date>` (and the option) under one
   - Approved: 2026-11-18 by Abdulrahman: at most 3 short examples, from the same repository only, fenced as data.
 - **D8. Sign-in for the screen.** Recommendation: one password from env, hashed and compared in constant time, with a session cookie; no account system and no new dependency. Only needed before the screen leaves localhost.
   - Approved: 2026-11-18 by Abdulrahman: one password from env, hashed and compared in constant time, with a session cookie.
+- **D10. Files outside the spec (big tasks).** Raised 2026-11-19 after the first big task: the WhatsApp spec for ReelHub came back empty because the change also needed `Program.cs` (to register the new service), which the spec did not list. Options:
+  - (a) **Allowed, flagged for a person's OK (recommended).** The implementer may change a file the spec does not list if it says why. The proposal lists each such file under "changed outside the spec" and cannot become a pull request until a person accepts them on the screen. CI, environment, lock, binary and generated files stay forbidden, as today.
+  - (b) **Strict, as today.** Only the spec's files; the planner and the spec writer get better at finding wiring files instead.
+  - Approved: 2026-11-19 by Abdulrahman, option (a).
+- **D11. Specs that run on top of each other.** Today a spec that builds on another waits until the first is merged. Options: (a) chaining later, after big single specs work; (b) now, in the same work.
+  - Approved: 2026-11-19 by Abdulrahman, option (a): later.
 
 ### Loop prompt (v3)
 

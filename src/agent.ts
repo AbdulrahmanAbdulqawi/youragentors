@@ -6,10 +6,11 @@
 // (the Librarian's `search`, a reviewer's `read_file`). That is how
 // "suggest-only" and "repo content is data" are enforced, not just requested.
 
-import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, type SDKMessage, tool } from "@anthropic-ai/claude-agent-sdk";
 import type { z } from "zod";
+import { TurnLedger } from "./budget.ts";
 import type { Credentials } from "./config.ts";
-import { costOf, maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
+import { priceFor, utf8Bytes } from "./pricing.ts";
 
 /** A read-only tool the model may call. It returns the text the model sees. */
 export interface ModelTool {
@@ -27,10 +28,16 @@ export interface ModelRequest {
   user: string;
   /** Hard cap for this call, in USD. */
   maxUsd: number;
-  /** When set, the model may make up to `maxCalls` tool calls in total. */
+  /**
+   * When set, the model may make up to `maxCalls` tool calls in total, as long
+   * as the money lasts: each answer goes back only while the turn that reads
+   * it still fits the cap (TurnLedger).
+   */
   tools?: {
     maxCalls: number;
     list: ModelTool[];
+    /** The most bytes one tool answer may hold. The check before each tool call relies on it. */
+    resultBytes: number;
   };
   /** Output limit per turn, when a caller plans for more than MAX_OUTPUT_TOKENS. */
   maxOutputTokens?: number;
@@ -39,6 +46,60 @@ export interface ModelRequest {
 const TOOL_SERVER = "devcrew";
 export const TOOL_LIMIT_REACHED =
   "Tool limit reached: you have no tool calls left. Finish from what you have.";
+export const BUDGET_REACHED =
+  "Budget reached: there is money left for your final reply only. Make no more tool calls; reply now from what you have.";
+/** Added to the answer of the last tool call the ceiling allows. */
+export const LAST_TOOL_CALL = "\n\n[DevCrew: that was your last tool call. Make no more; give your final reply now.]";
+
+/** Bytes counted for one tool's definition (its argument schema and framing) on top of its name and description. */
+const TOOL_DEFINITION_BYTES = 400;
+
+/** How long a tool call waits for the turn that made it to report its real output. */
+const TURN_WAIT_MS = 10_000;
+
+export type ToolAnswer = { text: string } | { stop: string };
+
+/**
+ * Answers one tool call (decision D12). The tool runs only while the call is
+ * within the ceiling and the turn that reads its answer, at its worst, still
+ * fits the cap, with room for one refusal beside it (a second call made in
+ * the same turn). Otherwise the model is told to finish, when the turn
+ * reading that fits; and when not even that fits, the call must stop. Room is
+ * held before the tool runs, so calls answered side by side cannot both take it.
+ */
+export async function answerToolCall(
+  ledger: TurnLedger,
+  call: { name: string; number: number; maxCalls: number; resultBytes: number },
+  run: () => Promise<string>,
+): Promise<ToolAnswer> {
+  const last = call.number === call.maxCalls;
+  const room = call.resultBytes + (last ? utf8Bytes(LAST_TOOL_CALL) : 0);
+  if (call.number <= call.maxCalls && ledger.fits(room + utf8Bytes(BUDGET_REACHED), 2)) {
+    ledger.reserve(room);
+    const text = await run();
+    const bytes = utf8Bytes(text);
+    if (bytes > call.resultBytes) {
+      return {
+        stop:
+          `the ${call.name} tool answered with ${bytes} bytes, more than the ${call.resultBytes} its budget check ` +
+          "allowed for. That is a bug in DevCrew's tool, so the call was stopped rather than risk the cap.",
+      };
+    }
+    const answer = last ? text + LAST_TOOL_CALL : text;
+    ledger.settle(room, utf8Bytes(answer));
+    return { text: answer };
+  }
+  const refusal = call.number > call.maxCalls ? TOOL_LIMIT_REACHED : BUDGET_REACHED;
+  if (ledger.fits(utf8Bytes(refusal))) {
+    ledger.reserve(utf8Bytes(refusal));
+    return { text: refusal };
+  }
+  return {
+    stop:
+      `the budget has no room for another turn: up to $${ledger.spentBoundUsd().toFixed(4)} spent of the ` +
+      `$${ledger.maxUsd.toFixed(4)} cap after ${ledger.turns} turn(s), and the model was still calling tools.`,
+  };
+}
 
 export interface ModelResponse {
   text: string;
@@ -101,12 +162,6 @@ export function checkModelsUsed(requested: string, used: string[], costUsd = 0):
 export const MAX_OUTPUT_TOKENS = 3000;
 
 /**
- * Tokens the SDK may add to a request beyond what we send: the tool
- * definition and its own framing. Measured at under 1,000.
- */
-const SDK_OVERHEAD_TOKENS = 3000;
-
-/**
  * The subprocess environment: the host's (PATH and so on), with every
  * Anthropic credential removed and then exactly one put back. Without the
  * removal a stray ANTHROPIC_API_KEY in the shell would silently win over the
@@ -137,23 +192,53 @@ export const callClaude: CallModel = async (request) => {
   const { price } = priceFor(request.model);
   const outputLimit = request.maxOutputTokens ?? MAX_OUTPUT_TOKENS;
   const abort = new AbortController();
-  /** Bytes of everything we have put in front of the model so far. */
-  let sentBytes = utf8Bytes(request.system) + utf8Bytes(request.user);
+  // Everything DevCrew puts in front of the model: the prompt, the tools'
+  // definitions, then each tool answer as it goes back.
+  const ledger = new TurnLedger({
+    maxUsd: request.maxUsd,
+    price,
+    outputLimit,
+    promptBytes:
+      utf8Bytes(request.system) +
+      utf8Bytes(request.user) +
+      (tools?.list ?? []).reduce((sum, t) => sum + utf8Bytes(t.name) + utf8Bytes(t.description) + TOOL_DEFINITION_BYTES, 0),
+  });
+  /** Why a tool call stopped the run, once one has. */
+  let stoppedBy: string | undefined;
+  // Resolved when the running turn reports its real output (message_delta).
+  let turnFinished: Promise<void> = Promise.resolve();
+  let finishTurn = (): void => {};
+  const waitForTurn = async (): Promise<void> => {
+    // Let the stream's waiting messages be read first: a turn's start always
+    // arrives before the tool calls it makes (measured 2026-11-19).
+    await new Promise((resolve) => setImmediate(resolve));
+    if (ledger.lastTurnFinished) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([turnFinished, new Promise((resolve) => (timer = setTimeout(resolve, TURN_WAIT_MS)))]);
+    clearTimeout(timer);
+  };
   let toolCalls = 0;
   const toolServer = tools
     ? createSdkMcpServer({
         name: TOOL_SERVER,
         tools: tools.list.map((definition) =>
           tool(definition.name, definition.description, definition.input, async (args) => {
-            // The limit is enforced here, not left to the prompt: the budget
-            // plan counted on at most this many tool results.
-            toolCalls++;
-            const text =
-              toolCalls > tools.maxCalls
-                ? TOOL_LIMIT_REACHED
-                : await definition.run(args as Record<string, unknown>);
-            sentBytes += utf8Bytes(text);
-            return { content: [{ type: "text" as const, text }] };
+            // The ceiling and the cap are enforced here, not left to the prompt.
+            const number = ++toolCalls;
+            await waitForTurn();
+            const answer = stoppedBy
+              ? { stop: stoppedBy }
+              : await answerToolCall(
+                  ledger,
+                  { name: definition.name, number, maxCalls: tools.maxCalls, resultBytes: tools.resultBytes },
+                  () => definition.run(args as Record<string, unknown>),
+                );
+            if ("stop" in answer) {
+              stoppedBy ??= answer.stop;
+              abort.abort();
+              return { content: [{ type: "text" as const, text: "Stopped." }], isError: true };
+            }
+            return { content: [{ type: "text" as const, text: answer.text }] };
           }),
         ),
       })
@@ -167,9 +252,9 @@ export const callClaude: CallModel = async (request) => {
       tools: [], // no built-in tools
       mcpServers: toolServer ? { [TOOL_SERVER]: toolServer } : {},
       allowedTools: tools ? tools.list.map((t) => `mcp__${TOOL_SERVER}__${t.name}`) : [],
-      // One turn per tool call plus the turn that answers: the same count the
-      // worst-case estimate in budget.ts is built on.
-      maxTurns: tools ? tools.maxCalls + 1 : 1,
+      // One turn per tool call, the turn that answers, and one more to read a
+      // refusal. Money is held turn by turn by the ledger, not by this count.
+      maxTurns: tools ? tools.maxCalls + 2 : 1,
       maxBudgetUsd: request.maxUsd,
       permissionMode: "dontAsk", // anything not pre-approved is denied
       settingSources: [], // ignore CLAUDE.md and settings files on this machine
@@ -183,6 +268,9 @@ export const callClaude: CallModel = async (request) => {
       skills: [],
       plugins: [],
       persistSession: false,
+      // The stream's own events carry each turn's real usage: the assistant
+      // messages only carry the output counted when the turn began.
+      includePartialMessages: true,
       abortController: abort,
       env: subprocessEnv(request.credentials, outputLimit),
     },
@@ -191,89 +279,105 @@ export const callClaude: CallModel = async (request) => {
   let credentialSource: string | undefined;
   // The SDK checks `maxBudgetUsd` only between turns, and cannot know what a
   // turn should have contained. We can: we know every byte we sent. So each
-  // turn is checked as it arrives, and the run is stopped at the first turn
-  // that is larger than our own content explains, or once the estimated cost
-  // passes the cap. This limits a runaway to one turn; the check before the
-  // run (budget.ts) is what keeps a normal run under the cap.
-  const turns = new Set<string>();
-  let spentUsd = 0;
+  // turn is checked as it starts, and the run is stopped at the first turn
+  // that is larger than our own content explains (the ledger's bound would
+  // no longer hold), or once its real cost passes the cap. The tool handler
+  // above is what keeps a normal run under the cap.
   const stop = (reason: string): never => {
     abort.abort();
-    throw new ModelError(`Model call stopped: ${reason}`, spentUsd);
+    throw new ModelError(`Model call stopped: ${reason}`, ledger.spentBoundUsd());
   };
 
-  for await (const message of run) {
-    if (message.type === "system" && message.subtype === "init") {
-      credentialSource = message.apiKeySource;
-    }
-    if (message.type === "assistant" && !turns.has(message.message.id)) {
-      turns.add(message.message.id);
-      const u = message.message.usage;
-      const turn = {
-        input: u.input_tokens ?? 0,
-        cacheWrite: u.cache_creation_input_tokens ?? 0,
-        cacheRead: u.cache_read_input_tokens ?? 0,
-        output: u.output_tokens ?? 0,
-      };
-      spentUsd += costOf(turn, price);
-      const received = turn.input + turn.cacheWrite + turn.cacheRead;
-      // Our content, the model's own earlier output, and the SDK's framing.
-      const explained =
-        maxTokens(sentBytes) + (turns.size - 1) * outputLimit + SDK_OVERHEAD_TOKENS;
-      if (received > explained) {
-        stop(
-          `turn ${turns.size} sent ${received} input tokens, but DevCrew's own content accounts for at ` +
-            `most ${explained}. Something else is being added to the request. Estimated cost so far ` +
-            `$${spentUsd.toFixed(4)}.`,
-        );
+  try {
+    for await (const message of run) {
+      if (message.type === "system" && message.subtype === "init") {
+        credentialSource = message.apiKeySource;
       }
-      if (spentUsd > request.maxUsd) {
-        stop(
-          `the estimated cost reached $${spentUsd.toFixed(4)}, over the cap of ` +
-            `$${request.maxUsd.toFixed(4)}, after ${turns.size} turn(s).`,
-        );
+      if (message.type === "stream_event" && message.parent_tool_use_id === null) {
+        const event = message.event;
+        if (event.type === "message_start") {
+          const u = event.message.usage;
+          const bound = ledger.nextInputTokens();
+          const turn = {
+            input: u.input_tokens ?? 0,
+            cacheWrite: u.cache_creation_input_tokens ?? 0,
+            cacheRead: u.cache_read_input_tokens ?? 0,
+          };
+          turnFinished = new Promise((resolve) => (finishTurn = resolve));
+          if (!ledger.startTurn(turn)) {
+            stop(
+              `turn ${ledger.turns} sent ${turn.input + turn.cacheWrite + turn.cacheRead} input tokens, but ` +
+                `DevCrew's own content accounts for at most ${bound}. Something else is being added to the ` +
+                `request. Cost so far up to $${ledger.spentBoundUsd().toFixed(4)}.`,
+            );
+          }
+        } else if (event.type === "message_delta") {
+          ledger.finishTurn(event.usage.output_tokens ?? 0);
+          finishTurn();
+          if (ledger.spentUsd() > request.maxUsd) {
+            stop(
+              `the cost reached $${ledger.spentUsd().toFixed(4)}, over the cap of ` +
+                `$${request.maxUsd.toFixed(4)}, after ${ledger.turns} turn(s).`,
+            );
+          }
+        }
       }
+      if (stoppedBy) stop(stoppedBy);
+      if (message.type === "result") return readResult(request, message, credentialSource);
     }
-    if (message.type !== "result") continue;
-
-    const usage = Object.values(message.modelUsage);
-    const inputTokens = usage.reduce(
-      (sum, u) => sum + u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens,
-      0,
-    );
-    const outputTokens = usage.reduce((sum, u) => sum + u.outputTokens, 0);
-    // The cost of the tokens this call used. Not `total_cost_usd`: that has
-    // been seen to arrive as $5.27 on a call that used no tokens at all, and
-    // the log must only count what a run really consumed.
-    const costUsd = usage.reduce((sum, u) => sum + u.costUSD, 0);
-
-    if (message.subtype !== "success" || message.is_error) {
-      const noTokens = inputTokens + outputTokens === 0;
-      const reason =
-        message.subtype === "error_max_budget_usd"
-          ? noTokens
-            ? `the SDK stopped the run for exceeding its $${request.maxUsd.toFixed(4)} cap, but no tokens were ` +
-              `used (the SDK reported $${message.total_cost_usd.toFixed(4)}, which is not this run's cost). ` +
-              "Nothing was spent. Run the command again."
-            : `the run hit its budget cap of $${request.maxUsd.toFixed(4)} after ${inputTokens} input and ` +
-              `${outputTokens} output tokens (estimated $${costUsd.toFixed(4)})`
-          : message.subtype === "success"
-            ? message.result
-            : `${message.subtype}${"errors" in message ? `: ${message.errors.join("; ")}` : ""}`;
-      throw new ModelError(`Model call failed: ${reason}`, costUsd);
+  } catch (error) {
+    // A tool call that stops the run aborts the SDK, which then throws an error of its own.
+    if (stoppedBy && !(error instanceof ModelError)) {
+      throw new ModelError(`Model call stopped: ${stoppedBy}`, ledger.spentBoundUsd());
     }
-    const modelsUsed = Object.keys(message.modelUsage).sort();
-    checkModelsUsed(request.model, modelsUsed, costUsd);
-    return {
-      text: message.result.trim(),
-      inputTokens,
-      outputTokens,
-      costUsd,
-      apiDurationMs: message.duration_api_ms,
-      credentialSource,
-      modelsUsed,
-      costByModel: Object.fromEntries(Object.entries(message.modelUsage).map(([model, u]) => [model, u.costUSD])),
-    };
+    throw error;
   }
+  if (stoppedBy) throw new ModelError(`Model call stopped: ${stoppedBy}`, ledger.spentBoundUsd());
   throw new ModelError("Model call ended without a result");
 };
+
+/** The SDK's final message as a response, or a ModelError with what the call cost. */
+function readResult(
+  request: ModelRequest,
+  message: Extract<SDKMessage, { type: "result" }>,
+  credentialSource: string | undefined,
+): ModelResponse {
+  const usage = Object.values(message.modelUsage);
+  const inputTokens = usage.reduce(
+    (sum, u) => sum + u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens,
+    0,
+  );
+  const outputTokens = usage.reduce((sum, u) => sum + u.outputTokens, 0);
+  // The cost of the tokens this call used. Not `total_cost_usd`: that has
+  // been seen to arrive as $5.27 on a call that used no tokens at all, and
+  // the log must only count what a run really consumed.
+  const costUsd = usage.reduce((sum, u) => sum + u.costUSD, 0);
+
+  if (message.subtype !== "success" || message.is_error) {
+    const noTokens = inputTokens + outputTokens === 0;
+    const reason =
+      message.subtype === "error_max_budget_usd"
+        ? noTokens
+          ? `the SDK stopped the run for exceeding its $${request.maxUsd.toFixed(4)} cap, but no tokens were ` +
+            `used (the SDK reported $${message.total_cost_usd.toFixed(4)}, which is not this run's cost). ` +
+            "Nothing was spent. Run the command again."
+          : `the run hit its budget cap of $${request.maxUsd.toFixed(4)} after ${inputTokens} input and ` +
+            `${outputTokens} output tokens (estimated $${costUsd.toFixed(4)})`
+        : message.subtype === "success"
+          ? message.result
+          : `${message.subtype}${"errors" in message ? `: ${message.errors.join("; ")}` : ""}`;
+    throw new ModelError(`Model call failed: ${reason}`, costUsd);
+  }
+  const modelsUsed = Object.keys(message.modelUsage).sort();
+  checkModelsUsed(request.model, modelsUsed, costUsd);
+  return {
+    text: message.result.trim(),
+    inputTokens,
+    outputTokens,
+    costUsd,
+    apiDurationMs: message.duration_api_ms,
+    credentialSource,
+    modelsUsed,
+    costByModel: Object.fromEntries(Object.entries(message.modelUsage).map(([model, u]) => [model, u.costUSD])),
+  };
+}

@@ -221,7 +221,7 @@ export async function runReviewer(
   kind: ReviewerKind,
   change: Change,
   rendered: string,
-  options: { maxUsd: number; maxToolCalls: number; boundary: string },
+  options: { maxUsd: number; maxToolCalls: number; toolBytes: number; boundary: string },
 ): Promise<ReviewerResult> {
   const started = Date.now();
   const toolCalls: string[] = [];
@@ -245,7 +245,10 @@ export async function runReviewer(
       model: deps.model,
       ...prompt,
       maxUsd: options.maxUsd,
-      tools: options.maxToolCalls > 0 && tools.length > 0 ? { maxCalls: options.maxToolCalls, list: tools } : undefined,
+      tools:
+        options.maxToolCalls > 0 && tools.length > 0
+          ? { maxCalls: options.maxToolCalls, list: tools, resultBytes: options.toolBytes }
+          : undefined,
     });
   } catch (error) {
     return {

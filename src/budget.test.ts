@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BudgetError, planRun, worstCaseUsd } from "./budget.ts";
+import { BudgetError, planRun, SDK_OVERHEAD_TOKENS, TOOL_FRAMING_TOKENS, TurnLedger, worstCaseUsd } from "./budget.ts";
 import { costOf, maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
 
 const opus = priceFor("claude-opus-5-5").price;
@@ -59,4 +59,49 @@ test("token estimates err on the high side, including for Arabic", () => {
   assert.equal(utf8Bytes("خدمات"), 10);
   assert.equal(maxTokens(utf8Bytes("خدمات")), 5);
   assert.equal(costOf({ input: 1e6, cacheWrite: 1e6, cacheRead: 1e6, output: 1e6 }, opus), 4 + 8 + 0.2 + 20);
+});
+
+// --- Budget per turn (decision D12, v4 item B1) ---
+
+const ledgerFor = (maxUsd: number, promptBytes = 10_000) =>
+  new TurnLedger({ maxUsd, price: opus, outputLimit: 8000, promptBytes });
+
+test("a turn that sends more than DevCrew's content explains is caught", () => {
+  const first = ledgerFor(10);
+  // The prompt (10 kB, at most 5,000 tokens) and room for the SDK.
+  assert.equal(first.nextInputTokens(), 5000 + SDK_OVERHEAD_TOKENS);
+  assert.equal(first.startTurn({ input: 2, cacheWrite: 7998, cacheRead: 0 }), true);
+  first.finishTurn(500);
+  first.reserve(2000); // one tool answer of 2 kB
+  // What the last turn really sent, its output, the answer, its framing, room for the SDK.
+  assert.equal(first.nextInputTokens(), 8000 + 500 + 1000 + TOOL_FRAMING_TOKENS + SDK_OVERHEAD_TOKENS);
+  assert.equal(first.startTurn({ input: 0, cacheWrite: 4700, cacheRead: 8000 }), true);
+
+  const second = ledgerFor(10);
+  second.startTurn({ input: 0, cacheWrite: 8000, cacheRead: 0 });
+  second.finishTurn(500);
+  second.reserve(2000);
+  assert.equal(second.startTurn({ input: 0, cacheWrite: 4701, cacheRead: 8000 }), false, "one token more than explained");
+});
+
+test("a running turn counts with its full output limit; its real output frees the room", () => {
+  const ledger = ledgerFor(0.5);
+  ledger.startTurn({ input: 0, cacheWrite: 8000, cacheRead: 0 });
+  assert.ok(Math.abs(ledger.spentUsd() - 8000 * 8e-6) < 1e-12, "known: the input only");
+  assert.ok(Math.abs(ledger.spentBoundUsd() - (8000 * 8e-6 + 8000 * 20e-6)) < 1e-12, "at most: with the full output");
+  assert.equal(ledger.fits(9000), false, "while the turn runs, reading a 9 kB answer may not fit $0.50");
+  ledger.finishTurn(300);
+  assert.equal(ledger.spentUsd(), ledger.spentBoundUsd());
+  assert.equal(ledger.fits(9000), true, "with its real output known, it does");
+});
+
+test("room held for an answer counts until it is settled at its real size", () => {
+  const ledger = ledgerFor(10);
+  ledger.startTurn({ input: 0, cacheWrite: 8000, cacheRead: 0 });
+  ledger.finishTurn(100);
+  const before = ledger.nextInputTokens();
+  ledger.reserve(9000);
+  assert.equal(ledger.nextInputTokens(), before + 4500 + TOOL_FRAMING_TOKENS);
+  ledger.settle(9000, 40);
+  assert.equal(ledger.nextInputTokens(), before + 20 + TOOL_FRAMING_TOKENS);
 });

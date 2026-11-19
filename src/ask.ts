@@ -230,7 +230,7 @@ export async function ask(deps: AskDeps, repo: string, question: string): Promis
       model: config.model,
       ...prompt,
       maxUsd,
-      tools: maxSearches > 0 ? { maxCalls: maxSearches, list: [searchTool(runSearch)] } : undefined,
+      tools: maxSearches > 0 ? { maxCalls: maxSearches, list: [searchTool(runSearch)], resultBytes: SEARCH_BYTES } : undefined,
     });
   } catch (error) {
     // A failed call can still have cost money; it counts against the month.

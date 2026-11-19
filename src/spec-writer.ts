@@ -240,7 +240,10 @@ export async function writeSpecDraft(
       model: config.model,
       ...prepared.prompt,
       maxUsd: prepared.plan.allowanceUsd,
-      tools: prepared.plan.toolCalls > 0 && tools.length > 0 ? { maxCalls: prepared.plan.toolCalls, list: tools } : undefined,
+      tools:
+        prepared.plan.toolCalls > 0 && tools.length > 0
+          ? { maxCalls: prepared.plan.toolCalls, list: tools, resultBytes: IMPLEMENTER_TOOL_BYTES }
+          : undefined,
     });
   } catch (error) {
     const costUsd = error instanceof ModelError ? error.costUsd : 0;

@@ -95,6 +95,140 @@ export function planRun(shape: RunShape): { searches: number; worstCaseUsd: numb
 }
 
 /**
+ * Tokens the SDK may add to a request beyond what DevCrew sends: the tool
+ * definitions and its own framing, measured at under 2,000. Also the room
+ * allowed on every later turn for anything the SDK slips in.
+ */
+export const SDK_OVERHEAD_TOKENS = 3000;
+
+/** Tokens the SDK adds around one tool call and its result: measured at about 55. */
+export const TOOL_FRAMING_TOKENS = 200;
+
+/** What one turn sent, as the stream reports it when the turn starts. */
+export interface TurnInput {
+  input: number;
+  cacheWrite: number;
+  cacheRead: number;
+}
+
+interface LedgerTurn extends TurnInput {
+  /** Its real output, once the stream says the turn has finished. */
+  output: number | undefined;
+  /** DevCrew's bytes and tool results in the conversation when the turn started. */
+  sentBytesAtStart: number;
+  resultsAtStart: number;
+}
+
+/**
+ * Holds one model call to its cap turn by turn (decision D12, v4 item B1).
+ *
+ * Instead of planning before the call for every turn at its worst, it counts
+ * what each turn really cost and, before a tool's answer goes back, checks
+ * that the turn reading it still fits what is left, at that turn's worst:
+ * everything in the conversation written to the cache again (nothing read
+ * from it) and the full output limit. A turn still running counts with its
+ * full output limit. So the cap is never passed, and a call gets every turn
+ * the money really allows. Pure: callClaude feeds it from the stream.
+ */
+export class TurnLedger {
+  readonly maxUsd: number;
+  readonly price: Price;
+  readonly outputLimit: number;
+  /** Bytes DevCrew has put in front of the model: the prompt, then each tool answer. */
+  #sentBytes: number;
+  #results = 0;
+  readonly #turns: LedgerTurn[] = [];
+
+  constructor(options: { maxUsd: number; price: Price; outputLimit: number; promptBytes: number }) {
+    this.maxUsd = options.maxUsd;
+    this.price = options.price;
+    this.outputLimit = options.outputLimit;
+    this.#sentBytes = options.promptBytes;
+  }
+
+  get turns(): number {
+    return this.#turns.length;
+  }
+
+  /** Whether the latest turn has finished, so its real output is known. */
+  get lastTurnFinished(): boolean {
+    return this.#turns.at(-1)?.output !== undefined;
+  }
+
+  /**
+   * The most input tokens the next turn can send, with `extraBytes` more of
+   * DevCrew's content in `extraResults` more tool answers. Built on what the
+   * last turn really sent: the next one sends that again, plus the model's
+   * output, plus what DevCrew added since, plus room for the SDK.
+   */
+  nextInputTokens(extraBytes = 0, extraResults = 0): number {
+    const last = this.#turns.at(-1);
+    if (!last) return maxTokens(this.#sentBytes + extraBytes) + SDK_OVERHEAD_TOKENS;
+    const received = last.input + last.cacheWrite + last.cacheRead;
+    const newBytes = this.#sentBytes + extraBytes - last.sentBytesAtStart;
+    const newResults = this.#results + extraResults - last.resultsAtStart;
+    return (
+      received +
+      (last.output ?? this.outputLimit) +
+      maxTokens(newBytes) +
+      newResults * TOOL_FRAMING_TOKENS +
+      SDK_OVERHEAD_TOKENS
+    );
+  }
+
+  /** The most the next turn can cost: all of its input written to the cache, and the full output limit. */
+  nextTurnWorstUsd(extraBytes = 0, extraResults = 0): number {
+    return costOf(
+      { input: 0, cacheWrite: this.nextInputTokens(extraBytes, extraResults), cacheRead: 0, output: this.outputLimit },
+      this.price,
+    );
+  }
+
+  /** What the turns so far are known to have cost: a running turn's output is not known yet. */
+  spentUsd(): number {
+    return this.#turns.reduce((sum, t) => sum + costOf({ ...t, output: t.output ?? 0 }, this.price), 0);
+  }
+
+  /** The most the turns so far can have cost: a running turn counts with its full output limit. */
+  spentBoundUsd(): number {
+    return this.#turns.reduce((sum, t) => sum + costOf({ ...t, output: t.output ?? this.outputLimit }, this.price), 0);
+  }
+
+  /** Whether the turn that reads `results` more tool answers, `bytes` in all, still fits the cap. */
+  fits(bytes: number, results = 1): boolean {
+    return this.spentBoundUsd() + this.nextTurnWorstUsd(bytes, results) <= this.maxUsd;
+  }
+
+  /**
+   * A turn started. Returns false when it sent more than DevCrew's content
+   * explains: something else is in the request, the bound above no longer
+   * holds, and the call must stop.
+   */
+  startTurn(input: TurnInput): boolean {
+    const bound = this.nextInputTokens();
+    this.#turns.push({ ...input, output: undefined, sentBytesAtStart: this.#sentBytes, resultsAtStart: this.#results });
+    return input.input + input.cacheWrite + input.cacheRead <= bound;
+  }
+
+  /** The latest turn finished with this many output tokens. */
+  finishTurn(output: number): void {
+    const last = this.#turns.at(-1);
+    if (last) last.output = output;
+  }
+
+  /** Holds room for a tool answer of up to `bytes`, before it is made (answers can be made side by side). */
+  reserve(bytes: number): void {
+    this.#sentBytes += bytes;
+    this.#results++;
+  }
+
+  /** The answer turned out `actual` bytes, where `reserved` were held. */
+  settle(reserved: number, actual: number): void {
+    this.#sentBytes += actual - reserved;
+  }
+}
+
+/**
  * The most a review may spend right now: the per-review cap, or what is left
  * of the month if that is less. Throws when the month is already used up.
  */
