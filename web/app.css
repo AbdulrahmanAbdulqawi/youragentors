@@ -324,7 +324,6 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .body { font-size: 16px; color: var(--text-2); max-width: 760px; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
-.push { margin-top: auto; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .rows { display: flex; flex-direction: column; }
 .rows > * { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line-2); }
