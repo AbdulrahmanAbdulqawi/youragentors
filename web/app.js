@@ -1170,22 +1170,29 @@ async function planView(jobId) {
 async function planRunView(jobId) {
   const job = await api(`/api/jobs/${jobId}`);
   if (job.kind !== "plan-run" || !job.results) throw new Error("These results are no longer here. Find the proposals under Implement.");
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("div", { class: "kicker" }, job.project),
       h("h1", { class: "display" }, "The proposals."),
       h("p", { class: "lede" }, job.message)),
-    h("div", { class: "push small muted" }, "Open each one to read it; a ready one can become its own draft pull request."));
+    h("p", { class: "note small muted" }, "Open each one to read it; a ready one can become its own draft pull request."));
+  // The tag's colour follows the proposal's status: ready green, not ready amber, did not finish red.
+  const tone = (r) => (r.status === "ready" ? "ok" : statusOf(r.status ?? r.state).tag);
   const row = (r) => h("div", { class: "card spec-card" },
     h("div", { class: "row between" },
-      h("strong", {}, r.name),
-      h("span", { class: `tag ${r.status === "ready" ? "ok" : ""}` }, r.status ?? r.state)),
+      h("strong", { class: "mono" }, r.name),
+      h("span", { class: `tag ${tone(r)}` }, r.status ?? r.state)),
     h("p", { class: "body" }, r.headline),
     h("div", { class: "row" },
-      r.proposalId && h("a", { class: "btn primary", href: `#/proposal/${encodeURIComponent(r.proposalId)}` }, "Open the proposal"),
-      h("span", { class: "small muted" }, money(r.costUsd))));
+      r.proposalId && h("a", { class: r.status === "ready" ? "btn primary" : "btn", href: `#/proposal/${encodeURIComponent(r.proposalId)}` }, "Open the proposal"),
+      h("span", { class: "kicker" }, money(r.costUsd))));
+  // How much of the plan's limit was used, as a thin bar under the heading. Set through the style object: the
+  // page's policy blocks style attributes.
+  const used = h("i", {});
+  used.style.width = `${job.totalUsd > 0 ? Math.min(100, ((job.spentUsd ?? 0) / job.totalUsd) * 100) : 0}%`;
   return [side, h("section", { class: "main" },
     h("h2", { class: "title" }, `${money(job.spentUsd ?? 0)} of ${money(job.totalUsd ?? 0)} spent`),
+    h("span", { class: "meter", "aria-hidden": "true" }, used),
     ...job.results.map(row))];
 }
 
