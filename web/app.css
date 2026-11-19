@@ -304,6 +304,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .side.stack { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; gap: 16px; }
 .side.stack > .card { padding: 26px; gap: 8px; }
 .side.stack > .steps.card { padding: 10px; gap: 2px; }
+.side.stack > .card > .facts { margin-top: 10px; }
 .side.stack > .note { padding: 0 6px; }
 .side.stack > .note.lock { padding-left: 26px; }
 .card.big { padding: 32px; gap: 22px; border-radius: 16px; }
@@ -570,10 +571,10 @@ code.inline {
 .list .cost { flex: 0 0 70px; text-align: right; font-family: var(--mono); font-size: 13px; color: var(--text-2); }
 .list .state, .rows .state { flex: 0 0 auto; white-space: nowrap; }
 /* In a list the result is a pill on its own tint, like the design's status chips. */
-.list .state { height: 26px; padding: 0 10px; border-radius: 999px; background: var(--chip); font-size: 12px; font-weight: 600; }
-.list .state.good { background: var(--good-bg); }
-.list .state.warn { background: var(--warn-bg); }
-.list .state.bad { background: var(--bad-bg); }
+.list .state, .section .state { height: 26px; padding: 0 10px; border-radius: 999px; background: var(--chip); font-size: 12px; font-weight: 600; }
+.list .state.good, .section .state.good { background: var(--good-bg); }
+.list .state.warn, .section .state.warn { background: var(--warn-bg); }
+.list .state.bad, .section .state.bad { background: var(--bad-bg); }
 .rows .state { font-family: var(--mono); font-size: 12px; }
 /* A list inside a card: a sunken box, each row ending in a small arrow. */
 .card .list { background: var(--sunk); box-shadow: none; border-radius: 12px; }
@@ -606,6 +607,27 @@ code.inline {
   box-shadow: var(--shadow);
 }
 .subtitle { font-size: 16px; font-weight: 600; }
+/* The pull request box in a side column: a card, lime-tinted while it offers to open one. */
+.side.stack > .pr-box {
+  max-width: none;
+  gap: 14px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.side.stack > .pr-box:has(.btn.primary) { border-color: var(--soft-line); background: var(--soft); box-shadow: none; }
+.pr-box .rows > :first-child { border-top: 0; padding-top: 0; }
+/* A heading that starts with a coloured dot for its status ("Ready to look at."). */
+.state-dot { display: flex; align-items: center; gap: 12px; }
+.state-dot::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.state-dot.good::before { background: var(--good); }
+.state-dot.warn::before { background: var(--warn); border-radius: 2px; }
+.state-dot.bad::before { background: var(--bad); border-radius: 2px; }
+.state-dot.good, .state-dot.warn, .state-dot.bad { color: var(--text); }
+.section > .rows > :first-child { border-top: 0; padding-top: 0; }
+.section .finding { padding: 16px 18px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--sunk); }
 .section > .subtitle { font-family: var(--mono); font-size: 12px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .rows .grow, .rows .break { overflow-wrap: anywhere; min-width: 0; text-align: right; }
 .rows .grow { text-align: left; }

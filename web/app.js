@@ -788,7 +788,7 @@ function copyButton(label, text) {
 
 /** The pull request box on a proposal page: plan first, then a typed yes. */
 function prBox(p) {
-  const box = h("div", { class: "form" });
+  const box = h("div", { class: "form pr-box" });
   if (p.pullRequest) {
     const url = /^https:\/\/github\.com\//.test(p.pullRequest.url) ? p.pullRequest.url : null;
     fill(box,
@@ -1249,23 +1249,23 @@ async function proposalView(id) {
   const status = statusOf(p.status);
   const findings = p.review ? items({ issues: p.review.issues, unsure: [] }) : [];
 
-  const side = h("section", { class: "side wide" },
-    h("div", {},
+  const side = h("section", { class: "side stack wide" },
+    h("div", { class: "card" },
       h("div", { class: "kicker" }, `${p.project} · into ${p.base} · ${when(p.startedAt)}`),
-      h("h1", { class: "display" }, status.label + "."),
-      h("p", { class: "lede" }, p.headline)),
-    h("div", { class: "facts" },
-      h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(p.costUsd))),
-      h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(p.durationMs))),
-      h("div", {}, h("div", { class: "k" }, "Files"), h("div", { class: "v" }, String(p.changedFiles.length)))),
+      h("h1", { class: `display state-dot ${status.tone}` }, status.label + "."),
+      h("p", { class: "lede" }, p.headline),
+      h("div", { class: "facts" },
+        h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(p.costUsd))),
+        h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(p.durationMs))),
+        h("div", {}, h("div", { class: "k" }, "Files"), h("div", { class: "v" }, String(p.changedFiles.length))))),
     prBox(p),
-    p.applyCommand && h("div", { class: "form" },
+    p.applyCommand && h("div", { class: "card" },
       h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
       h("code", { class: "inline cmd" }, p.applyCommand),
       h("p", { class: "small muted" }, p.applyOn
         ? `DevCrew does not run this. It is a fix on top of ${p.applyOn}: run it yourself in a checkout of that branch if you want it there.`
         : "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project.")),
-    h("div", { class: "push row" }, h("a", { class: "btn", href: "#/implement" }, "All proposals")));
+    h("a", { class: "btn", href: "#/implement" }, "All proposals"));
 
   const section = (title, ...children) => h("div", { class: "section" }, h("h2", { class: "subtitle" }, title), ...children);
   const main = h("section", { class: "main" },
