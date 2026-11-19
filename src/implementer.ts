@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { type CallModel, ModelError, type ModelTool } from "./agent.ts";
-import { BudgetError, TurnLedger } from "./budget.ts";
+import { planByTurn, type TurnPlan } from "./budget.ts";
 import type { Credentials } from "./config.ts";
 import {
   type CheckedEdits,
@@ -280,47 +280,19 @@ ${editing ? "Make the change with your edit tools, then reply with the handoff o
   return { system, user };
 }
 
-export interface ImplementerPlan {
-  allowanceUsd: number;
-  /**
-   * The ceiling on tool calls: IMPLEMENTER_TOOL_CALLS, or 0 when the allowance
-   * covers only an answer from what the implementer is shown. Within the
-   * ceiling, the money decides how many are made (decision D12).
-   */
-  toolCalls: number;
-  /** The most the first turn can cost: the prompt written to the cache, and the full output limit. */
-  firstTurnUsd: number;
-}
+/** The implementer's plan: its tool calls are limited by money, up to IMPLEMENTER_TOOL_CALLS (decision D12). */
+export type ImplementerPlan = TurnPlan;
 
-/**
- * Checks before any call that the allowance covers the first turn at its
- * worst. Every later turn is checked while the call runs (TurnLedger), so the
- * implementer makes as many tool calls as the money really allows, up to
- * IMPLEMENTER_TOOL_CALLS. It gets its tools when the allowance also covers
- * the turn that reads one tool answer. Uses the same arithmetic as the check
- * during the call. Throws BudgetError, with no model call made, when not even
- * the first turn fits.
- */
+/** Plans the implementer's call turn by turn (planByTurn). Throws BudgetError, with no model call made, when not even its first turn fits. */
 export function planImplementer(shape: { allowanceUsd: number; price: Price; promptBytes: number }): ImplementerPlan {
-  const ledger = new TurnLedger({
-    maxUsd: shape.allowanceUsd,
-    price: shape.price,
-    outputLimit: IMPLEMENTER_OUTPUT_TOKENS,
-    promptBytes: shape.promptBytes,
-  });
-  const firstTurnUsd = ledger.nextTurnWorstUsd();
-  if (firstTurnUsd > shape.allowanceUsd) {
-    throw new BudgetError(
+  return planByTurn(
+    { ...shape, outputLimit: IMPLEMENTER_OUTPUT_TOKENS, answerBytes: IMPLEMENTER_TOOL_BYTES, ceiling: IMPLEMENTER_TOOL_CALLS },
+    (firstTurnUsd) =>
       `This spec cannot be implemented within $${shape.allowanceUsd.toFixed(2)}: its prompt is ` +
-        `${shape.promptBytes.toLocaleString("en-US")} bytes (up to ${maxTokens(shape.promptBytes).toLocaleString("en-US")} tokens), ` +
-        `and even its first turn can cost $${firstTurnUsd.toFixed(2)}. No model call was made. ` +
-        "Name fewer or smaller files in the spec, raise DEVCREW_MAX_USD_PER_IMPLEMENT, or use a cheaper DEVCREW_MODEL.",
-    );
-  }
-  // The first turn at its worst, still running: then does reading one answer fit?
-  ledger.startTurn({ input: 0, cacheWrite: ledger.nextInputTokens(), cacheRead: 0 });
-  const toolCalls = ledger.fits(IMPLEMENTER_TOOL_BYTES) ? IMPLEMENTER_TOOL_CALLS : 0;
-  return { allowanceUsd: shape.allowanceUsd, toolCalls, firstTurnUsd };
+      `${shape.promptBytes.toLocaleString("en-US")} bytes (up to ${maxTokens(shape.promptBytes).toLocaleString("en-US")} tokens), ` +
+      `and even its first turn can cost $${firstTurnUsd.toFixed(2)}. No model call was made. ` +
+      "Name fewer or smaller files in the spec, raise DEVCREW_MAX_USD_PER_IMPLEMENT, or use a cheaper DEVCREW_MODEL.",
+  );
 }
 
 export interface PreparedImplementer {

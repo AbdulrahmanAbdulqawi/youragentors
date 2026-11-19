@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BudgetError, planRun, SDK_OVERHEAD_TOKENS, TOOL_FRAMING_TOKENS, TurnLedger, worstCaseUsd } from "./budget.ts";
+import { BudgetError, planByTurn, planRun, SDK_OVERHEAD_TOKENS, TOOL_FRAMING_TOKENS, TurnLedger, worstCaseUsd } from "./budget.ts";
 import { costOf, maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
 
 const opus = priceFor("claude-opus-5-5").price;
@@ -93,6 +93,17 @@ test("a running turn counts with its full output limit; its real output frees th
   ledger.finishTurn(300);
   assert.equal(ledger.spentUsd(), ledger.spentBoundUsd());
   assert.equal(ledger.fits(9000), true, "with its real output known, it does");
+});
+
+test("an agent planned turn by turn gets its whole ceiling, no tools, or a refusal before any call", () => {
+  // About the planner on ReelHub (2026-11-19): a 12 kB prompt, 6,000 output tokens, Opus, the $0.50 per-run cap.
+  const shape = { price: opus, promptBytes: 12_000, outputLimit: 6000, answerBytes: 9000, ceiling: 40 };
+  const refusal = (first: number) => `too big: the first turn can cost $${first.toFixed(2)}`;
+  const roomy = planByTurn({ ...shape, allowanceUsd: 0.5 }, refusal);
+  assert.equal(roomy.toolCalls, 40);
+  assert.ok(Math.abs(roomy.firstTurnUsd - ((6000 + SDK_OVERHEAD_TOKENS) * 8 + 6000 * 20) / 1e6) < 1e-12);
+  assert.equal(planByTurn({ ...shape, allowanceUsd: roomy.firstTurnUsd + 0.001 }, refusal).toolCalls, 0, "only an answer from the prompt fits");
+  assert.throws(() => planByTurn({ ...shape, allowanceUsd: 0.1 }, refusal), (e: unknown) => e instanceof BudgetError && /too big: the first turn can cost \$0\.19/.test(e.message));
 });
 
 test("room held for an answer counts until it is settled at its real size", () => {

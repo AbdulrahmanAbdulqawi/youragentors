@@ -228,6 +228,40 @@ export class TurnLedger {
   }
 }
 
+/** An agent's plan when its money is checked turn by turn (decision D12). */
+export interface TurnPlan {
+  allowanceUsd: number;
+  /** The ceiling on tool calls, or 0 when the allowance covers only an answer from the prompt. */
+  toolCalls: number;
+  /** The most the first turn can cost: the prompt written to the cache, and the full output limit. */
+  firstTurnUsd: number;
+}
+
+/**
+ * Plans an agent's call when its money is checked turn by turn (decision
+ * D12): only the first turn is checked before the call, every later one while
+ * it runs (TurnLedger, with the same arithmetic). The agent gets its tools,
+ * up to `ceiling` calls, when the allowance also covers the turn that reads
+ * one tool answer of `answerBytes`; otherwise none. Throws BudgetError, with
+ * `refusal`'s words and no model call made, when not even the first turn fits.
+ */
+export function planByTurn(
+  shape: { allowanceUsd: number; price: Price; promptBytes: number; outputLimit: number; answerBytes: number; ceiling: number },
+  refusal: (firstTurnUsd: number) => string,
+): TurnPlan {
+  const ledger = new TurnLedger({
+    maxUsd: shape.allowanceUsd,
+    price: shape.price,
+    outputLimit: shape.outputLimit,
+    promptBytes: shape.promptBytes,
+  });
+  const firstTurnUsd = ledger.nextTurnWorstUsd();
+  if (firstTurnUsd > shape.allowanceUsd) throw new BudgetError(refusal(firstTurnUsd));
+  // The first turn at its worst, still running: then does reading one answer fit?
+  ledger.startTurn({ input: 0, cacheWrite: ledger.nextInputTokens(), cacheRead: 0 });
+  return { allowanceUsd: shape.allowanceUsd, toolCalls: ledger.fits(shape.answerBytes) ? shape.ceiling : 0, firstTurnUsd };
+}
+
 /**
  * The most a review may spend right now: the per-review cap, or what is left
  * of the month if that is less. Throws when the month is already used up.

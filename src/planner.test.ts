@@ -12,7 +12,7 @@ import type { CallModel, ModelRequest } from "./agent.ts";
 import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
-import { MAX_PLAN_SPECS, PLANNER_OUTPUT_TOKENS, planFiles, preparePlanner, writePlanDraft } from "./planner.ts";
+import { MAX_PLAN_SPECS, PLANNER_OUTPUT_TOKENS, PLANNER_TOOL_CALLS, planFiles, preparePlanner, writePlanDraft } from "./planner.ts";
 import { parseSpec, SpecError } from "./spec.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
@@ -99,7 +99,9 @@ test("a good split: two draft specs in order, each keeping the request as receiv
   assert.doesNotMatch(call!.system, /coupon codes should charge/);
   assert.equal(call!.maxOutputTokens, PLANNER_OUTPUT_TOKENS);
   assert.equal(call!.maxUsd, prepared.plan.allowanceUsd, "one call, under the per-run cap");
-  assert.ok(prepared.plan.worstCaseUsd <= prepared.plan.allowanceUsd);
+  assert.ok(prepared.plan.firstTurnUsd <= prepared.plan.allowanceUsd);
+  assert.equal(prepared.plan.toolCalls, PLANNER_TOOL_CALLS, "money, not an up-front worst case, limits the planner's calls (D12)");
+  assert.equal(PLANNER_TOOL_CALLS, 40);
 
   // The folder: plan.md and one draft per spec, which implement refuses until its draft line is deleted.
   const files = planFiles(draft);

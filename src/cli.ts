@@ -440,7 +440,7 @@ async function main(argv: string[]): Promise<number> {
       const { plan } = prepared;
       console.log(
         `Plan for ${repoRoot} at ${values.base} (${baseCommit.slice(0, 7)}). Budget: $${plan.allowanceUsd.toFixed(2)}, ` +
-          `${plan.toolCalls} tool calls, costs at most $${plan.worstCaseUsd.toFixed(2)}. Model ${config.model}. ` +
+          `up to ${plan.toolCalls} tool calls while that lasts. Model ${config.model}. ` +
           (indexed ? `Index: "${repo}".` : `Index: none for "${repo}", read_file only.`),
       );
       if (values["plan-only"]) {
@@ -542,7 +542,7 @@ async function main(argv: string[]): Promise<number> {
       const { plan } = prepared;
       console.log(
         `Spec draft for ${repoRoot} at ${values.base} (${baseCommit.slice(0, 7)}). Budget: $${plan.allowanceUsd.toFixed(2)}, ` +
-          `${plan.toolCalls} tool calls, costs at most $${plan.worstCaseUsd.toFixed(2)}. Model ${config.model}. ` +
+          `up to ${plan.toolCalls} tool calls while that lasts. Model ${config.model}. ` +
           (indexed ? `Index: "${repo}".` : `Index: none for "${repo}", read_file only.`),
       );
       if (values["plan-only"]) {
