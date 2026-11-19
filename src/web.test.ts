@@ -245,6 +245,22 @@ function call(
   });
 }
 
+/**
+ * Asks for a job until it stops running, for up to a minute. On Windows git starts
+ * slowly, and with every test file running at once an open-pr job took 7 seconds,
+ * past the 5 this test used to allow. A job still running after the minute fails
+ * the test with its last message instead of hanging the whole run.
+ */
+async function waitForJob(id: string, limitMs = 60_000) {
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    const job = JSON.parse((await call("GET", `/api/jobs/${id}`)).text);
+    if (job.state !== "running") return job;
+    assert.ok(Date.now() < deadline, `job ${id} was still running after ${limitMs / 1000} s: ${job.message}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 test("the page is served with a policy that allows no inline script", async () => {
   const page = await call("GET", "/");
   assert.equal(page.status, 200);
@@ -363,11 +379,7 @@ test("the screen opens a draft pull request only after the word yes, and never p
 
   const started = await call("POST", `/api/proposals/${prId}/pr`, { origin, body: { confirm: "yes" } });
   assert.equal(started.status, 200, started.text);
-  let job = JSON.parse(started.text);
-  for (let i = 0; i < 100 && job.state === "running"; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    job = JSON.parse((await call("GET", `/api/jobs/${job.id}`)).text);
-  }
+  const job = await waitForJob(JSON.parse(started.text).id);
   assert.equal(job.state, "done", job.message);
   assert.equal(job.prUrl, "https://github.com/acme/shop/pull/9");
   assert.equal(job.proposalId, prId);
@@ -463,18 +475,11 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     calls.push("reviewer");
     return { ...usage, text: '{"findings": []}' };
   };
-  const waitFor = async (id: string) => {
-    for (;;) {
-      const job = JSON.parse((await call("GET", `/api/jobs/${id}`)).text);
-      if (job.state !== "running") return job;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  };
   try {
     // 1. The request becomes a plan, kept in its job.
     const started = await call("POST", "/api/plans", { origin, body: { project: "shop", base: "main", request: "Set a to 2, then to 3." } });
     assert.equal(started.status, 200, started.text);
-    const planned = await waitFor(JSON.parse(started.text).id);
+    const planned = await waitForJob(JSON.parse(started.text).id);
     assert.equal(planned.state, "done", planned.message);
     assert.deepEqual(planned.plan.specs.map((s: { number: number; after: number[] }) => [s.number, s.after]), [[1, []], [2, [1]]]);
     assert.equal(planned.plan.specs[0].spec.ticket, "Set a to 2, then to 3.", "the request as received");
@@ -494,7 +499,7 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     const other = { name: "spec-9", spec: { ...planned.plan.specs[0].spec, goal: "a is 3.", checks: [{ id: "is-3", file: "a.js", pattern: "= 3;", must: "match", why: "x" }] } };
     const ran = await run([approved, other]);
     assert.equal(ran.status, 200, ran.text);
-    const done = await waitFor(JSON.parse(ran.text).id);
+    const done = await waitForJob(JSON.parse(ran.text).id);
     assert.equal(done.state, "done", done.message);
     assert.deepEqual(done.results.map((r: { name: string; status: string }) => [r.name, r.status]), [["spec-1", "ready"], ["spec-9", "ready"]]);
     assert.equal(new Set(done.results.map((r: { proposalId: string }) => r.proposalId)).size, 2, "two proposals");
@@ -549,12 +554,7 @@ test("a labelled GitHub issue becomes the ticket of a draft spec, fenced as data
   try {
     const started = await call("POST", "/api/specs", { origin, body: { project: "shop", base: "main", ticket } });
     assert.equal(started.status, 200, started.text);
-    let job;
-    for (;;) {
-      job = JSON.parse((await call("GET", `/api/jobs/${JSON.parse(started.text).id}`)).text);
-      if (job.state !== "running") break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    const job = await waitForJob(JSON.parse(started.text).id);
     assert.equal(job.state, "done", job.message);
     assert.equal(job.draft.spec.ticket, ticket, "the issue as received, put there by code");
     assert.deepEqual(job.draft.spec.files, ["a.js"], "a CI file the issue asked for is removed by code");
