@@ -8,8 +8,10 @@
 // review, and a rebinding DNS name cannot read the answers.
 //
 // Like the rest of DevCrew it is suggest-only: it reads repositories, and
-// the only things it writes are the index, the run log and the decisions a
-// person records about findings.
+// the only things it writes are the index, the run log, the decisions a
+// person records about findings, and the limits, keys and tokens a person
+// saves on the Settings page into .env. Keys are write-only here: no answer
+// ever holds one, only whether it is set and its last four characters.
 
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -17,7 +19,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from "node:path";
 import type { CallModel } from "./agent.ts";
 import { BudgetError, spentThisMonth } from "./budget.ts";
-import { adjustableSettings, type Config, ConfigError, reloadConfig, updateSettings } from "./config.ts";
+import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey, updateSettings } from "./config.ts";
 import type { Db } from "./db.ts";
 import { DiffError, readChange, resolveCommit } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
@@ -370,6 +372,24 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         const settings = updateSettings(envFile, changes as Record<string, unknown>);
         config = reloadConfig(envFile);
         return { settings, spentUsd: await spentThisMonth(db) };
+      },
+    },
+    {
+      // Which keys and tokens are set, and where from: never a value, only a secret's last four characters.
+      method: "GET",
+      pattern: /^\/api\/keys$/,
+      run: async () => keySettings(envFile),
+    },
+    {
+      // Sets or removes one key in .env, only from this page. Write-only: the answer never holds the value.
+      method: "POST",
+      pattern: /^\/api\/keys$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        if (running()) throw new HttpError(409, "Wait until the current job has finished before changing keys.");
+        const keys = updateKey(envFile, body.key, body.value);
+        config = reloadConfig(envFile);
+        return keys;
       },
     },
     {
@@ -939,7 +959,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         error instanceof OpenPrError ||
         error instanceof SpecError ||
         error instanceof SandboxError ||
-        error instanceof PrBranchError;
+        error instanceof PrBranchError ||
+        error instanceof KeyError;
       const status = error instanceof HttpError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });

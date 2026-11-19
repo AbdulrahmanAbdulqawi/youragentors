@@ -605,7 +605,7 @@ async function settingsView() {
   const side = h("section", { class: "side" },
     h("div", {},
       h("h1", { class: "display" }, "Settings."),
-      h("p", { class: "lede" }, "The limits that stop DevCrew before it spends. Raise them to test more; reset them when you are done.")),
+      h("p", { class: "lede" }, "The limits that stop DevCrew before it spends, and the keys and tokens it uses. Raise the limits to test more; reset them when you are done.")),
     h("div", { class: "rows" },
       h("div", {}, h("span", {}, h("span", { class: "strong" }, "Saved on this computer"), h("br"), h("span", { class: "small muted" }, "In DevCrew's .env file. The command line uses them too."))),
       h("div", {}, h("span", {}, h("span", { class: "strong" }, "Checked before every call"), h("br"), h("span", { class: "small muted" }, "A review that could cost more than its limit is refused before anything is spent.")))),
@@ -622,7 +622,83 @@ async function settingsView() {
   return [side, h("section", { class: "main" },
     h("h2", { class: "title" }, "Limits"),
     status,
-    list)];
+    list,
+    await keysSection())];
+}
+
+/**
+ * Keys and tokens, saved into .env. Write-only: the server says whether each is set and, for a secret, its last
+ * four characters; a saved key is never shown again, and the box is emptied after Save.
+ */
+async function keysSection() {
+  let { auth, keys } = await api("/api/keys");
+  const using = h("p", { class: "small muted" });
+  const list = h("div", { class: "settings" });
+  // Each card says what happened to it, in the card itself.
+  const statusOf = new Map();
+
+  /** Saves or removes one key. On success the cards are drawn again (an empty box); on a refusal the box keeps what was pasted. */
+  async function save(key, value, done) {
+    try {
+      ({ auth, keys } = await api("/api/keys", { key, value }));
+      draw();
+      fill(statusOf.get(key), h("div", { class: "notice good-notice" }, done));
+      return true;
+    } catch (error) {
+      fill(statusOf.get(key), failure(error));
+      return false;
+    }
+  }
+
+  function draw() {
+    fill(using, auth === "subscription"
+      ? "DevCrew pays for Claude with your own Claude plan now (DEVCREW_AUTH=subscription), so the Claude plan token is the one used, if set."
+      : "DevCrew pays for Claude per token now (DEVCREW_AUTH=api_key), so the Anthropic API key is the one used.");
+    fill(list, keys.map((k) => {
+      const locked = k.source === "environment";
+      const input = h("input", {
+        id: `k-${k.key}`,
+        type: k.kind === "secret" ? "password" : "url",
+        autocomplete: "off",
+        spellcheck: "false",
+        maxlength: 512,
+        placeholder: k.kind === "url" ? "http://localhost:3100" : k.set ? "Paste a new one to replace it" : "Paste it here",
+        disabled: locked,
+      });
+      const saveButton = h("button", { class: "btn", type: "button", disabled: true }, "Save");
+      input.addEventListener("input", () => (saveButton.disabled = input.value.trim() === ""));
+      saveButton.addEventListener("click", async () => {
+        saveButton.disabled = true;
+        if (!(await save(k.key, input.value, `${k.label} saved. It is not shown again.`))) saveButton.disabled = input.value.trim() === "";
+      });
+      const cardStatus = h("div", { role: "status" });
+      statusOf.set(k.key, cardStatus);
+      return h("article", { class: "card setting" },
+        h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("label", { class: "setting-label", for: `k-${k.key}` }, k.label),
+            h("p", { class: "small muted" }, k.help)),
+          h("div", { class: "setting-input key" }, input)),
+        k.note && h("div", { class: "notice" }, k.note),
+        h("div", { class: "row small" },
+          h("span", { class: k.set ? "strong" : "muted" },
+            locked ? "Set outside DevCrew (shell or Docker), so it is locked here."
+              : !k.set ? "Not set."
+              : k.kind === "secret" ? `Set, ending in ${k.shown}.`
+              : `Set: ${k.shown}`),
+          h("div", { class: "spacer" }),
+          !locked && k.source === "file" && h("button", { class: "linkbtn", type: "button", onclick: () => save(k.key, null, `${k.label} removed from .env.`) }, "Remove"),
+          !locked && saveButton),
+        cardStatus);
+    }));
+  }
+  draw();
+
+  return h("div", { class: "keys" },
+    h("h2", { class: "title" }, "Keys and tokens"),
+    h("p", { class: "small muted" }, "Saved in DevCrew's .env file on this computer, which git ignores; the command line uses them too. Once saved, a key is never shown again, only its last four characters. This screen has no sign-in, so it only listens on this computer."),
+    using,
+    list);
 }
 
 // ---------------------------------------------------------------- implement

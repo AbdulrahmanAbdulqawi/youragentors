@@ -342,6 +342,34 @@ test("the Settings page changes a limit in .env, and only from its own page", as
   assert.equal(JSON.parse((await call("GET", "/api/status")).text).reviewCapUsd, 2);
 });
 
+test("keys are set from the Settings page, only from its own page, and no answer ever holds one", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const token = "github_pat_11BBBBBBB0secretsecretsecret9876";
+  const github = (body: string) => JSON.parse(body).keys.find((k: { key: string }) => k.key === "DEVCREW_GITHUB_TOKEN");
+  assert.equal(github((await call("GET", "/api/keys")).text).set, false);
+
+  // Another site in the same browser, or no origin at all: refused, nothing written.
+  for (const from of ["https://evil.example", undefined]) {
+    assert.equal((await call("POST", "/api/keys", { origin: from, body: { key: "DEVCREW_GITHUB_TOKEN", value: token } })).status, 403);
+  }
+  assert.doesNotMatch(readFileSync(envFile, "utf8"), /DEVCREW_GITHUB_TOKEN/);
+
+  const saved = await call("POST", "/api/keys", { origin, body: { key: "DEVCREW_GITHUB_TOKEN", value: token } });
+  assert.equal(saved.status, 200, saved.text);
+  assert.deepEqual([github(saved.text).set, github(saved.text).shown], [true, "…9876"]);
+  assert.match(readFileSync(envFile, "utf8"), new RegExp(`^DEVCREW_GITHUB_TOKEN=${token}$`, "m"));
+  const shown = await call("GET", "/api/keys");
+  for (const answer of [saved.text, shown.text]) assert.ok(!answer.includes(token.slice(0, -4)), "never the key, only its last four characters");
+
+  const bad = await call("POST", "/api/keys", { origin, body: { key: "DATABASE_URL", value: "postgres://elsewhere" } });
+  assert.equal(bad.status, 400);
+  assert.doesNotMatch(readFileSync(envFile, "utf8"), /DATABASE_URL/);
+
+  const removed = await call("POST", "/api/keys", { origin, body: { key: "DEVCREW_GITHUB_TOKEN", value: null } });
+  assert.equal(github(removed.text).set, false);
+  assert.doesNotMatch(readFileSync(envFile, "utf8"), /DEVCREW_GITHUB_TOKEN/);
+});
+
 test("planning needs a known project, and is refused when it is not sent as JSON", async () => {
   const origin = `http://127.0.0.1:${port}`;
   const none = await call("POST", "/api/plan", { origin, body: { project: "nope", base: "main", head: "x" } });

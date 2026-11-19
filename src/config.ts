@@ -189,12 +189,23 @@ export interface Config {
 }
 
 export class ConfigError extends Error {
+  /** Each problem on its own, for a message that needs no .env advice (the Settings page's keys). */
+  readonly problems: readonly string[];
   constructor(problems: string[]) {
     super(
       `Invalid configuration:\n${problems.map((p) => `  - ${p}`).join("\n")}\n` +
         "Copy .env.example to .env and fill it in.",
     );
     this.name = "ConfigError";
+    this.problems = problems;
+  }
+}
+
+/** A key the Settings page refused, in plain words. Never holds the key. */
+export class KeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "KeyError";
   }
 }
 
@@ -292,10 +303,11 @@ export function reloadConfig(envFile = ".env"): Config {
 // ---- Limits a person may change from the screen ------------------------------
 
 /**
- * The only settings the screen can change: spending limits and the review
- * threshold. Credentials, the model, the database and everything else are
- * edited in .env by hand. The ranges guard against typing mistakes (5000 for
- * 50); the schema above still decides what is valid.
+ * The limits the screen can change: spending limits and the review threshold.
+ * Keys and tokens are in KEYS below; the model, the database, the API
+ * addresses and everything else are edited in .env by hand. The ranges guard
+ * against typing mistakes (5000 for 50); the schema above still decides what
+ * is valid.
  */
 export const ADJUSTABLE = [
   {
@@ -374,7 +386,7 @@ export function adjustableSettings(envFile = ".env", started: Record<string, str
  * so their defaults apply. Every other line, comment and line ending is kept.
  * Pure.
  */
-export function editEnvText(text: string, changes: Partial<Record<AdjustableKey, number | null>>): string {
+export function editEnvText(text: string, changes: Partial<Record<string, number | string | null>>): string {
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
   let lines = text === "" ? [] : text.split(/\r?\n/);
   for (const [key, value] of Object.entries(changes)) {
@@ -432,16 +444,144 @@ export function updateSettings(
     clean[setting.key] = Math.round(value * 100) / 100;
   }
   if (problems.length > 0) throw new ConfigError(problems);
+  writeEnvChanges(envFile, clean, started);
+  return adjustableSettings(envFile, started);
+}
 
+/**
+ * Writes checked changes to the .env file, only if the whole configuration is
+ * still valid with them, as the next run will read it. Never logs the file.
+ */
+function writeEnvChanges(envFile: string, changes: Partial<Record<string, number | string | null>>, started: Record<string, string | undefined>): void {
   const before = existsSync(envFile) ? readFileSync(envFile, "utf8") : "";
-  const after = editEnvText(before, clean);
-  // The whole configuration must still be valid, as the next run will read it.
+  const after = editEnvText(before, changes);
   parseConfig({ ...parseEnv(after), ...started });
   // Written beside it and renamed, so a crash never leaves half a file.
   const temporary = `${envFile}.devcrew-tmp`;
   writeFileSync(temporary, after);
   renameSync(temporary, envFile);
-  return adjustableSettings(envFile, started);
+}
+
+// ---- Keys and tokens a person may set from the screen ------------------------
+
+/**
+ * The keys and tokens the screen can set (added 2026-11-19 at Abdulrahman's
+ * request). They are write-only there: the screen learns whether each is set
+ * and, for a secret, its last four characters, never the value. Where requests
+ * go (the API addresses, the database) is still edited in .env by hand, except
+ * Langfuse's address, which only makes sense with its keys.
+ */
+export const KEYS = [
+  {
+    key: "ANTHROPIC_API_KEY",
+    label: "Anthropic API key",
+    help: "From console.anthropic.com, billed per token. Used when DevCrew pays per token (DEVCREW_AUTH=api_key).",
+    kind: "secret",
+  },
+  {
+    key: "CLAUDE_CODE_OAUTH_TOKEN",
+    label: "Claude plan token",
+    help: "From `claude setup-token`. Used when DevCrew runs on your own Claude plan (DEVCREW_AUTH=subscription). Without it, this computer's Claude Code login is used.",
+    kind: "secret",
+  },
+  {
+    key: "DEVCREW_GITHUB_TOKEN",
+    label: "GitHub token (read-only)",
+    help: "A fine-grained token with read-only access to the repositories DevCrew reads (Issues, Pull requests and Actions: read). Needed for private repositories. DevCrew never writes to GitHub with it.",
+    kind: "secret",
+  },
+  {
+    key: "LANGFUSE_HOST",
+    label: "Langfuse address",
+    help: "Your own Langfuse, for traces of reviews. Set the address and both keys, or none. A change applies after the screen is restarted.",
+    kind: "url",
+  },
+  { key: "LANGFUSE_PUBLIC_KEY", label: "Langfuse public key", help: "From your Langfuse project's settings.", kind: "secret" },
+  { key: "LANGFUSE_SECRET_KEY", label: "Langfuse secret key", help: "From your Langfuse project's settings.", kind: "secret" },
+] as const;
+
+export type KeyName = (typeof KEYS)[number]["key"];
+
+export interface KeyView {
+  key: KeyName;
+  label: string;
+  help: string;
+  kind: "secret" | "url";
+  set: boolean;
+  /** For a secret, its last four characters ("…ABCD"), never more; for an address, the address. */
+  shown: string | null;
+  /** "environment": set outside .env (shell, Docker), so it cannot be changed here. */
+  source: "none" | "file" | "environment";
+  /** Something the person should know about this key, in plain words. */
+  note?: string;
+}
+
+/** A secret is one unbroken run of the characters keys and tokens are made of. */
+const SECRET_TEXT = /^[A-Za-z0-9._~+/=:-]+$/;
+/** An http(s) address with no spaces, quotes or anything after the path. */
+const ADDRESS = /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~/-]*)?$/;
+
+/** Whether each key is set, where it comes from, and which way DevCrew pays for Claude. Never a value. */
+export function keySettings(envFile = ".env", started: Record<string, string | undefined> = startupEnv): { auth: "api_key" | "subscription"; keys: KeyView[] } {
+  const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
+  const current = parseConfig({ ...fromFile, ...started });
+  const overridden = Boolean(started.DEVCREW_ANTHROPIC_API_KEY?.trim() || fromFile.DEVCREW_ANTHROPIC_API_KEY?.trim());
+  return {
+    auth: current.auth.mode,
+    keys: KEYS.map((k) => {
+      const fromShell = started[k.key]?.trim();
+      const value = fromShell || fromFile[k.key]?.trim() || undefined;
+      return {
+        key: k.key,
+        label: k.label,
+        help: k.help,
+        kind: k.kind,
+        set: value !== undefined,
+        shown: value === undefined ? null : k.kind === "url" ? value : mask(value),
+        source: fromShell ? "environment" : value !== undefined ? "file" : "none",
+        ...(k.key === "ANTHROPIC_API_KEY" && overridden
+          ? { note: "DEVCREW_ANTHROPIC_API_KEY is also set in .env or the shell, and DevCrew uses it instead of this one." }
+          : {}),
+      };
+    }),
+  };
+}
+
+/**
+ * Sets one key in .env, or removes it (null). Refuses, without writing, a name
+ * that is not in KEYS, a key set outside .env, text a key never holds, or a
+ * result the config would reject (Langfuse half set). No message ever holds
+ * the value.
+ */
+export function updateKey(
+  envFile: string,
+  key: unknown,
+  value: unknown,
+  started: Record<string, string | undefined> = startupEnv,
+): ReturnType<typeof keySettings> {
+  const spec = KEYS.find((k) => k.key === key);
+  if (!spec) throw new KeyError(`${String(key).slice(0, 60)} cannot be set from the screen.`);
+  if (started[spec.key]?.trim()) {
+    throw new KeyError(`The ${spec.label} is set outside .env (in the shell or Docker), so it cannot be changed here.`);
+  }
+  let clean: string | null = null;
+  if (value !== null) {
+    if (typeof value !== "string" || value.trim() === "") throw new KeyError(`Paste the ${spec.label} first, or use Remove.`);
+    clean = value.trim();
+    if (clean.length > 512) throw new KeyError(`That is longer than any ${spec.label} (512 characters at most).`);
+    if (spec.kind === "secret" && !SECRET_TEXT.test(clean)) {
+      throw new KeyError(`That ${spec.label} has characters a key never has (spaces, quotes, # and the like). Copy it again, with nothing around it.`);
+    }
+    if (spec.kind === "url" && !ADDRESS.test(clean)) throw new KeyError(`The ${spec.label} must be an address like http://localhost:3100.`);
+  }
+  try {
+    writeEnvChanges(envFile, { [spec.key]: clean }, started);
+  } catch (error) {
+    // The whole configuration would be invalid (Langfuse half set): say why, without the .env advice.
+    if (error instanceof ConfigError) throw new KeyError(`Not saved: ${error.problems.join("; ")}.`);
+    throw error;
+  }
+  return keySettings(envFile, started);
 }
 
 /** What a model call authenticates with. */

@@ -6,10 +6,13 @@ import { test } from "node:test";
 import {
   adjustableSettings,
   ConfigError,
+  KeyError,
   editEnvText,
+  keySettings,
   parseConfig,
   redactConfig,
   requireCredentials,
+  updateKey,
   updateSettings,
 } from "./config.ts";
 
@@ -212,6 +215,63 @@ test("settings are saved to .env only when valid, and a reset brings back the de
     const fromShell = { DEVCREW_MAX_USD_PER_MONTH: "40" };
     assert.deepEqual([month(adjustableSettings(file, fromShell)).value, month(adjustableSettings(file, fromShell)).source], [40, "environment"]);
     assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 60 }, fromShell), /set outside .env/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("keys are saved write-only: set, replaced and removed in .env, never shown back but for their last four characters", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "devcrew-keys-"));
+  const file = path.join(dir, ".env");
+  const token = "github_pat_11AAAAAAA0secretsecretsecretWXYZ";
+  try {
+    writeFileSync(file, "# DevCrew\nDEVCREW_AUTH=subscription\nDEVCREW_MAX_USD_PER_MONTH=50\n");
+    const started = {};
+    const github = (views: ReturnType<typeof keySettings>) => views.keys.find((k) => k.key === "DEVCREW_GITHUB_TOKEN")!;
+    assert.equal(keySettings(file, started).auth, "subscription");
+    assert.deepEqual([github(keySettings(file, started)).set, github(keySettings(file, started)).source], [false, "none"]);
+
+    const saved = updateKey(file, "DEVCREW_GITHUB_TOKEN", `  ${token}  `, started);
+    assert.deepEqual([github(saved).set, github(saved).shown, github(saved).source], [true, "…WXYZ", "file"]);
+    assert.ok(!JSON.stringify(saved).includes(token.slice(0, -4)), "only the last four characters come back");
+    assert.equal(readFileSync(file, "utf8"), `# DevCrew\nDEVCREW_AUTH=subscription\nDEVCREW_MAX_USD_PER_MONTH=50\nDEVCREW_GITHUB_TOKEN=${token}\n`);
+    assert.equal(parseConfig({ DEVCREW_GITHUB_TOKEN: token }).github.token, token);
+
+    updateKey(file, "DEVCREW_GITHUB_TOKEN", "ghp_replaced000000000000000000000ABCD", started);
+    assert.match(readFileSync(file, "utf8"), /^DEVCREW_GITHUB_TOKEN=ghp_replaced0+ABCD$/m);
+    assert.doesNotMatch(readFileSync(file, "utf8"), new RegExp(token), "replaced, not added");
+
+    // Refused, with nothing written and the value in no message.
+    const before = readFileSync(file, "utf8");
+    const refusedWith = (k: unknown, v: unknown, message: RegExp) =>
+      assert.throws(() => updateKey(file, k, v, started), (error: Error) => error instanceof KeyError && message.test(error.message) && !(typeof v === "string" && v.length > 3 && error.message.includes(v)));
+    refusedWith("DATABASE_URL", "postgres://x", /cannot be set from the screen/);
+    refusedWith("DEVCREW_GITHUB_API", "https://evil.example", /cannot be set from the screen/);
+    refusedWith("DEVCREW_GITHUB_TOKEN", "ghp_abc def", /characters a key never has/);
+    refusedWith("DEVCREW_GITHUB_TOKEN", "ghp_abc\nDEVCREW_MAX_USD_PER_MONTH=500", /characters a key never has/);
+    refusedWith("DEVCREW_GITHUB_TOKEN", "ghp_abc#comment", /characters a key never has/);
+    refusedWith("DEVCREW_GITHUB_TOKEN", "", /Paste the GitHub token/);
+    refusedWith("DEVCREW_GITHUB_TOKEN", 42, /Paste the GitHub token/);
+    refusedWith("DEVCREW_GITHUB_TOKEN", "x".repeat(513), /512 characters at most/);
+    refusedWith("LANGFUSE_HOST", "javascript:alert(1)", /must be an address/);
+    // Valid alone, but Langfuse needs its address and both keys, or none.
+    refusedWith("LANGFUSE_PUBLIC_KEY", "pk-lf-0000000000", /Set all of LANGFUSE_HOST/);
+    assert.equal(readFileSync(file, "utf8"), before, "a refused key writes nothing");
+
+    const removed = updateKey(file, "DEVCREW_GITHUB_TOKEN", null, started);
+    assert.deepEqual([github(removed).set, github(removed).source], [false, "none"]);
+    assert.equal(readFileSync(file, "utf8"), "# DevCrew\nDEVCREW_AUTH=subscription\nDEVCREW_MAX_USD_PER_MONTH=50\n");
+
+    // A key from the shell wins over .env and is locked; DevCrew's own name for the API key is pointed out.
+    const fromShell = { DEVCREW_GITHUB_TOKEN: "ghp_fromshell000000000000000000LOCK", DEVCREW_ANTHROPIC_API_KEY: "sk-ant-x0000000000" };
+    const locked = keySettings(file, fromShell);
+    assert.deepEqual([github(locked).source, github(locked).shown], ["environment", "…LOCK"]);
+    assert.match(locked.keys.find((k) => k.key === "ANTHROPIC_API_KEY")!.note!, /DEVCREW_ANTHROPIC_API_KEY is also set/);
+    assert.throws(() => updateKey(file, "DEVCREW_GITHUB_TOKEN", "ghp_other", fromShell), /set outside .env/);
+    // The address is not a secret: it is shown as it is.
+    updateKey(file, "LANGFUSE_PUBLIC_KEY", null, started);
+    writeFileSync(file, `${readFileSync(file, "utf8")}LANGFUSE_PUBLIC_KEY=pk-lf-1111\nLANGFUSE_SECRET_KEY=sk-lf-2222\n`);
+    assert.equal(updateKey(file, "LANGFUSE_HOST", "http://localhost:3100", started).keys.find((k) => k.key === "LANGFUSE_HOST")!.shown, "http://localhost:3100");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

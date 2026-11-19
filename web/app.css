@@ -275,3 +275,10 @@ code.inline.cmd { display: block; padding: 10px 12px; font-size: 13px; overflow-
 .card.spec-card { padding: 20px 22px; gap: 10px; }
 .card.spec-card .mono { overflow-wrap: anywhere; }
 .tag.ok { background: #dcf3e6; color: var(--good); }
+
+/* Keys and tokens on the Settings page: a wider box for pasting, plain text weight, and room above the section. */
+.keys { display: flex; flex-direction: column; gap: 10px; margin-top: 28px; max-width: 860px; }
+.keys .settings { margin-top: 8px; }
+.setting-input.key { flex: 0 0 300px; }
+.setting-input.key input { padding: 0 14px; font-size: 15px; font-weight: 500; }
+@media (max-width: 720px) { .setting-input.key { flex: 1 1 100%; } }
