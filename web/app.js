@@ -283,9 +283,10 @@ async function jobView(id) {
   const message = h("p", { class: "body" }, "");
   const title = h("h2", { class: "title" }, "Working…");
   const extra = h("div", {});
-  const side = h("section", { class: "side" },
-    h("div", {}, h("h1", { class: "display" }, "One moment."), h("p", { class: "lede" }, "You can leave this page; the work carries on.")));
-  const main = h("section", { class: "main" }, title, message, h("div", { class: "bar", role: "img", "aria-label": "In progress" }, h("i", {})), extra);
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" }, h("h1", { class: "display" }, "One moment."), h("p", { class: "lede" }, "You can leave this page; the work carries on.")));
+  const main = h("section", { class: "main" },
+    h("div", { class: "card big" }, title, message, h("div", { class: "bar", role: "img", "aria-label": "In progress" }, h("i", {})), extra));
 
   async function poll() {
     if (location.hash !== `#/job/${id}`) return;

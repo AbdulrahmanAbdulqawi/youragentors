@@ -280,6 +280,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
+  /* Wrapped rows sit together at the top instead of spreading over a tall screen. */
+  align-content: flex-start;
   gap: 24px;
 }
 .side {
