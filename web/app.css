@@ -633,6 +633,10 @@ code.inline.cmd { display: block; padding: 10px 12px; border: 1px solid var(--li
 .row.between { justify-content: space-between; flex-wrap: nowrap; }
 .row.between > strong { min-width: 0; overflow-wrap: anywhere; }
 .card.spec-card { padding: 20px 22px; gap: 10px; }
+.card.spec-card strong { font-size: 16px; font-weight: 600; }
+/* A spec that has to wait: a dashed outline, not yet a full card. */
+.card.waits { border-style: dashed; border-color: var(--line-3); background: transparent; box-shadow: none; }
+.main > .field .quote { background: var(--panel); border-color: var(--line); }
 .card.spec-card .mono { overflow-wrap: anywhere; }
 
 /* Keys and tokens on the Settings page: a wider box for pasting, plain text weight, and room above the section. */

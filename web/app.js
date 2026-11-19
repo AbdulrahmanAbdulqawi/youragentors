@@ -1122,12 +1122,12 @@ async function planView(jobId) {
         },
       }));
     const unapprove = approved && h("button", { class: "linkbtn", type: "button", onclick: () => { state.approved.delete(s.number); route(); } }, "Take the approval back");
-    return h("div", { class: "card spec-card" },
+    return h("div", { class: waits ? "card spec-card waits" : "card spec-card" },
       h("div", { class: "row between" },
         h("strong", {}, `${s.number}. ${s.spec.title ?? s.spec.goal}`),
-        h("span", { class: `tag ${approved ? "ok" : ""}` }, approved ? "Approved" : waits ? `Waits for spec ${s.after.join(", ")}` : "Draft")),
+        h("span", { class: `tag ${approved ? "ok" : waits ? "warn" : ""}` }, approved ? "Approved" : waits ? `Waits for spec ${s.after.join(", ")}` : "Draft")),
       h("p", { class: "body" }, s.spec.goal),
-      h("p", { class: "small mono" }, s.spec.files.join(" · ")),
+      h("p", { class: "small mono muted" }, s.spec.files.join(" · ")),
       s.removed.length > 0 && h("p", { class: "small muted" }, "DevCrew removed: ", s.removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
       waits
         ? h("p", { class: "small muted" }, `Every proposal starts from ${base}, so this one runs after spec ${s.after.join(", ")} is merged: split the request again then, or write it as its own change.`)
@@ -1149,15 +1149,15 @@ async function planView(jobId) {
     }
   });
 
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("div", { class: "kicker" }, `${project} · starting from ${base}`),
       h("h1", { class: "display" }, "Check the plan."),
       h("p", { class: "lede" }, "Each spec is its own change, with its own proposal and its own pull request. Read and approve the ones you want.")),
     notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the planner"), h("div", { class: "v notes" }, withCode(notes))),
     shared.length > 0 && h("div", { class: "notice" }, "Specs that allow the same file cannot both be merged cleanly: ",
       shared.map((x) => `${x.entry} (specs ${x.specs.join(", ")})`).join("; ")),
-    h("div", { class: "push small muted" }, "Approved specs run two at a time, under your per-plan limit. Nothing is applied to your project."));
+    h("p", { class: "note small muted" }, "Approved specs run two at a time, under your per-plan limit. Nothing is applied to your project."));
   return [side, h("section", { class: "main" },
     h("h2", { class: "title" }, plural(state.specs.length, "spec")),
     h("div", { class: "field" }, h("span", { class: "label" }, "The request, as received"), h("p", { class: "quote" }, state.specs[0]?.spec.ticket ?? "")),
