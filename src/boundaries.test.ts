@@ -112,7 +112,9 @@ test("only the listed files start other programs", () => {
       "src/proposal.ts":
         "runs git to build an implementer's proposal as a commit in its own scratch repository under the system temp folder; the target repository is only read",
       "src/open-pr.ts":
-        "after a person types yes, runs git push (a new devcrew/* branch, never forced) and gh pr create --draft; see the push and merge rules below",
+        "after a person types yes, runs git push (a new devcrew/* branch, never forced) and gh pr create --draft, into the proposal's base: for a fix of a devcrew/* pull request (decision D9), that pull request's branch; see the push and merge rules below",
+      "src/pr-branch.ts":
+        "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with the person's git sign-in); the target repository is only read",
       "src/sandbox.ts":
         "decision D1 (v3): runs git archive and tar to copy a commit into its own temp folder, and docker to run a project's test command there with no network, no env, no root and hard limits; never pulls or builds images",
       "src/implement-golden.ts":
@@ -169,7 +171,9 @@ test("only the listed files write files", () => {
     ],
     allowed: {
       "src/cli.ts":
-        "saves reviews to reviews/ and golden-set results to golden/results/, all in DevCrew's own folder, and a drafted spec to the new file named by --out (never overwriting one)",
+        "saves reviews to reviews/ and golden-set results to golden/results/, all in DevCrew's own folder, and a drafted spec or a pr-fix ticket to the new file named by --out (never overwriting one)",
+      "src/pr-branch.ts":
+        "decision D9 (v3, item 4.3): makes and updates its own bare copies under DevCrew's .cache/pr-branches/ (the alternates file that borrows the target's objects, a copy of a shallow target's shallow file); never writes the target repository",
       "src/sandbox.ts":
         "makes, opens up (chmod) and removes its own throwaway copy under the system temp folder for a sandboxed test run; never the target folder",
       "src/proposals.ts":
@@ -201,6 +205,21 @@ test("only src/open-pr.ts pushes to a target or opens a pull request", () => {
         "the one write to a target (CLAUDE.md, suggest-only): a new devcrew/* branch and a draft pull request, only after the person types yes",
     },
     instead: "Go through open-pr: it refuses anything not ready, any existing branch, and asks first.",
+  });
+});
+
+test("only src/pr-branch.ts fetches commits from a remote, and only into DevCrew's own copy", () => {
+  // Fetching into a target would write to it. Decision D9 allows one fetch: a devcrew/* branch into DevCrew's own folder.
+  checkRule(nonTestFiles(), {
+    what: "fetch or pull from a remote",
+    patterns: [
+      /["'`](?:fetch|pull)["'`]\s*,/, // git fetch, git pull as an argument list
+    ],
+    allowed: {
+      "src/pr-branch.ts":
+        "decision D9 (v3, item 4.3): fetches one devcrew/* branch from the target's GitHub origin into DevCrew's own copy under .cache/pr-branches/, never into the target",
+    },
+    instead: "Read the target as it is (gitRead). A devcrew/* pull request's branch is read through fetchPrBranch and repoForBase in src/pr-branch.ts.",
   });
 });
 

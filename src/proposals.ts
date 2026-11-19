@@ -202,10 +202,15 @@ export async function readProposal(proposalsDir: string, id: string) {
       | { verdict: string; ok?: boolean; summary: string; image?: string; command?: string[]; newFailures?: string[]; base?: Record<string, unknown>; proposal?: Record<string, unknown> }
       | undefined,
     pullRequest: pr === undefined ? null : (JSON.parse(pr) as PullRequestRecord),
+    // A fix for a devcrew/* pull request (item 4.3) was built in DevCrew's own copy of that branch, so it applies to a
+    // checkout of the branch (applyOn), not to the copy.
     applyCommand:
       patch === undefined || !result.repoRoot
         ? null
-        : `git -C "${result.repoRoot}" apply "${path.join(folder, "change.patch")}"`,
+        : result.base?.startsWith("devcrew/")
+          ? `git apply "${path.join(folder, "change.patch")}"`
+          : `git -C "${result.repoRoot}" apply "${path.join(folder, "change.patch")}"`,
+    applyOn: patch !== undefined && result.base?.startsWith("devcrew/") ? result.base : null,
   };
 }
 

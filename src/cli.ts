@@ -33,6 +33,9 @@ import { PLAN_CONCURRENCY, readPlanFolder, runPlanSpecs } from "./plan-run.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { createReviewTracer, createTracer } from "./trace.ts";
 import { serve } from "./web.ts";
+import { createGitHubReader, GitHubError } from "./github.ts";
+import { PrBranchError, repoForBase } from "./pr-branch.ts";
+import { PrFixError, preparePrFix } from "./pr-fix.ts";
 
 const usage = `Usage: npm run devcrew -- <command>
 
@@ -78,6 +81,13 @@ Commands:
                                   files the change may touch and the checks that say it is done. One model
                                   call with read-only tools. Never overwrites <file>, and implement refuses
                                   the draft until you delete its "draft" line.
+  pr-fix <path> --pr <number> --out <file> [--name <name>]
+                                  Read one of DevCrew's own pull requests (a devcrew/* branch) on GitHub: the failed
+                                  CI jobs on its latest commit and its comments become a ticket in <file> (a new
+                                  file). Its branch is fetched into DevCrew's own copy (.cache/pr-branches/), never
+                                  into <path>. Then implement-spec and implement with --base <that branch> build a
+                                  fix on top of it, and open-pr opens it as a new devcrew/...-fix-... branch, a
+                                  draft into the pull request's branch. No model call; GitHub is only read.
   implement-plan <path> --base <ref> --request <file> --out <folder> [--name <name>] [--plan-only]
                                   Split a larger request (a text file) into one to six draft specs and the
                                   order to build them in. One model call with read-only tools, under the
@@ -123,6 +133,7 @@ async function main(argv: string[]): Promise<number> {
       ticket: { type: "string" },
       request: { type: "string" },
       plan: { type: "string" },
+      pr: { type: "string" },
       out: { type: "string" },
       image: { type: "string" },
       command: { type: "string" },
@@ -362,7 +373,8 @@ async function main(argv: string[]): Promise<number> {
           callModel: callClaude,
           index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
           tests: testSetup && { setup: testSetup, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) },
-          repoPath,
+          // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
+          repoPath: await repoForBase(repoPath, values.base),
           base: values.base,
           log: (line) => console.log(line),
           save: async (item, planned, outcome) => {
@@ -410,12 +422,14 @@ async function main(argv: string[]): Promise<number> {
       throw new UsageError(`${values.out} already exists; choose another --out folder. implement-plan never writes into an existing one.`);
     }
     const config = loadConfig();
-    const repoRoot = await resolveRepo(repoPath);
+    const projectRoot = await resolveRepo(repoPath);
+    // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
+    const repoRoot = await repoForBase(projectRoot, values.base);
     const baseCommit = await resolveCommit(repoRoot, values.base);
     const db = connect(config.databaseUrl);
     try {
       await migrate(db);
-      const repo = values.name ?? path.basename(repoRoot).toLowerCase();
+      const repo = values.name ?? path.basename(projectRoot).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       const prepared = await preparePlanner(
         { db, config, toolNames: indexed ? ["read_file", "search"] : ["read_file"] },
@@ -466,6 +480,37 @@ async function main(argv: string[]): Promise<number> {
     }
   }
 
+  if (command === "pr-fix") {
+    const [repoPath] = rest;
+    if (!repoPath || !values.pr || !values.out) throw new UsageError("pr-fix needs a repository path, --pr <number> and --out <file>");
+    const number = Number(values.pr);
+    if (!Number.isSafeInteger(number) || number < 1) throw new UsageError(`--pr must be a pull request number, not "${values.pr}"`);
+    // Never overwrite: the person may already have edited the ticket.
+    if (await stat(values.out).then(() => true, () => false)) {
+      throw new UsageError(`${values.out} already exists; choose another --out file. pr-fix never overwrites a ticket.`);
+    }
+    const config = loadConfig();
+    const projectRoot = await resolveRepo(repoPath);
+    const started = Date.now();
+    const fix = await preparePrFix(createGitHubReader(config.github), projectRoot, number);
+    await writeFile(values.out, `${fix.ticket}\n`, { flag: "wx" });
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const name = values.name ? ` --name ${values.name}` : "";
+    console.log(`${fix.repository}#${fix.number}: ${fix.title}\n  ${fix.url}`);
+    console.log(`Branch ${fix.branch} at ${fix.commit.slice(0, 7)}, fetched into DevCrew's own copy (${fix.repoRoot}); ${projectRoot} was only read.`);
+    console.log(`Found ${plural(fix.failures, "failed CI job")} on that commit and ${plural(fix.comments, "comment")}.`);
+    console.log(`\nTICKET written to ${path.resolve(values.out)}. Read it, and paste in any CI log lines that matter; DevCrew treats it as data.`);
+    console.log("Then, as for any ticket, with the pull request's branch as the base:");
+    console.log(`  node src/cli.ts implement-spec "${projectRoot}" --base ${fix.branch} --ticket "${values.out}" --out <spec.json>${name}`);
+    console.log(`  node src/cli.ts implement "${projectRoot}" --base ${fix.branch} --spec <spec.json>${name}`);
+    console.log("  node src/cli.ts open-pr <the proposal folder>   (after you type yes: a new devcrew/...-fix-... branch, a draft into the pull request's branch)");
+    console.log(
+      `\nPR_FIX_DONE pr=${fix.number} branch=${fix.branch} commit=${fix.commit.slice(0, 7)} failures=${fix.failures} comments=${fix.comments} ` +
+        `cost=$0 duration=${((Date.now() - started) / 1000).toFixed(1)}s`,
+    );
+    return 0;
+  }
+
   if (command === "implement-spec") {
     const [repoPath] = rest;
     if (!repoPath || !values.base || !values.ticket || !values.out) {
@@ -479,12 +524,14 @@ async function main(argv: string[]): Promise<number> {
       throw new UsageError(`${values.out} already exists; choose another --out file. implement-spec never overwrites a spec.`);
     }
     const config = loadConfig();
-    const repoRoot = await resolveRepo(repoPath);
+    const projectRoot = await resolveRepo(repoPath);
+    // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
+    const repoRoot = await repoForBase(projectRoot, values.base);
     const baseCommit = await resolveCommit(repoRoot, values.base);
     const db = connect(config.databaseUrl);
     try {
       await migrate(db);
-      const repo = values.name ?? path.basename(repoRoot).toLowerCase();
+      const repo = values.name ?? path.basename(projectRoot).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       const prepared = await prepareSpecWriter(
         { db, config, toolNames: indexed ? ["read_file", "search"] : ["read_file"] },
@@ -546,7 +593,8 @@ async function main(argv: string[]): Promise<number> {
       await migrate(db);
       const repo = values.name ?? path.basename(path.resolve(repoPath)).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
-      const planned = await planImplement({ db, config, searchAvailable: indexed }, repoPath, values.base, spec);
+      // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
+      const planned = await planImplement({ db, config, searchAvailable: indexed }, await repoForBase(repoPath, values.base), values.base, spec);
       const testSetup = indexed ? await getProjectTests(db, repo) : undefined;
       console.log(describePlan(config, planned));
       console.log(
@@ -581,10 +629,10 @@ async function main(argv: string[]): Promise<number> {
       console.log(`\n${"=".repeat(72)}\n${describeOutcome(outcome)}\n${"=".repeat(72)}`);
       console.log(`\nHandoff, review and result: ${folder}`);
       if (outcome.patch !== undefined) {
-        // Printed, never run: applying the change is Abdulrahman's decision.
-        console.log(
-          `To apply the change yourself (DevCrew does not run this):\n  git -C "${planned.repoRoot}" apply "${path.join(folder, "change.patch")}"`,
-        );
+        // Printed, never run: applying the change is Abdulrahman's decision. A fix for a devcrew/* pull request
+        // was built in DevCrew's own copy, so it applies to a checkout of that branch, not to the copy.
+        const where = values.base.startsWith("devcrew/") ? `in a checkout of ${values.base}:\n  git` : `\n  git -C "${planned.repoRoot}"`;
+        console.log(`To apply the change yourself (DevCrew does not run this), ${where} apply "${path.join(folder, "change.patch")}"`);
       }
       console.log(
         `\nIMPLEMENT_DONE status=${outcome.status.replace(" ", "_")} files=${outcome.edits?.files.size ?? 0} ` +
@@ -766,7 +814,10 @@ try {
       error instanceof PostError ||
       error instanceof OpenPrError ||
       error instanceof SandboxError ||
-      error instanceof SpecError;
+      error instanceof SpecError ||
+      error instanceof PrBranchError ||
+      error instanceof PrFixError ||
+      error instanceof GitHubError;
     const message = expected ? error.message : ((error as Error).stack ?? String(error));
     console.error(`ERROR ${message}`);
     process.exitCode = 1;

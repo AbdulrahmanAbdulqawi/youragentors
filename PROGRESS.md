@@ -8,9 +8,9 @@ v2 has run against a real model in the cloud `devcrew` environment (Linux, Node 
 - **yemeni-breeze, three real bugs:** the contact form, event slugs, team members. Each proposal was ready, at $0.24 to $0.26, and passed the repository's own .NET tests (142, 149 and 143), the new tests failing without the fix. The first two are draft pull requests #19 and #20, pushed by `open-pr`. The third was made entirely from the screen and has no pull request yet.
 - **New since the v2 checklist:** `open-pr` (a ready proposal as a draft pull request after a typed yes; never merges; one per proposal), and the screen's Implement section (proposals, the PR button, ticket → spec → implement).
 
-Nothing is running. Last result: 242/242 tests (on Windows, 2026-11-19), typecheck clean; implementer golden set 7/7 with fix rounds on ($0.36). Real API billing in the cloud run log: $2.34 in 32 logged runs before v3 item 2.3, then $0.36 for its golden run $0.09 for item 3.1 and $0.42 for item 3.3, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
+Nothing is running. Last result: 253/253 tests (on Windows, 2026-11-19, after item 4.3), typecheck clean; implementer golden set 7/7 with fix rounds on ($0.36). Real API billing in the cloud run log: $2.34 in 32 logged runs before v3 item 2.3, then $0.36 for its golden run $0.09 for item 3.1 and $0.42 for item 3.3, plus one run of about $0.15 that failed before failures were logged. Spend this month on Abdulrahman's machine (run log, as of 2026-11-17): $37.06 of the $50 cap, subscription; the cloud database is separate.
 
-**Next: item 4.3. Abdulrahman approved decision D9 on 2026-11-19, option (a):** a fix for a `devcrew/*` pull request is built in DevCrew's own scratch folder and opened, after the typed yes, as a new `devcrew/*-fix` branch with a draft PR into the original branch. The v3 loop, stopped at 4.3 on 2026-11-18, can go on from there. Done: stages 1 to 3 and 4.1 (2.3 completed by a real yemeni-breeze run: ready in 1 round, $0.17; a real feedback round has still not happened). [~], waiting on Abdulrahman's machine: 4.2 (a real `devcrew`-labelled issue with a read-only `DEVCREW_GITHUB_TOKEN`, about $0.05). Also open: `open-pr` with `gh` signed in on Windows.
+**Next: 5.1 (4.4 stays unbuilt under D6).** Item 4.3 was built on 2026-11-19 under decision D9 option (a) and is `[~]`: tested end to end with a fake model and a local stand-in for GitHub, $0; its real run needs a yemeni-breeze clone and `gh` on Abdulrahman's machine (the commands are under 4.3). Done: stages 1 to 3 and 4.1 (2.3 completed by a real yemeni-breeze run: ready in 1 round, $0.17; a real feedback round has still not happened). [~], waiting on Abdulrahman's machine: 4.2 (a real `devcrew`-labelled issue with a read-only `DEVCREW_GITHUB_TOKEN`, about $0.05). Also open: `open-pr` with `gh` signed in on Windows.
 
 **`npm test` on Windows, 2026-11-19:** 238/241 at first. All three failures came from Windows line endings (git for Windows sets `core.autocrlf=true` for the whole machine). One was a real bug: the sandbox's copy (`git archive`) turned every LF into CRLF before the tests ran in the Linux container, which can break shell scripts and text checks; it now pins `core.autocrlf=false` and `core.eol=lf`, with a test that fails on any computer without the pin. The other two were the tests' own throwaway repositories; their git helpers now turn the conversion off. A fourth problem showed up on the second run: the open-pr web test allowed its job about 5 seconds and it took 6.9; every job wait in the web tests now allows a minute, then fails with the job's message. Then 242/242 three runs in a row. Branch `claude/windows-line-endings`, pushed at Abdulrahman's request. $0.
 
@@ -177,7 +177,39 @@ Nothing is running. Last result: 242/242 tests (on Windows, 2026-11-19), typeche
   - **Real, partly:** in Chromium on the real server, "Show issues" for yemeni-breeze sent one unauthenticated GET to GitHub's API, which this environment does reach. GitHub refused it on its anonymous rate limit, and the page said so: "Reading /repos/AbdulrahmanAbdulqawi/yemeni-breeze/issues failed: the rate limit is used up; try again later." No issue was read.
   - **For Abdulrahman's machine** (about $0.05 for the draft): label one yemeni-breeze issue `devcrew`; set `DEVCREW_GITHUB_TOKEN` to a fine-grained token with read-only access to that repository (Issues: read); run `npm run serve`; open Implement → Ask for a change, pick yemeni-breeze, press Show issues, Use this issue, then Draft a spec. Done when the draft spec shows the issue as its ticket.
   - Spent this run: $0.
-- [ ] 4.3 **CI failure and PR comment intake** (decision D9, approved 2026-11-19: option (a)). A failed CI run on a `devcrew/*` PR, or a review comment on one, becomes a fix proposal built on that PR's branch, opened only with the typed yes as a new `devcrew/*-fix` branch with a draft PR into the original branch (never a push to the original branch). Done when tests show it, plus one real run.
+- [~] 4.3 **CI failure and PR comment intake** (decision D9, approved 2026-11-19: option (a)). A failed CI run on a `devcrew/*` PR, or a review comment on one, becomes a fix proposal built on that PR's branch, opened only with the typed yes as a new `devcrew/*-fix` branch with a draft PR into the original branch (never a push to the original branch). Done when tests show it, plus one real run.
+  - **Built (2026-11-19, on Abdulrahman's machine, Windows):**
+    - **Reading GitHub.** `src/github.ts` gains `pullRequest` (its branch, commit, and the repository the branch is in) and `failedJobs` (a CI run's failed jobs and their failed steps). Still GET only, to the configured host.
+    - **The ticket.** `src/pr-fix.ts` takes only DevCrew's own pull requests: a `devcrew/*` branch, in the same repository (not a fork), open. It reads the failed CI jobs on the branch's latest commit (up to 5 runs; older commits' runs are not read) and the comments, and refuses when there is nothing to fix. The ticket names the pull request and its branch, each failed job and step with its link, and the 10 most recent comments (each cut at 1,500 characters, the whole at 4,000). CI logs stay on GitHub: the ticket says to paste the lines that matter.
+    - **The branch.** `src/pr-branch.ts` fetches that one branch from the target's GitHub origin into DevCrew's own bare copy under `.cache/pr-branches/` (one per target folder; it borrows the target's objects through `alternates`, as the proposal scratch repository does), with the person's own git sign-in. When a base is a `devcrew/*` branch, `repoForBase` makes the spec writer, the planner, implement, the sandbox, the reviewers and open-pr read that copy. The target is only read.
+    - **open-pr.** A proposal whose base is a `devcrew/*` branch is a fix: a new `devcrew/<words>-fix-<time>` branch, opened as a draft into that branch. The plan and the description say so. The original branch is never pushed to.
+    - **Where to use it.** Command line: `pr-fix <path> --pr <n> --out <ticket>` writes the ticket and prints the next commands; `implement-spec`, `implement`, `implement-plan` and `implement-plan-run` take `--base devcrew/...`. Screen: Implement → New change → "Or fix one of DevCrew's pull requests: its number". "Read it" fills the ticket and sets "Starting from" to the branch. The pull request box says when it is a fix, and a fix's apply command says to run it in a checkout of that branch.
+    - **No prompt changed.** The feedback reaches the spec writer and the implementer as the ticket, fenced as data, so the golden sets are not affected. No new dependency.
+    - **Boundaries.** `src/pr-branch.ts` is listed to start git and to write its own copies. A new rule lets only it fetch or pull (D9's `git fetch` into DevCrew's own folder). open-pr's reasons now name a pull request's branch as a possible base.
+  - **Ran:** 11 new tests.
+    - The two GitHub reads.
+    - Which pull requests are taken, and the ticket.
+    - The copy: fetched into DevCrew's folder; the target byte for byte unchanged and never given the pull request's commit; refreshed when the branch moves; a separate copy for another folder; clear refusals.
+    - open-pr for a fix.
+    - The fetch rule.
+    - One screen test end to end, with a fake model and a local "GitHub": read (and every refusal) → ticket → a spec drafted on the branch from DevCrew's copy (its file list shows the branch's new file; the planted comment fenced in the ticket, never in the system prompt) → implement on top of the branch (ready) → a new `-fix` branch, a draft into the pull request's branch, which is not pushed to.
+
+    Each of 11 deliberate breaks failed its test. `npm run typecheck` clean, `npm test` 253/253. In Chromium: the new row, no page errors.
+  - **Not run for real yet:**
+    - There is no clone of yemeni-breeze on this machine, and `gh` is not installed, so open-pr cannot run here.
+    - A shallow target: the copy keeps its shallow file, but a fetch into it is untested.
+    - GitHub's real answers for `pulls/N` and `actions/runs/N/jobs`: the code is built to the documented shapes.
+  - **For Abdulrahman's machine** (reading is $0; the spec about $0.05; implement about $0.20 to $0.85):
+    1. Clone yemeni-breeze, `index` it (free), install `gh` and run `gh auth login`.
+    2. Leave a review comment on #19 or #20, or have a failed check there.
+    3. Run:
+       - `node src/cli.ts pr-fix <clone> --pr 19 --out pr19.txt --name yemeni-breeze`
+       - `node src/cli.ts implement-spec <clone> --base <the branch it prints> --ticket pr19.txt --out pr19-spec.json --name yemeni-breeze`, then edit the spec and delete its draft line
+       - `node src/cli.ts implement <clone> --base <the branch> --spec pr19-spec.json --name yemeni-breeze`
+       - `node src/cli.ts open-pr <the proposal folder>`, and type yes
+
+    Done when the draft fix pull request goes into #19's branch.
+  - Spent this run: $0.
 - [ ] 4.4 **Writing back to GitHub** (decision D6, blocked until approved). For example, a comment that links the proposal. Nothing is built unless D6 is approved.
 
 **Stage 5: memory and measurement.**

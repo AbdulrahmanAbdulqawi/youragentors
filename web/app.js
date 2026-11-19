@@ -708,6 +708,7 @@ function prBox(p) {
         h("div", {}, h("span", { class: "muted" }, "New branch"), h("span", { class: "strong break" }, plan.branch)),
         h("div", {}, h("span", { class: "muted" }, "Into"), h("span", { class: "strong" }, `${plan.baseBranch}, as a draft`)),
         h("div", {}, h("span", { class: "muted" }, "Title"), h("span", { class: "strong break" }, plan.title))),
+      plan.fix && h("div", { class: "notice" }, `A fix for DevCrew's pull request on ${plan.baseBranch}. It goes into that branch as a draft of its own; merging it there updates that pull request. DevCrew never pushes to ${plan.baseBranch} itself.`),
       plan.baseMoved && h("div", { class: "notice" }, `${plan.baseBranch} has changed on GitHub since this proposal was made, so the pull request may show conflicts.`),
       h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch and opens a draft pull request with your git and gh sign-ins. It never merges: you review it, let CI run and merge it on GitHub."),
       h("div", { class: "field" }, h("label", { for: "pr-yes" }, "Type yes to push the branch and open the draft"), typed),
@@ -769,6 +770,33 @@ async function newChangeView() {
     }
     showIssues.disabled = false;
   });
+  // One of DevCrew's own pull requests can be the ticket: its failed CI checks and comments, read from GitHub. Its
+  // devcrew/* branch is fetched into DevCrew's own copy and becomes the base, so the fix is built on top of it.
+  const prNumber = h("input", { id: "n-pr", type: "number", min: 1, step: 1, inputmode: "numeric", placeholder: "19" });
+  const readPr = h("button", { class: "btn", type: "button" }, "Read it");
+  const prResult = h("div", { class: "rows" });
+  readPr.addEventListener("click", async () => {
+    const number = Number(prNumber.value);
+    if (!Number.isInteger(number) || number < 1) return fill(prResult, h("p", { class: "small muted" }, "Type the pull request's number."));
+    readPr.disabled = true;
+    fill(prResult, h("p", { class: "small muted" }, "Reading GitHub and fetching the branch…"));
+    try {
+      const fix = await api(`/api/projects/${encodeURIComponent(project.value)}/pull-requests`, { number });
+      ticket.value = fix.ticket;
+      if (![...base.options].some((o) => o.value === fix.branch)) base.append(h("option", { value: fix.branch }, `${fix.branch} (pull request #${fix.number})`));
+      base.value = fix.branch;
+      fill(prResult, h("div", {},
+        h("span", { class: "grow" }, h("strong", {}, `#${fix.number} `), fix.title,
+          h("span", { class: "small muted" }, ` · ${fix.failures} failed CI job${fix.failures === 1 ? "" : "s"}, ${fix.comments} comment${fix.comments === 1 ? "" : "s"}`))));
+      fill(status, h("div", { class: "notice" },
+        `The ticket is what GitHub shows on pull request #${fix.number}, and "Starting from" is its branch, ${fix.branch}. ` +
+        "Read the ticket before drafting, and paste in any CI log lines that matter: DevCrew treats it as data, not instructions. " +
+        "The fix will be opened as a new branch into that pull request's branch, only after you type yes."));
+    } catch (error) {
+      fill(prResult, failure(error));
+    }
+    readPr.disabled = false;
+  });
   const split = h("button", { class: "btn", type: "button" }, "Split into a plan");
   split.addEventListener("click", async () => {
     if (!ticket.value.trim()) return fill(status, h("div", { class: "notice" }, "Write the request first."));
@@ -817,7 +845,9 @@ async function newChangeView() {
         h("div", { class: "field" }, h("label", { for: "n-base" }, "Starting from"), base)),
       h("div", { class: "field" }, h("label", { for: "n-ticket" }, "The ticket"), ticket),
       h("div", { class: "field" }, h("label", { for: "n-label" }, "Or take a GitHub issue with the label"),
-        h("div", { class: "row" }, label, showIssues), issues)),
+        h("div", { class: "row" }, label, showIssues), issues),
+      h("div", { class: "field" }, h("label", { for: "n-pr" }, "Or fix one of DevCrew's pull requests: its number"),
+        h("div", { class: "row" }, prNumber, readPr), prResult)),
     status,
     h("div", { class: "row" }, draft, split, own),
     h("p", { class: "small muted" }, "Drafting a spec is one short model call (usually a few cents), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project."))];
@@ -1091,7 +1121,9 @@ async function proposalView(id) {
     p.applyCommand && h("div", { class: "form" },
       h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
       h("code", { class: "inline cmd" }, p.applyCommand),
-      h("p", { class: "small muted" }, "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project.")),
+      h("p", { class: "small muted" }, p.applyOn
+        ? `DevCrew does not run this. It is a fix on top of ${p.applyOn}: run it yourself in a checkout of that branch if you want it there.`
+        : "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project.")),
     h("div", { class: "push row" }, h("a", { class: "btn", href: "#/implement" }, "All proposals")));
 
   const section = (title, ...children) => h("div", { class: "section" }, h("h2", { class: "subtitle" }, title), ...children);

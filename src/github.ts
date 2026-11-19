@@ -1,6 +1,7 @@
 // Reading GitHub (v3, item 4.1, decision D5): a small client for the REST
-// API that only reads. It lists issues by label, failed CI runs, and a pull
-// request's comments. It sends only GET requests (one function makes every
+// API that only reads. It lists issues by label, failed CI runs (and, for
+// item 4.3, a run's failed jobs and steps), and reads a pull request and its
+// comments. It sends only GET requests (one function makes every
 // request, with the method fixed), with a fine-grained, read-only token from
 // config when one is set. The token goes only into the Authorization header
 // of requests to the configured API host; it is never logged or put in an
@@ -61,10 +62,35 @@ export interface Comment {
   createdAt: string;
 }
 
+export interface PullRequest {
+  number: number;
+  title: string;
+  /** "open" or "closed" (a merged pull request is closed too). */
+  state: string;
+  draft: boolean;
+  author: string;
+  /** The branch the change is on, the commit it is at, and the repository that branch is in ("owner/repo"). */
+  headBranch: string;
+  headCommit: string;
+  headRepo: string;
+  /** The branch it goes into. */
+  baseBranch: string;
+  url: string;
+}
+
+/** A job of a CI run that failed, with the steps in it that failed. */
+export interface FailedJob {
+  name: string;
+  steps: string[];
+  url: string;
+}
+
 export interface GitHubReader {
   issuesWithLabel(owner: string, repo: string, label: string): Promise<Issue[]>;
   failedRuns(owner: string, repo: string, branch?: string): Promise<FailedRun[]>;
   pullRequestComments(owner: string, repo: string, number: number): Promise<Comment[]>;
+  pullRequest(owner: string, repo: string, number: number): Promise<PullRequest>;
+  failedJobs(owner: string, repo: string, runId: number): Promise<FailedJob[]>;
 }
 
 type Fetch = (url: string, init: { method: "GET"; headers: Record<string, string>; signal: AbortSignal }) => Promise<Response>;
@@ -145,6 +171,10 @@ export function createGitHubReader(
 
   const repoPath = (owner: string, repo: string) => `/repos/${checkName("owner", owner)}/${checkName("repository", repo)}`;
   const login = (user: unknown) => String((user as { login?: unknown } | null)?.login ?? "unknown");
+  const checkNumber = (what: string, n: number) => {
+    if (!Number.isSafeInteger(n) || n < 1) throw new GitHubError(`${n} is not a ${what} number.`);
+    return n;
+  };
 
   return {
     async issuesWithLabel(owner, repo, label) {
@@ -199,6 +229,39 @@ export function createGitHubReader(
         })),
       ];
       return all.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    },
+
+    async pullRequest(owner, repo, number) {
+      const path = `${repoPath(owner, repo)}/pulls/${checkNumber("pull request", number)}`;
+      const { data } = await get(new URL(`${api.pathname.replace(/\/+$/, "")}${path}`, origin).toString());
+      const pr = (data ?? {}) as Record<string, unknown>;
+      const head = (pr.head ?? {}) as { ref?: unknown; sha?: unknown; repo?: { full_name?: unknown } | null };
+      const base = (pr.base ?? {}) as { ref?: unknown };
+      return {
+        number: Number(pr.number),
+        title: String(pr.title ?? ""),
+        state: String(pr.state ?? ""),
+        draft: pr.draft === true,
+        author: login(pr.user),
+        headBranch: String(head.ref ?? ""),
+        headCommit: String(head.sha ?? ""),
+        // A fork that was deleted has no head repository.
+        headRepo: String(head.repo?.full_name ?? ""),
+        baseBranch: String(base.ref ?? ""),
+        url: String(pr.html_url ?? ""),
+      };
+    },
+
+    async failedJobs(owner, repo, runId) {
+      const path = `${repoPath(owner, repo)}/actions/runs/${checkNumber("CI run", runId)}/jobs`;
+      const jobs = await list(path, { filter: "latest" }, (d) => (d as { jobs?: unknown[] }).jobs ?? []);
+      return jobs
+        .filter((j) => j.conclusion === "failure")
+        .map((j) => ({
+          name: String(j.name ?? ""),
+          steps: ((j.steps as Record<string, unknown>[] | undefined) ?? []).filter((s) => s.conclusion === "failure").map((s) => String(s.name ?? "")),
+          url: String(j.html_url ?? ""),
+        }));
     },
   };
 }

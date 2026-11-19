@@ -40,6 +40,8 @@ import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
+import { PrBranchError, type PrBranchOptions, repoForBase } from "./pr-branch.ts";
+import { PrFixError, preparePrFix } from "./pr-fix.ts";
 import type { ReviewTracer } from "./trace.ts";
 
 
@@ -62,6 +64,8 @@ export interface WebDeps {
   sandboxRun?: (request: SandboxRequest) => Promise<SandboxResult>;
   /** Reads GitHub (read-only); tests give a fake. Defaults to src/github.ts with config.github. */
   github?: GitHubReader;
+  /** Where DevCrew keeps its copies of its pull requests' branches (item 4.3); tests give their own folder and a local "GitHub". */
+  prBranches?: PrBranchOptions;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -305,6 +309,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
     return found.rows[0];
   }
 
+  /** The repository to read at `base`: the project's folder, or DevCrew's copy when the base is a devcrew/* branch (item 4.3). */
+  const readAt = (root: string, base: string): Promise<string> => repoForBase(root, base, deps.prBranches);
+
   async function reviewRow(id: string): Promise<ReviewRow> {
     if (!/^\d{1,15}$/.test(id)) throw new HttpError(404, "There is no such review.");
     const found = await db.query(
@@ -476,6 +483,39 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           return { repository: `${repo.owner}/${repo.repo}`, label, issues: await issuesForIntake(github, repo, label) };
         } catch (error) {
           if (error instanceof GitHubError) throw new HttpError(502, error.message);
+          throw error;
+        }
+      },
+    },
+    {
+      // One of DevCrew's own pull requests: its failed checks and comments as the ticket of a fix, and its branch
+      // fetched into DevCrew's own copy (item 4.3, decision D9). Reads GitHub; writes nothing there. A POST, so only
+      // this page can make DevCrew fetch.
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/pull-requests$/,
+      run: async (match, request) => {
+        const { root } = await project(decodeURIComponent(match[1]!));
+        const body = await readJson(request);
+        const number = body.number;
+        if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) {
+          throw new HttpError(400, "Give the pull request's number.");
+        }
+        try {
+          const fix = await preparePrFix(deps.github ?? createGitHubReader(config.github), root, number, deps.prBranches);
+          return {
+            repository: fix.repository,
+            number: fix.number,
+            title: fix.title,
+            url: fix.url,
+            branch: fix.branch,
+            commit: fix.commit,
+            failures: fix.failures,
+            comments: fix.comments,
+            ticket: fix.ticket,
+          };
+        } catch (error) {
+          if (error instanceof GitHubError) throw new HttpError(502, error.message);
+          if (error instanceof PrFixError || error instanceof PrBranchError) throw new HttpError(400, error.message);
           throw error;
         }
       },
@@ -660,8 +700,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       run: async (_match, request) => {
         const body = await readJson(request);
         const ticket = longText(body, "ticket", 4000);
-        const { name, root } = await project(text(body, "project"));
+        const { name, root: projectRoot } = await project(text(body, "project"));
         const base = ref(body, "base");
+        const root = await readAt(projectRoot, base);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a ticket over the budget is refused with nothing spent.
         const prepared = await prepareSpecWriter({ db, config, toolNames: ["read_file", "search"] }, ticket, root, baseCommit);
@@ -683,8 +724,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       run: async (_match, request) => {
         const body = await readJson(request);
         const ask = longText(body, "request", 8000);
-        const { name, root } = await project(text(body, "project"));
+        const { name, root: projectRoot } = await project(text(body, "project"));
         const base = ref(body, "base");
+        const root = await readAt(projectRoot, base);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a request over the budget is refused with nothing spent.
         const prepared = await preparePlanner({ db, config, toolNames: ["read_file", "search"] }, ask, root, baseCommit);
@@ -711,8 +753,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       pattern: /^\/api\/plans\/run$/,
       run: async (_match, request) => {
         const body = await readJson(request);
-        const { name, root } = await project(text(body, "project"));
+        const { name, root: projectRoot } = await project(text(body, "project"));
         const base = ref(body, "base");
+        const root = await readAt(projectRoot, base);
         await resolveCommit(root, base);
         if (!Array.isArray(body.specs) || body.specs.length === 0 || body.specs.length > MAX_PLAN_SPECS) {
           throw new HttpError(400, `Send between 1 and ${MAX_PLAN_SPECS} approved specs.`);
@@ -816,6 +859,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           remoteUrl: plan.remoteUrl,
           branch: plan.branch,
           baseBranch: plan.baseBranch,
+          fix: plan.fix,
           files: plan.files,
           title: plan.title,
           baseMoved: plan.remoteBaseCommit !== plan.baseCommit,
@@ -849,7 +893,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
   async function implementPlan(body: Record<string, unknown>) {
     const spec = approvedSpec(body);
     const { name, root } = await project(text(body, "project"));
-    const planned = await planImplement({ db, config, searchAvailable: true }, root, ref(body, "base"), spec);
+    const base = ref(body, "base");
+    const planned = await planImplement({ db, config, searchAvailable: true }, await readAt(root, base), base, spec);
     return { spec, name, planned };
   }
 
@@ -893,7 +938,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         error instanceof ProposalNotFound ||
         error instanceof OpenPrError ||
         error instanceof SpecError ||
-        error instanceof SandboxError;
+        error instanceof SandboxError ||
+        error instanceof PrBranchError;
       const status = error instanceof HttpError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });

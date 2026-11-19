@@ -40,6 +40,10 @@ test("labels are plain text only; anything else is refused before GitHub is aske
     issuesWithLabel: async (o, r, l) => (calls.push(`${o}/${r}?${l}`), [issue(), issue({ number: 13, title: "Second" })]),
     failedRuns: async () => [],
     pullRequestComments: async () => [],
+    pullRequest: async () => {
+      throw new Error("not used here");
+    },
+    failedJobs: async () => [],
   };
   await assert.rejects(issuesForIntake(github, repo, "a&b"), /not a label/);
   assert.deepEqual(calls, []);

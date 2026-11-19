@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { branchName, OpenPrError, openPr, parseGitHubRemote, planOpenPr, type Runner, runProgram } from "./open-pr.ts";
+import { branchName, describePlan, fixBranchName, OpenPrError, openPr, parseGitHubRemote, planOpenPr, type Runner, runProgram } from "./open-pr.ts";
 
 const GITHUB_URL = "https://github.com/acme/shop.git";
 const NOW = new Date("2026-11-18T11:30:00Z");
@@ -149,6 +149,45 @@ test("a ready proposal is pushed as a new branch and opened as a draft, after ye
     assert.ok(!input!.includes("5c4a7c4"), "not the scratch commit the reviewers read");
 
     assert.deepEqual(snapshot(w.target), before, "the local target, .git included, is unchanged");
+  } finally {
+    rmSync(w.root, { recursive: true, force: true });
+  }
+});
+
+test("a fix for a devcrew/* pull request is a new -fix branch, a draft into that branch, which is never pushed to (decision D9)", async () => {
+  assert.equal(fixBranchName("devcrew/raise-a-to-2-20261118-0900", NOW), "devcrew/raise-a-to-2-fix-20261118-1130");
+  assert.equal(fixBranchName("devcrew/raise-a-to-2-fix-20261118-1000", NOW), "devcrew/raise-a-to-2-fix-20261118-1130", "a fix of a fix keeps the first words");
+  // Cut at 36 characters, like branchName cuts a goal at 40, so "-fix-" and the time always fit.
+  assert.equal(fixBranchName(`devcrew/${"long-words-".repeat(8)}20261118-0900`, NOW), "devcrew/long-words-long-words-long-words-lon-fix-20261118-1130");
+  const w = makeWorld();
+  try {
+    // DevCrew's pull request branch on "GitHub", at the proposal's base.
+    const prBranch = "devcrew/raise-a-20261118-0900";
+    git(w.target, "push", "-q", w.bare, `main:refs/heads/${prBranch}`);
+    const resultFile = path.join(w.proposal, "result.json");
+    writeFileSync(resultFile, JSON.stringify({ ...JSON.parse(readFileSync(resultFile, "utf8")), base: prBranch }));
+
+    const plan = await planOpenPr(w.proposal, { run: w.run, now: NOW });
+    assert.equal(plan.fix, true);
+    assert.equal(plan.baseBranch, prBranch);
+    assert.equal(plan.branch, "devcrew/raise-a-fix-20261118-1130");
+    assert.match(plan.body, /A fix for DevCrew's pull request on `devcrew\/raise-a-20261118-0900`\.\*\* It goes into that branch/);
+    assert.match(describePlan(plan), /Into: +devcrew\/raise-a-20261118-0900, as a DRAFT pull request[\s\S]*A fix for DevCrew's pull request/);
+
+    const opened = await openPr(plan, { run: w.run, confirm: async () => true });
+    assert.equal(git(w.bare, "rev-parse", prBranch).trim(), w.base, "the pull request's own branch is not pushed to");
+    assert.equal(git(w.bare, "rev-parse", `${plan.branch}^`).trim(), w.base, "the fix is one commit on top of it");
+    assert.equal(git(w.bare, "rev-parse", plan.branch).trim(), opened!.commit);
+    const { args } = w.gh[0]!;
+    assert.deepEqual([args[args.indexOf("--base") + 1], args[args.indexOf("--head") + 1]], [prBranch, plan.branch]);
+    assert.ok(args.includes("--draft"));
+
+    // A plain proposal on main is not a fix.
+    writeFileSync(resultFile, JSON.stringify({ ...JSON.parse(readFileSync(resultFile, "utf8")), base: "main" }));
+    rmSync(path.join(w.proposal, "pr.json"), { force: true });
+    const plain = await planOpenPr(w.proposal, { run: w.run, now: NOW });
+    assert.equal(plain.fix, false);
+    assert.doesNotMatch(plain.body, /A fix for DevCrew's pull request/);
   } finally {
     rmSync(w.root, { recursive: true, force: true });
   }

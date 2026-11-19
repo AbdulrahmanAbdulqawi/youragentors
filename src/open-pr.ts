@@ -8,6 +8,11 @@
 // GitHub, after CI and their own review. src/boundaries.test.ts fails if any
 // other file pushes or opens a pull request, or if any file merges or forces.
 //
+// A proposal whose base is a devcrew/* branch is a fix for one of DevCrew's
+// own pull requests (v3, item 4.3, decision D9 option (a)): it is pushed as a
+// new devcrew/...-fix-... branch and opened as a draft into that devcrew/*
+// branch, for a person to merge there. The original branch is never pushed to.
+//
 // It uses the person's own git and gh sign-ins; DevCrew holds no GitHub token.
 // The local target repository is still only read.
 
@@ -47,16 +52,30 @@ export function parseGitHubRemote(url: string): GitHubRepo {
   return { owner: match[1]!, repo: match[2]! };
 }
 
-/** devcrew/<words of the goal>-<UTC date and time>, safe as a git branch name. */
-export function branchName(goal: string, now: Date): string {
-  const slug = goal
+const slugOf = (words: string, max: number): string =>
+  words
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 40)
+    .slice(0, max)
     .replace(/-+$/, "");
-  const stamp = now.toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
-  return `${BRANCH_PREFIX}${slug || "change"}-${stamp}`;
+
+/** YYYYMMDD-HHMM in UTC. */
+const stampOf = (now: Date): string => now.toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+
+/** devcrew/<words of the goal>-<UTC date and time>, safe as a git branch name. */
+export function branchName(goal: string, now: Date): string {
+  return `${BRANCH_PREFIX}${slugOf(goal, 40) || "change"}-${stampOf(now)}`;
+}
+
+/**
+ * devcrew/<the pull request branch's words>-fix-<UTC date and time>: the new
+ * branch of a fix for one of DevCrew's pull requests (decision D9). A fix of a
+ * fix keeps the first branch's words.
+ */
+export function fixBranchName(prBranch: string, now: Date): string {
+  const words = prBranch.slice(BRANCH_PREFIX.length).replace(/(?:-fix)?-\d{8}-\d{4}$/, "");
+  return `${BRANCH_PREFIX}${slugOf(words, 36) || "change"}-fix-${stampOf(now)}`;
 }
 
 /** Runs a program without a shell; open-pr's git and gh calls go through here, so tests can fake them. */
@@ -86,6 +105,8 @@ export interface PrPlan {
   github: GitHubRepo;
   /** The branch the pull request goes into: the base the proposal was made from. */
   baseBranch: string;
+  /** True when the base is a devcrew/* branch: this is a fix for that pull request, merged into its branch (decision D9). */
+  fix: boolean;
   /** The commit the proposal was made from. */
   baseCommit: string;
   /** Where the base branch is on GitHub now; differs from baseCommit when it has moved on. */
@@ -118,10 +139,20 @@ async function readProposalFile(dir: string, name: string): Promise<string> {
 }
 
 /** The pull request's description: the result, what the implementer did, the review, and what a person still checks. */
-function prBody(result: SavedResult, spec: { goal: string; forYou?: string[] }, handoff: string, review: string, folder: string): string {
+function prBody(
+  result: SavedResult,
+  spec: { goal: string; forYou?: string[] },
+  handoff: string,
+  review: string,
+  folder: string,
+  fixOf?: string,
+): string {
   const forYou = (spec.forYou ?? []).map((item) => `- [ ] ${item}`).join("\n");
   return [
     "> Draft opened by DevCrew from a proposal a person read and approved. Nothing here is merged: review it, let CI run, and merge it yourself.",
+    ...(fixOf
+      ? ["", `> **A fix for DevCrew's pull request on \`${fixOf}\`.** It goes into that branch: merging it updates that pull request. DevCrew never pushes to \`${fixOf}\` itself.`]
+      : []),
     "",
     `**Goal:** ${spec.goal}`,
     "",
@@ -180,7 +211,9 @@ export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?
     throw new OpenPrError(`"${baseBranch}" is not a branch on ${github.owner}/${github.repo}, so a pull request cannot go into it.`);
   }
 
-  const branch = branchName(spec.goal, deps.now ?? new Date());
+  // A base on devcrew/ is one of DevCrew's pull requests: this is a fix for it, on a new branch of its own (decision D9).
+  const fix = baseBranch.startsWith(BRANCH_PREFIX);
+  const branch = fix ? fixBranchName(baseBranch, deps.now ?? new Date()) : branchName(spec.goal, deps.now ?? new Date());
   if (branch === baseBranch || !branch.startsWith(BRANCH_PREFIX)) throw new OpenPrError(`Refusing to push to "${branch}".`);
   if ((await runner("git", ["ls-remote", "--heads", remoteUrl, `refs/heads/${branch}`])).trim() !== "") {
     throw new OpenPrError(`The branch ${branch} already exists on ${github.owner}/${github.repo}; open-pr only pushes new branches.`);
@@ -196,12 +229,13 @@ export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?
     remoteUrl,
     github,
     baseBranch,
+    fix,
     baseCommit,
     remoteBaseCommit,
     branch,
     files,
     title,
-    body: prBody(result, spec, handoff, review, dir),
+    body: prBody(result, spec, handoff, review, dir, fix ? baseBranch : undefined),
     patch,
     reviewedCommit: typeof result.review?.change?.headCommit === "string" ? result.review.change.headCommit : undefined,
   };
@@ -216,7 +250,8 @@ export function describePlan(plan: PrPlan): string {
   return [
     `Repository: ${plan.github.owner}/${plan.github.repo} (${plan.remoteUrl})`,
     `New branch:  ${plan.branch}  (pushed new, never forced)`,
-    `Into:        ${plan.baseBranch}, as a DRAFT pull request; DevCrew never merges it`,
+    `Into:        ${plan.baseBranch}, as a DRAFT pull request; DevCrew never merges it` +
+      (plan.fix ? `\n  A fix for DevCrew's pull request on ${plan.baseBranch}: merging it there updates that pull request.` : ""),
     `Built from:  ${plan.baseCommit.slice(0, 7)} + change.patch from ${path.basename(plan.proposalDir)}`,
     `Files:       ${plan.files.join(", ")}`,
     `Title:       ${plan.title}`,

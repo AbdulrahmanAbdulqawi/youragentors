@@ -117,6 +117,46 @@ test("a pull request's comments: the conversation and the review comments, in ti
   assert.deepEqual(seen.map((r) => new URL(r.url, "http://x").pathname).sort(), ["/repos/acme/shop/issues/9/comments", "/repos/acme/shop/pulls/9/comments"]);
 });
 
+test("a pull request: its branch, commit and the repository the branch is in (item 4.3)", async () => {
+  seen.length = 0;
+  answer = () => ({
+    body: {
+      number: 12, title: "Raise a", state: "open", draft: true, user: { login: "abdul" }, html_url: "https://github.com/acme/shop/pull/12",
+      head: { ref: "devcrew/raise-a-20261118-0900", sha: "abc123", repo: { full_name: "acme/shop" } }, base: { ref: "main" },
+    },
+  });
+  assert.deepEqual(await reader().pullRequest("acme", "shop", 12), {
+    number: 12, title: "Raise a", state: "open", draft: true, author: "abdul", headBranch: "devcrew/raise-a-20261118-0900",
+    headCommit: "abc123", headRepo: "acme/shop", baseBranch: "main", url: "https://github.com/acme/shop/pull/12",
+  });
+  assert.equal(new URL(seen[0]!.url, "http://x").pathname, "/repos/acme/shop/pulls/12");
+  assert.equal(seen[0]!.auth, `Bearer ${TOKEN}`);
+  // A fork that was deleted has no head repository: an empty name, which item 4.3 refuses.
+  answer = () => ({ body: { number: 13, head: { ref: "devcrew/x", sha: "s", repo: null }, base: { ref: "main" } } });
+  assert.equal((await reader().pullRequest("acme", "shop", 13)).headRepo, "");
+});
+
+test("a CI run's failed jobs: only the failed ones, each with its failed steps", async () => {
+  seen.length = 0;
+  answer = () => ({
+    body: {
+      total_count: 3,
+      jobs: [
+        { name: "lint", conclusion: "success", html_url: "j1", steps: [{ name: "Run lint", conclusion: "success" }] },
+        { name: "test", conclusion: "failure", html_url: "j2", steps: [{ name: "Set up", conclusion: "success" }, { name: "Run node --test", conclusion: "failure" }] },
+        { name: "build", conclusion: "failure", html_url: "j3" },
+      ],
+    },
+  });
+  assert.deepEqual(await reader().failedJobs("acme", "shop", 501), [
+    { name: "test", steps: ["Run node --test"], url: "j2" },
+    { name: "build", steps: [], url: "j3" },
+  ]);
+  const url = new URL(seen[0]!.url, "http://x");
+  assert.equal(url.pathname, "/repos/acme/shop/actions/runs/501/jobs");
+  assert.equal(url.searchParams.get("filter"), "latest");
+});
+
 test("failures say what to do, never carry the token, and bad names are refused before any request", async () => {
   for (const [status, headers, message] of [
     [401, {}, /the token was refused: check DEVCREW_GITHUB_TOKEN/],
@@ -139,6 +179,9 @@ test("failures say what to do, never carry the token, and bad names are refused 
     await assert.rejects(reader().issuesWithLabel(owner!, repo!, "devcrew"), GitHubError);
   }
   await assert.rejects(reader().pullRequestComments("acme", "shop", 0), /not a pull request number/);
+  await assert.rejects(reader().pullRequest("acme", "shop", 1.5), /not a pull request number/);
+  await assert.rejects(reader().pullRequest("acme/x", "shop", 1), GitHubError);
+  await assert.rejects(reader().failedJobs("acme", "shop", -1), /not a CI run number/);
   await assert.rejects(reader().issuesWithLabel("acme", "shop", " "), /A label is/);
   assert.equal(seen.length, 0, "nothing was sent");
 
