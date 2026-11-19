@@ -438,20 +438,31 @@ async function doneView(id, loaded) {
   const review = loaded ?? (await api(`/api/reviews/${id}`));
   const all = items(review);
   const open = all.filter((item) => !review.decisions[`${item.file}:${item.line}`]).length;
-  const side = h("section", { class: "side wide" },
-    h("div", {},
-      h("div", { class: "kicker" }, `${review.project} · ${review.head}`),
-      h("h1", { class: "display" }, all.length === 0 ? headline(review) : open === 0 ? "All decided." : `${open} still to decide.`),
-      h("p", { class: "lede" }, all.length === 0
-        ? `The reviewers read ${plural(review.files, "file")} and raised nothing. It took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`
-        : "Here is what you chose. Open any of them to change your mind.")),
-    h("div", { class: "list" }, all.map((item, i) => {
-      const choice = CHOICE[review.decisions[`${item.file}:${item.line}`]];
-      return h("a", { href: `#/review/${id}/item/${i}` },
-        h("span", { class: "grow" }, h("span", { class: "t" }, item.title), h("span", { class: "d" }, item.tag.label)),
-        h("span", { class: `tag ${choice?.tone ?? ""}` }, choice?.label ?? "Not decided"));
-    })),
-    h("div", { class: "push row" },
+  // The decisions are the point of this page, so they take the wide column; the reviewers and facts sit beside them.
+  const side = h("section", { class: "side stack after" },
+    h("div", { class: "card" },
+      h("h2", { class: "card-title" }, "The three reviewers"),
+      reviewerRows(review)),
+    h("div", { class: "facts" },
+      h("div", {}, h("div", { class: "k" }, "Size"), h("div", { class: "v" }, plural(review.files, "file"))),
+      h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(review.costUsd))),
+      h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(review.durationMs)))),
+    !review.ok && h("div", { class: "notice bad" }, "A reviewer did not finish, so this review is incomplete."));
+  const main = h("section", { class: "main" },
+    h("div", { class: "kicker" }, `${review.project} · ${review.head}`),
+    h("div", { class: "card big" },
+      h("div", {},
+        h("h1", { class: "display" }, all.length === 0 ? headline(review) : open === 0 ? "All decided." : `${open} still to decide.`),
+        h("p", { class: "lede" }, all.length === 0
+          ? `The reviewers read ${plural(review.files, "file")} and raised nothing. It took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`
+          : "Here is what you chose. Open any of them to change your mind.")),
+      all.length > 0 && h("div", { class: "list" }, all.map((item, i) => {
+        const choice = CHOICE[review.decisions[`${item.file}:${item.line}`]];
+        return h("a", { href: `#/review/${id}/item/${i}` },
+          h("span", { class: "grow" }, h("span", { class: "t" }, item.title), h("span", { class: "d" }, item.tag.label)),
+          h("span", { class: `tag ${choice?.tone ?? ""}` }, choice?.label ?? "Not decided"));
+      }))),
+    h("div", { class: "row" },
       h("a", { class: "btn primary", href: "#/review" }, "Review another change"),
       h("button", {
         class: "btn",
@@ -463,14 +474,6 @@ async function doneView(id, loaded) {
           URL.revokeObjectURL(link.href);
         },
       }, "Download the review")));
-  const main = h("section", { class: "main" },
-    h("h2", { class: "title" }, "The three reviewers"),
-    reviewerRows(review),
-    h("div", { class: "facts" },
-      h("div", {}, h("div", { class: "k" }, "Size"), h("div", { class: "v" }, plural(review.files, "file"))),
-      h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(review.costUsd))),
-      h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(review.durationMs)))),
-    !review.ok && h("div", { class: "notice bad" }, "A reviewer did not finish, so this review is incomplete."));
   return [side, main];
 }
 

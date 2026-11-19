@@ -422,13 +422,16 @@ button, select, input, textarea { font: inherit; color: inherit; }
   max-width: 760px;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
-  gap: 1px;
   border: 1px solid var(--line);
   border-radius: 10px;
   overflow: hidden;
-  background: var(--line);
+  background: var(--sunk);
 }
-.facts > div { padding: 12px 14px; background: var(--sunk); min-width: 0; }
+/* Lines drawn by each box, so a short last row leaves no grey gap. */
+.facts > div { padding: 12px 14px; background: var(--sunk); min-width: 0; box-shadow: 1px 0 0 var(--line), 0 1px 0 var(--line); }
+.side .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* When the columns stack, a side that only supports the page goes under the main content. */
+@media (max-width: 1000px) { .side.after { order: 1; } }
 .facts .k { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
 .facts .v { margin-top: 2px; font-family: var(--mono); font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .notice { max-width: 760px; padding: 14px 16px; border: 1px solid transparent; border-radius: 10px; background: var(--warn-bg); color: var(--text); font-weight: 500; }
@@ -535,8 +538,9 @@ code.inline {
 }
 .list a, .list button.item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 8px 18px;
   min-height: 72px;
   padding: 14px 20px;
   border: 0;
@@ -550,12 +554,26 @@ code.inline {
 }
 .list > :first-child { border-top: 0; }
 .list a:hover, .list button.item:hover { background: var(--active); color: var(--text); }
-.list .grow { flex: 1 1 auto; min-width: 0; }
+.list .grow { flex: 1 1 220px; min-width: 0; }
 .list .t { display: block; font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .list .d { display: block; font-size: 13px; color: var(--muted); }
 .list .cost { flex: 0 0 70px; text-align: right; font-family: var(--mono); font-size: 13px; color: var(--text-2); }
 .list .state, .rows .state { flex: 0 0 auto; white-space: nowrap; }
 .rows .state { font-family: var(--mono); font-size: 12px; }
+/* A list inside a card: a sunken box, each row ending in a small arrow. */
+.card .list { background: var(--sunk); box-shadow: none; border-radius: 12px; }
+.card .list a::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(-45deg);
+}
+/* A quiet heading at the top of a card: "The three reviewers". */
+.card > .card-title { font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--muted); }
 /* Inside a card the rows need no line above the first or space under the last. */
 .card > .rows > :first-child { border-top: 0; padding-top: 0; }
 .card > .rows > :last-child { padding-bottom: 0; }
