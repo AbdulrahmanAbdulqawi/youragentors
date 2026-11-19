@@ -425,7 +425,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .card.check .field input, .card.check .field select { height: 42px; }
 .quote { padding: 14px 16px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--sunk); color: var(--text-2); overflow-wrap: anywhere; }
 /* In the column, a field is as tall as its content; flex-basis would make it 240px tall. */
-.form > .field { flex: none; }
+.form > .field, .card > .field { flex: none; }
 .pair { display: flex; flex-wrap: wrap; gap: 16px; }
 
 /* Facts: small boxes in a grid, a mono label over a mono value. */
@@ -597,6 +597,10 @@ code.inline {
 /* ---------------------------------------------------------------- projects and proposals */
 
 .tests { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line-2); }
+/* A project card: the name and its state stacked, the buttons on the right. */
+.card.project { padding: 24px 26px; gap: 18px; }
+.card.project .grow { display: flex; flex-direction: column; gap: 4px; }
+.card.project h2 { font-size: 22px; line-height: 1.2; }
 .section { display: flex; flex-direction: column; gap: 12px; max-width: 900px; min-width: 0; overflow-wrap: anywhere; }
 .main > .section {
   max-width: none;

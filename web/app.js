@@ -533,16 +533,17 @@ async function projectsView() {
   };
 
   const path = h("input", { id: "p-path", type: "text", placeholder: "C:\\code\\my-project", autocomplete: "off" });
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("h1", { class: "display" }, "Your projects."),
       h("p", { class: "lede" }, "DevCrew reads each project once, so reviewers can look things up.")),
-    h("div", { class: "rows" },
-      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Refresh after big changes"), h("br"), h("span", { class: "small muted" }, "A refresh only re-reads the files that changed. It costs nothing."))),
-      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Read-only"), h("br"), h("span", { class: "small muted" }, "Nothing in your project is ever changed.")))),
-    h("div", { class: "push form" },
+    h("div", { class: "card" },
+      h("div", { class: "rows" },
+        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Refresh after big changes"), h("br"), h("span", { class: "small muted" }, "A refresh only re-reads the files that changed. It costs nothing."))),
+        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Read-only"), h("br"), h("span", { class: "small muted" }, "Nothing in your project is ever changed."))))),
+    h("div", { class: "card" },
       h("div", { class: "field" }, h("label", { for: "p-path" }, "Add a project: its folder on this computer"), path),
-      h("button", { class: "btn", type: "button", disabled: Boolean(busy), onclick: () => run(() => api("/api/projects", { path: path.value })) }, "Add this project")));
+      h("div", {}, h("button", { class: "btn", type: "button", disabled: Boolean(busy), onclick: () => run(() => api("/api/projects", { path: path.value })) }, "Add this project"))));
 
   const cards = projects.map((p) => {
     const state = p.state === "current"
@@ -550,7 +551,7 @@ async function projectsView() {
       : p.state === "stale"
         ? h("span", { class: "state warn" }, `May be out of date · refreshed ${when(p.refreshedAt)}`)
         : h("span", { class: "state bad" }, "The folder cannot be found");
-    return h("article", { class: "card" },
+    return h("article", { class: "card project" },
       h("div", { class: "row" },
         h("div", { class: "grow" }, h("h2", {}, p.name), state),
         h("div", { class: "spacer" }),
@@ -560,13 +561,13 @@ async function projectsView() {
         h("div", {}, h("div", { class: "k" }, "Files read"), h("div", { class: "v" }, p.files.toLocaleString())),
         h("div", {}, h("div", { class: "k" }, "Reviews so far"), h("div", { class: "v" }, String(p.reviews)))),
       testsRow(p),
-      h("div", { class: "small muted" }, p.root));
+      h("div", { class: "kicker" }, p.root));
   });
 
   return [side, h("section", { class: "main" },
     busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, `DevCrew is busy with ${busy.project}. See progress.`)),
     error,
-    cards.length > 0 ? cards : h("p", { class: "body" }, "No projects yet. Add one on the left."))];
+    cards.length > 0 ? cards : h("div", { class: "card" }, h("p", { class: "body" }, "No projects yet. Add one on the left.")))];
 }
 
 // ---------------------------------------------------------------- history
