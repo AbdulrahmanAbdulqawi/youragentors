@@ -848,20 +848,22 @@ function prBox(p) {
 /** Step 1: a project, a base and a ticket. */
 async function newChangeView() {
   const projects = (await api("/api/projects")).filter((p) => p.state !== "missing");
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("h1", { class: "display" }, "Ask for a change."),
       h("p", { class: "lede" }, "Describe what should change. DevCrew drafts a spec that says what done means; you check it before anything is written.")),
-    h("ol", { class: "steps" },
+    h("ol", { class: "steps card" },
       h("li", { class: "on" }, h("span", { class: "n" }, "1"), h("span", {}, h("span", { class: "t" }, "Write the ticket"), h("span", { class: "d" }, "What is wrong, or what is wanted, in plain words."))),
       h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, h("span", { class: "t" }, "Check the spec"), h("span", { class: "d" }, "The goal, the files it may touch and the checks that say it is done."))),
       h("li", {}, h("span", { class: "n" }, "3"), h("span", {}, h("span", { class: "t" }, "Read the proposal"), h("span", { class: "d" }, "Checked against the spec and read by the three reviewers.")))),
-    h("div", { class: "push small muted" }, "Your project is only read. Nothing is applied for you."));
+    h("p", { class: "note lock small muted" }, "Your project is only read. Nothing is applied for you."));
   if (projects.length === 0) {
     return [side, h("section", { class: "main" },
-      h("h2", { class: "title" }, "Add a project first."),
-      h("p", { class: "body" }, "DevCrew needs to read a project once before it can change it."),
-      h("div", {}, h("a", { class: "btn primary big", href: "#/projects" }, "Go to Projects")))];
+      h("span", { class: "caps" }, "New change"),
+      h("div", { class: "card big" },
+        h("h2", { class: "title" }, "Add a project first."),
+        h("p", { class: "body" }, "DevCrew needs to read a project once before it can change it."),
+        h("div", {}, h("a", { class: "btn primary big", href: "#/projects" }, "Go to Projects"))))];
   }
   const project = h("select", { id: "n-project" }, projects.map((p) => h("option", { value: p.name }, p.name)));
   const base = h("select", { id: "n-base" });
@@ -963,16 +965,20 @@ async function newChangeView() {
   });
   loadBranches();
   return [side, h("section", { class: "main" },
-    h("h2", { class: "title" }, "What should change?"),
-    h("div", { class: "form" },
-      h("div", { class: "pair" },
-        h("div", { class: "field" }, h("label", { for: "n-project" }, "Project"), project),
-        h("div", { class: "field" }, h("label", { for: "n-base" }, "Starting from"), base)),
-      h("div", { class: "field" }, h("label", { for: "n-ticket" }, "The ticket"), ticket),
-      h("div", { class: "field" }, h("label", { for: "n-label" }, "Or take a GitHub issue with the label"),
-        h("div", { class: "row" }, label, showIssues), issues),
-      h("div", { class: "field" }, h("label", { for: "n-pr" }, "Or fix one of DevCrew's pull requests: its number"),
-        h("div", { class: "row" }, prNumber, readPr), prResult)),
+    h("span", { class: "caps" }, "New change"),
+    h("div", { class: "card big" },
+      h("h2", { class: "title" }, "What should change?"),
+      h("div", { class: "form" },
+        h("div", { class: "pair" },
+          h("div", { class: "field" }, h("label", { for: "n-project" }, "Project"), project),
+          h("div", { class: "field" }, h("label", { for: "n-base" }, "Starting from"), base)),
+        h("div", { class: "field" }, h("label", { for: "n-ticket" }, "The ticket"), ticket),
+        h("hr", { class: "divider" }),
+        h("div", { class: "pair" },
+          h("div", { class: "field" }, h("label", { for: "n-label" }, "Or take a GitHub issue with the label"),
+            h("div", { class: "row" }, label, showIssues), issues),
+          h("div", { class: "field" }, h("label", { for: "n-pr" }, "Or fix one of DevCrew's pull requests: its number"),
+            h("div", { class: "row" }, prNumber, readPr), prResult)))),
     status,
     h("div", { class: "row" }, draft, split, own),
     h("p", { class: "small muted" }, "Drafting a spec is one short model call (usually a few cents), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project."))];
