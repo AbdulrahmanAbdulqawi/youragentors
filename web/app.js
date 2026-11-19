@@ -584,10 +584,10 @@ async function historyView() {
     h("div", { class: "row" },
       h("h1", { class: "title" }, "History"),
       h("div", { class: "spacer" }),
-      h("span", { class: "muted" }, `${plural(reviews.length, "review")} · ${money(total)} spent on them`)),
+      h("span", { class: "kicker" }, `${plural(reviews.length, "review")} · ${money(total)} spent on them`)),
     reviews.length === 0
-      ? h("p", { class: "body" }, "No reviews yet.")
-      : h("div", { class: "list" }, reviews.map((r) =>
+      ? h("div", { class: "card" }, h("p", { class: "body" }, "No reviews yet."))
+      : h("div", { class: "list history" }, reviews.map((r) =>
           h("a", { href: `#/review/${r.id}/done` },
             h("span", { class: "grow" },
               h("span", { class: "t" }, r.head || "A change"),

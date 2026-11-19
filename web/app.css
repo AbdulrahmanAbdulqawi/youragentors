@@ -568,6 +568,8 @@ code.inline {
 .list .grow { flex: 1 1 220px; min-width: 0; }
 .list .t { display: block; font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .list .d { display: block; font-size: 13px; color: var(--muted); }
+/* In History each row is named by its branch, so the name is in mono. */
+.list.history .t { font-family: var(--mono); font-size: 14px; }
 .list .cost { flex: 0 0 70px; text-align: right; font-family: var(--mono); font-size: 13px; color: var(--text-2); }
 .list .state, .rows .state { flex: 0 0 auto; white-space: nowrap; }
 /* In a list the result is a pill on its own tint, like the design's status chips. */
