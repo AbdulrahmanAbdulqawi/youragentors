@@ -346,13 +346,13 @@ async function decideView(id, wanted) {
   if (all.length === 0 || index === -1) return doneView(id, review);
 
   const main = h("section", { class: "main" });
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("div", { class: "kicker" }, `${review.project} · ${review.head}`),
       h("h1", { class: "display" }, headline(review)),
       h("p", { class: "lede" }, `The review took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`)),
-    reviewerRows(review),
-    h("div", { class: "push row" }, h("a", { class: "btn", href: `#/review/${id}/done` }, "See all decisions")));
+    h("div", { class: "card" }, reviewerRows(review)),
+    h("a", { class: "btn", href: `#/review/${id}/done` }, "See all decisions"));
 
   async function decide(item, choice) {
     await api(`/api/reviews/${id}/decisions`, { file: item.file, line: item.line, choice });
@@ -390,40 +390,43 @@ async function decideView(id, wanted) {
         },
       }, label);
 
-    fill(main, 
+    fill(main,
       h("div", { class: "row" },
-        h("span", { class: "kicker" }, `Problem ${index + 1} of ${all.length}`),
+        h("span", { class: "caps" }, `Problem ${index + 1} of ${all.length}`),
         h("div", { class: "progress", role: "img", "aria-label": `Problem ${index + 1} of ${all.length}` },
           all.map((other, i) => h("span", { class: i === index || review.decisions[keyOf(other)] ? "on" : "" }))),
+        h("div", { class: "spacer" }),
         all.length > 1 && h("button", { class: "linkbtn", type: "button", onclick: () => { index = (index + 1) % all.length; draw(); } }, "Skip for now")),
+      h("article", { class: "card big" },
+        h("div", { class: "row" },
+          h("span", { class: `tag ${item.tag.tone}` }, item.tag.label),
+          h("span", { class: "small muted" }, `Found by ${item.by} · ${item.sure}`)),
+        h("h2", { class: "title" }, item.title),
+        h("p", { class: "body" }, withCode(item.why)),
+        item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix))),
+        item.others.map((note) => h("p", { class: "also muted" }, `${REVIEWER[note.reviewer] ?? note.reviewer} also said: `, withCode(note.explanation))),
+        h("div", {},
+          h("button", {
+            class: "linkbtn",
+            type: "button",
+            onclick: async () => {
+              if (code.firstChild) return fill(code);
+              try {
+                const shown = await api(`/api/reviews/${id}/code?file=${encodeURIComponent(item.file)}&line=${item.line}`);
+                fill(code, h("pre", { class: "code" }, shown.text));
+              } catch (error) {
+                fill(code, failure(error));
+              }
+            },
+          }, `Show the code · ${item.file}, line ${item.line}`)),
+        code),
       h("div", { class: "row" },
-        h("span", { class: `tag ${item.tag.tone}` }, item.tag.label),
-        h("span", { class: "muted" }, `Found by ${item.by} · ${item.sure}`)),
-      h("h2", { class: "title" }, item.title),
-      h("p", { class: "body" }, withCode(item.why)),
-      item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix))),
-      item.others.map((note) => h("p", { class: "also muted" }, `${REVIEWER[note.reviewer] ?? note.reviewer} also said: `, withCode(note.explanation))),
-      h("div", {},
-        h("button", {
-          class: "linkbtn",
-          type: "button",
-          onclick: async () => {
-            if (code.firstChild) return fill(code);
-            try {
-              const shown = await api(`/api/reviews/${id}/code?file=${encodeURIComponent(item.file)}&line=${item.line}`);
-              fill(code, h("pre", { class: "code" }, shown.text));
-            } catch (error) {
-              fill(code, failure(error));
-            }
-          },
-        }, `Show the code · ${item.file}, line ${item.line}`)),
-      code,
-      h("div", { class: "row push" },
         act("Copy the fix", "copied", "primary"),
         act("I fixed it", "fixed"),
         act("Not a problem", "not_a_problem"),
-        act("Look later", "later")),
-      status);
+        act("Look later", "later"),
+        h("div", { class: "spacer" }),
+        status));
   }
   draw();
   return [side, main];

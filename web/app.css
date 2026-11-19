@@ -266,6 +266,9 @@ button, select, input, textarea { font: inherit; color: inherit; }
   text-underline-offset: 4px;
   cursor: pointer;
   min-height: 44px;
+  /* Long file paths wrap instead of widening the page on a phone. */
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 .linkbtn:hover { color: var(--text); text-decoration-color: currentColor; }
 
@@ -552,6 +555,10 @@ code.inline {
 .list .d { display: block; font-size: 13px; color: var(--muted); }
 .list .cost { flex: 0 0 70px; text-align: right; font-family: var(--mono); font-size: 13px; color: var(--text-2); }
 .list .state, .rows .state { flex: 0 0 auto; white-space: nowrap; }
+.rows .state { font-family: var(--mono); font-size: 12px; }
+/* Inside a card the rows need no line above the first or space under the last. */
+.card > .rows > :first-child { border-top: 0; padding-top: 0; }
+.card > .rows > :last-child { padding-bottom: 0; }
 
 /* ---------------------------------------------------------------- projects and proposals */
 
