@@ -8,9 +8,11 @@ import {
   type BaseFile,
   baseFileReader,
   checkEdits,
+  EditSession,
   forbiddenFile,
   parseImplementerReply,
   type ReadBase,
+  readFinalReply,
   ReplyError,
 } from "./edits.ts";
 
@@ -178,4 +180,56 @@ test("the base reader reads files at the base commit, not the working tree", asy
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+// --- Edits as tools (v4 item B2) ---
+
+test("an edit session checks each edit the moment it is made, and a refused one can be fixed", async () => {
+  const session = new EditSession(allowed, base);
+  assert.deepEqual(await session.apply({ file: "src/cart.js", find: "return b;", replace: "return 0;" }), {
+    ok: false,
+    file: "src/cart.js",
+    reason: "its find text does not occur in the file",
+  });
+  assert.equal(session.edited("src/cart.js"), undefined, "a refused edit changes nothing");
+  assert.deepEqual(await session.apply({ file: "src/cart.js", find: "return a;", replace: "return a ?? 0;" }), {
+    ok: true,
+    file: "src/cart.js",
+    kind: "change",
+    lines: 4,
+  });
+  assert.equal(session.edited("src/cart.js"), "function total(a) {\n  return a ?? 0;\n}\n");
+  assert.deepEqual(await session.apply({ file: ".github/workflows/ci.yml", content: "on: push\n" }), {
+    ok: false,
+    file: ".github/workflows/ci.yml",
+    reason: "it is CI configuration, which DevCrew never changes",
+  });
+  // A CRLF file is seen and edited with LF breaks, and gets its CRLF back in the result.
+  await session.apply({ file: "src/win.cs", find: "    int b;\n", replace: "    int b;\n    int c;\n" });
+  assert.equal(session.edited("src/win.cs"), "class A\n{\n    int b;\n    int c;\n}\n");
+  assert.equal(session.applied, 2);
+
+  const result = session.result("Done.");
+  assert.equal(result.files.get("src/win.cs"), "class A\r\n{\r\n    int b;\r\n    int c;\r\n}\r\n");
+  assert.deepEqual(result.accepted.map((e) => [e.index, e.file]), [[1, "src/cart.js"], [3, "src/win.cs"]]);
+  assert.deepEqual(result.refused.map((e) => e.index), [0, 2], "every edit is numbered in the order it was made");
+});
+
+test("with edit tools, the final reply is the handoff; the one-JSON reply still works", () => {
+  assert.deepEqual(readFinalReply("  I added the WhatsApp service.\nThe page is left for spec 2.  "), {
+    edits: [],
+    handoff: "I added the WhatsApp service.\nThe page is left for spec 2.",
+  });
+  assert.deepEqual(readFinalReply('{"edits": [{"file": "a.js", "content": "x"}], "handoff": "Done."}'), {
+    edits: [{ file: "a.js", content: "x" }],
+    handoff: "Done.",
+  });
+  assert.deepEqual(readFinalReply('```json\n{"handoff": "All edits were made with the tools."}\n```'), {
+    edits: [],
+    handoff: "All edits were made with the tools.",
+  });
+  assert.throws(() => readFinalReply('{"edits": [{"file": "a.js", "find": "x'), /output limit cut it off.*Nothing was applied/);
+  assert.throws(() => readFinalReply('{"edits": "a.js", "handoff": "x"}'), /not a list/);
+  assert.throws(() => readFinalReply('{"edits": []}'), /no "handoff" note/);
+  assert.throws(() => readFinalReply("   "), (e: unknown) => e instanceof ReplyError && /final reply is empty/.test(e.message));
 });

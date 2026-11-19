@@ -19,6 +19,8 @@ export interface ModelTool {
   /** The tool's arguments, as zod types by name. */
   input: Record<string, z.ZodType>;
   run: (args: Record<string, unknown>) => Promise<string>;
+  /** The most bytes this tool's answer can hold, when less than the request's `resultBytes`. */
+  maxResultBytes?: number;
 }
 
 export interface ModelRequest {
@@ -58,6 +60,10 @@ const TOOL_DEFINITION_BYTES = 400;
 const TURN_WAIT_MS = 10_000;
 
 export type ToolAnswer = { text: string } | { stop: string };
+
+/** The most bytes a tool's answer may hold: its own bound when it has a smaller one, else the request's. */
+export const answerBound = (tool: Pick<ModelTool, "maxResultBytes">, requestBytes: number): number =>
+  Math.min(tool.maxResultBytes ?? requestBytes, requestBytes);
 
 /**
  * Answers one tool call (decision D12). The tool runs only while the call is
@@ -230,7 +236,7 @@ export const callClaude: CallModel = async (request) => {
               ? { stop: stoppedBy }
               : await answerToolCall(
                   ledger,
-                  { name: definition.name, number, maxCalls: tools.maxCalls, resultBytes: tools.resultBytes },
+                  { name: definition.name, number, maxCalls: tools.maxCalls, resultBytes: answerBound(definition, tools.resultBytes) },
                   () => definition.run(args as Record<string, unknown>),
                 );
             if ("stop" in answer) {

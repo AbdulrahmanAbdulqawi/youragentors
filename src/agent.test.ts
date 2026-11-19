@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerToolCall, BUDGET_REACHED, checkModelsUsed, LAST_TOOL_CALL, ModelError, TOOL_LIMIT_REACHED } from "./agent.ts";
+import { answerBound, answerToolCall, BUDGET_REACHED, checkModelsUsed, LAST_TOOL_CALL, ModelError, TOOL_LIMIT_REACHED } from "./agent.ts";
 import { planRun, type TurnInput, TurnLedger } from "./budget.ts";
 import { priceFor, utf8Bytes } from "./pricing.ts";
 
@@ -137,6 +137,12 @@ test("calls answered side by side cannot both take the last room", async () => {
   ]);
   assert.deepEqual(answers, [{ text: "a" }, { text: BUDGET_REACHED }]);
   assert.equal(second.runs.length, 0);
+});
+
+test("a tool with short answers declares a smaller bound, so its check holds less room", () => {
+  assert.equal(answerBound({ maxResultBytes: 1500 }, 9000), 1500);
+  assert.equal(answerBound({}, 9000), 9000);
+  assert.equal(answerBound({ maxResultBytes: 20_000 }, 9000), 9000, "never more than the request allows for");
 });
 
 test("a tool answer larger than its declared bound stops the call", async () => {

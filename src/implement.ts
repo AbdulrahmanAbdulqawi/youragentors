@@ -8,7 +8,7 @@
 // target repository is only read, and nothing is applied to it. The files
 // to keep are returned as text for the CLI to write.
 
-import type { CallModel } from "./agent.ts";
+import type { CallModel, ModelTool } from "./agent.ts";
 import { allowanceForRun, BudgetError, spentThisMonth } from "./budget.ts";
 import type { Config } from "./config.ts";
 import { requireCredentials } from "./config.ts";
@@ -18,7 +18,6 @@ import { resolveCommit, resolveRepo } from "./diff.ts";
 import { baseFileReader, type CheckedEdits, type ReadBase } from "./edits.ts";
 import type { Embedder } from "./embed.ts";
 import {
-  baseReadFileTool,
   fileList,
   FEEDBACK_FINDINGS,
   IMPLEMENTER_TOOL_BYTES,
@@ -261,7 +260,8 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   const credentials = requireCredentials(config);
   const readBase = baseFileReader(planned.repoRoot, planned.baseCommit);
   const { boundary } = planned.prepared;
-  const tools = [baseReadFileTool(planned.repoRoot, planned.baseCommit, boundary)];
+  // read_file, edit_file and create_file come with the implementer's edit session.
+  const tools: ModelTool[] = [];
   if (index) tools.push(indexSearchTool(db, index, boundary, IMPLEMENTER_TOOL_BYTES));
   const extraRounds = deps.extraRounds ?? EXTRA_ROUNDS;
   const spent = { inputTokens: 0, outputTokens: 0, costUsd: 0 };

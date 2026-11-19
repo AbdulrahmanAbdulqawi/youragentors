@@ -84,8 +84,21 @@ export async function readFileAtCommit(
 
   const blob = await readBlobText(repoRoot, found.sha);
   if ("refused" in blob) return refuse(blob.refused);
-  const content = blob.text;
+  return numberedLines(path, blob.text, options, requested);
+}
 
+/**
+ * Lines of a file's text, each with its number in front, fenced as data and
+ * cut to `maxBytes`. `requested` is the path as the model wrote it, for a
+ * refusal it can act on.
+ */
+export function numberedLines(
+  path: string,
+  content: string,
+  options: { startLine?: number; endLine?: number; maxBytes: number; boundary: string },
+  requested: string = path,
+): FileRead {
+  const refuse = (why: string): FileRead => ({ text: `Cannot read "${requested}": ${why}.`, ok: false });
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   if (lines.at(-1) === "") lines.pop();
   const total = lines.length;

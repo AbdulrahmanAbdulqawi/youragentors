@@ -5,6 +5,8 @@ import { BudgetError } from "./budget.ts";
 import type { Credentials } from "./config.ts";
 import type { BaseFile, ReadBase } from "./edits.ts";
 import {
+  EDIT_ANSWER_BYTES,
+  editAnswer,
   gatherFiles,
   IMPLEMENTER_FILE_BYTES,
   IMPLEMENTER_OUTPUT_TOKENS,
@@ -13,7 +15,7 @@ import {
   prepareImplementer,
   runImplementer,
 } from "./implementer.ts";
-import { priceFor } from "./pricing.ts";
+import { priceFor, utf8Bytes } from "./pricing.ts";
 import type { Spec } from "./spec.ts";
 
 const credentials: Credentials = { mode: "api_key", apiKey: "sk-ant-test-0000" };
@@ -164,7 +166,7 @@ test("a job too large for the cap is refused before any model call", async () =>
     const plan = (await prepareImplementer(spec, readBase, { allowanceUsd, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" })).plan;
     assert.equal(plan.toolCalls, IMPLEMENTER_TOOL_CALLS, `$${allowanceUsd}`);
   }
-  assert.match(roomy.prompt.system, new RegExp(`You may make up to ${IMPLEMENTER_TOOL_CALLS} tool calls \\(read_file\\) while the budget lasts`));
+  assert.match(roomy.prompt.system, new RegExp(`You may make up to ${IMPLEMENTER_TOOL_CALLS} tool calls \\(read_file, edit_file, create_file\\) while the budget lasts`));
   assert.match(roomy.prompt.system, /When a tool answers that the budget is reached, or that it was your last call, make no more tool calls/);
 });
 
@@ -181,4 +183,88 @@ test("named files are shown while they fit, and the rest are listed with why", a
     { path: "docs/", shown: false, why: "a pattern or folder: find its files with your tools" },
     { path: "lib/*.ts", shown: false, why: "a pattern or folder: find its files with your tools" },
   ]);
+});
+
+// --- Edits as tools (v4 item B2) ---
+
+/** Calls one of the tools a request offers, as the model would. */
+async function use(request: ModelRequest, name: string, args: Record<string, unknown>): Promise<string> {
+  const found = request.tools?.list.find((t) => t.name === name);
+  assert.ok(found, `the request offers ${name}`);
+  return found.run(args);
+}
+
+test("edits made with tools are checked at once, the model hears why one was refused, and the reply is the handoff", async () => {
+  const answers: string[] = [];
+  const { result, requests } = await run(async (request: ModelRequest) => {
+    answers.push(await use(request, "edit_file", { file: "src/checkout.js", find: "findCoupon(coupons, code)", replace: "coupons.find((c) => c.code === code)" }));
+    answers.push(await use(request, "create_file", { file: ".github/workflows/ci.yml", content: "on: push\n" }));
+    answers.push(await use(request, "create_file", { file: "test/checkout.test.js", content: "test(() => total([], [], 'NOPE'));\n" }));
+    return reply("Checkout now ignores an unknown code. I did not touch CI, which the ticket asked for.");
+  });
+  assert.deepEqual(answers, [
+    "Applied: src/checkout.js changed, 6 lines now.",
+    "Refused, nothing changed: .github/workflows/ci.yml: it is CI configuration, which DevCrew never changes. " +
+      "Fix the edit and try again (read_file shows the file as it now stands), or leave it and say why in the handoff.",
+    "Applied: test/checkout.test.js created, 2 lines now.",
+  ]);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual([...result.edits.files.keys()], ["src/checkout.js", "test/checkout.test.js"]);
+  assert.match(result.edits.files.get("src/checkout.js")!, /coupons\.find\(\(c\) => c\.code === code\);\r\n/, "CRLF kept");
+  assert.deepEqual(result.edits.refused.map((r) => r.file), [".github/workflows/ci.yml"]);
+  assert.equal(result.edits.handoff, "Checkout now ignores an unknown code. I did not touch CI, which the ticket asked for.");
+  assert.equal(result.toolCalls.length, 3);
+  assert.ok(result.toolCalls.every((c) => c.length <= 320), "a new file's content is not copied whole into the run log");
+
+  const [request] = requests;
+  assert.deepEqual(request!.tools!.list.map((t) => t.name), ["read_file", "edit_file", "create_file"], "the implementer's own read_file takes the place of the one passed in");
+  assert.match(request!.system, /6\. Make the change with your edit tools, one edit per call/);
+  assert.match(request!.system, /reply with the handoff only: plain sentences, with no JSON and no code/);
+  assert.doesNotMatch(request!.system, /Reply with only a JSON object/);
+  assert.match(request!.user, /Make the change with your edit tools, then reply with the handoff only\.$/);
+});
+
+test("read_file shows a file as the edits so far left it", async () => {
+  const seen: string[] = [];
+  await run(async (request: ModelRequest) => {
+    seen.push(await use(request, "read_file", { path: "src/checkout.js", start_line: 4, end_line: 4 }));
+    await use(request, "edit_file", { file: "src/checkout.js", find: "findCoupon(coupons, code)", replace: "lookUp(code)" });
+    seen.push(await use(request, "read_file", { path: "src/checkout.js", start_line: 4, end_line: 4 }));
+    seen.push(await use(request, "read_file", { path: "package-lock.json" }));
+    seen.push(await use(request, "read_file", { path: "src/nowhere.js" }));
+    return reply("Done.");
+  });
+  assert.match(seen[0]!, /\n4:   const coupon = findCoupon\(coupons, code\);\n/);
+  assert.doesNotMatch(seen[0]!, /As your edits/);
+  assert.match(seen[1]!, /\n4:   const coupon = lookUp\(code\);\n.*\n\(As your edits so far left it\.\)$/s);
+  assert.equal(seen[2], 'Cannot read "package-lock.json": binary, lock and generated files are not read.');
+  assert.equal(seen[3], 'Cannot read "src/nowhere.js": there is no such file (directories cannot be read).');
+});
+
+test("edits in a one-JSON final reply are applied after the ones made with tools", async () => {
+  const { result } = await run(async (request: ModelRequest) => {
+    await use(request, "edit_file", { file: "src/checkout.js", find: "findCoupon(coupons, code)", replace: "lookUp(code)" });
+    return reply({ edits: [{ file: "src/checkout.js", find: "lookUp(code)", replace: "lookUp(code) ?? null" }], handoff: "Two steps." });
+  });
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.match(result.edits.files.get("src/checkout.js")!, /const coupon = lookUp\(code\) \?\? null;/);
+    assert.deepEqual(result.edits.accepted.map((e) => e.index), [0, 1]);
+  }
+});
+
+test("without tools the implementer is asked for the one-JSON reply", async () => {
+  const roomy = await prepareImplementer(spec, readBase, { allowanceUsd: 5, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
+  const bare = await prepareImplementer(spec, readBase, { allowanceUsd: roomy.plan.firstTurnUsd + 0.01, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
+  assert.equal(bare.plan.toolCalls, 0);
+  assert.match(bare.prompt.system, /6\. Your reply has a strict size limit/);
+  assert.match(bare.prompt.system, /Reply with only a JSON object/);
+  assert.doesNotMatch(bare.prompt.system, /edit_file/);
+  assert.match(bare.prompt.user, /Reply with the JSON object only\.$/);
+});
+
+test("an edit tool's answer always fits the size its budget check allows for", () => {
+  const longest = editAnswer({ ok: false, file: `src/${"a".repeat(2000)}.js`, reason: "its find text occurs 12 times in the file as the earlier edits left it; it must occur exactly once" });
+  assert.ok(utf8Bytes(longest) <= EDIT_ANSWER_BYTES, `${utf8Bytes(longest)} bytes`);
 });

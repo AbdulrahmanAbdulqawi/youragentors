@@ -137,8 +137,8 @@ test("one failure does not stop the others", async () => {
   const repo = makeTarget();
   try {
     const { db } = fakeDb();
-    // Spec 2's implementer reply cannot be read; spec 1's proposal cannot be saved.
-    const model = fakeModel({ implementer: 0.04, reviewer: 0.05 }, (n) => (n === 2 ? "not json at all" : undefined));
+    // Spec 2's implementer reply cannot be read (cut off part-way); spec 1's proposal cannot be saved.
+    const model = fakeModel({ implementer: 0.04, reviewer: 0.05 }, (n) => (n === 2 ? '{"edits": [{"file": "src/f2.js", "find": "x' : undefined));
     const result = await runPlanSpecs(
       {
         db,
