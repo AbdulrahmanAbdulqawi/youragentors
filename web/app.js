@@ -1001,7 +1001,8 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
   const files = h("textarea", { id: "e-files", rows: 3, spellcheck: "false", class: "mono" }, spec.files.join("\n"));
   const forYou = h("textarea", { id: "e-foryou", rows: 3 }, spec.forYou.join("\n"));
   const checks = h("div", { class: "checks" });
-  const plan = h("div", {});
+  // The cost and the Run button, in a card that only shows once there is something in it.
+  const plan = h("div", { class: "card plan-card" });
   const lines = (el) => el.value.split("\n").map((l) => l.trim()).filter(Boolean);
 
   function checkCard(c = { id: "", file: "", pattern: "", must: "match", why: "" }) {
@@ -1069,26 +1070,27 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
     approve.disabled = false;
   });
 
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("div", { class: "kicker" }, `${project} · starting from ${base}`),
       h("h1", { class: "display" }, "Check the spec."),
       h("p", { class: "lede" }, "It says what done means. The implementer may only touch the files listed, and the checks decide whether it is done.")),
     notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the spec writer"), h("div", { class: "v notes" }, withCode(notes))),
     removed.length > 0 && h("div", { class: "notice" }, "DevCrew removed from the files: ", removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
-    h("div", { class: "push small muted" }, "Approving takes the draft mark off. Nothing runs until you press Run."));
+    h("p", { class: "note small muted" }, "Approving takes the draft mark off. Nothing runs until you press Run."));
 
   return [side, h("section", { class: "main" },
     backTo && h("div", {}, h("a", { class: "linkbtn", href: backTo }, "Back to the plan")),
-    h("h2", { class: "title" }, "The spec"),
-    h("div", { class: "form wide" },
-      h("div", { class: "field" }, h("span", { class: "label" }, "The ticket, as received"), h("p", { class: "quote" }, spec.ticket)),
-      h("div", { class: "field" }, h("label", { for: "e-title" }, "Title: the pull request's name, at most 72 characters"), title),
-      h("div", { class: "field" }, h("label", { for: "e-goal" }, "Goal: what is true when it is done"), goal),
-      h("div", { class: "field" }, h("label", { for: "e-files" }, "Files it may touch, one per line (folder/ or * patterns allowed)"), files),
-      h("div", { class: "field" }, h("span", { class: "label" }, "Checks: a correct change passes them all"), checks,
-        h("div", {}, h("button", { class: "btn", type: "button", onclick: () => { checkCard(); changed(); } }, "Add a check"))),
-      h("div", { class: "field" }, h("label", { for: "e-foryou" }, "For you to check by hand afterwards, one per line"), forYou)),
+    h("div", { class: "card big" },
+      h("h2", { class: "title" }, "The spec"),
+      h("div", { class: "form wide" },
+        h("div", { class: "field" }, h("span", { class: "label" }, "The ticket, as received"), h("p", { class: "quote" }, spec.ticket)),
+        h("div", { class: "field" }, h("label", { for: "e-title" }, "Title: the pull request's name, at most 72 characters"), title),
+        h("div", { class: "field" }, h("label", { for: "e-goal" }, "Goal: what is true when it is done"), goal),
+        h("div", { class: "field" }, h("label", { for: "e-files" }, "Files it may touch, one per line (folder/ or * patterns allowed)"), files),
+        h("div", { class: "field" }, h("span", { class: "label" }, "Checks: a correct change passes them all"), checks,
+          h("div", {}, h("button", { class: "btn add", type: "button", onclick: () => { checkCard(); changed(); } }, "Add a check"))),
+        h("div", { class: "field" }, h("label", { for: "e-foryou" }, "For you to check by hand afterwards, one per line"), forYou))),
     plan,
     h("div", { class: "row" }, approve))];
 }
