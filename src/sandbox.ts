@@ -159,9 +159,19 @@ export function dockerRunArgs(image: string, command: string[], copyDir: string,
   ];
 }
 
-/** Writes `commit` of `repoRoot` (no .git) into `dest`, refusing a copy over `maxBytes`. */
+/**
+ * Writes `commit` of `repoRoot` (no .git) into `dest`, refusing a copy over `maxBytes`.
+ * git archive follows this computer's line-ending settings; a Windows install of git
+ * sets core.autocrlf=true for the whole machine, which turned every LF into CRLF and
+ * broke shell scripts and text checks in the Linux container. Pinned here, the copy is
+ * what the same commit gives on Linux: only the project's own .gitattributes change it.
+ */
 async function exportTree(spawner: Spawner, repoRoot: string, commit: string, dest: string, maxBytes: number): Promise<void> {
-  const archive = spawn("git", ["-C", repoRoot, "archive", "--format=tar", commit], { stdio: ["ignore", "pipe", "pipe"] });
+  const archive = spawn(
+    "git",
+    ["-C", repoRoot, "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=tar", commit],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
   let bytes = 0;
   archive.stdout.on("data", (chunk: Buffer) => {
     bytes += chunk.length;

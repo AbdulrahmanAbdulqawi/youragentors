@@ -161,6 +161,30 @@ test("the proposal's copy is the commit plus the patch; reports come back; the t
   }
 });
 
+test("the copy keeps the commit's line endings whatever this computer's git settings say", async () => {
+  // A Windows install of git sets core.autocrlf=true for the whole machine, and the copy
+  // came out with CRLF. Git reads these variables as machine settings, so this fails on
+  // any computer if the copy stops pinning its own.
+  const machine = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.autocrlf", GIT_CONFIG_VALUE_0: "true" };
+  const saved = Object.fromEntries(Object.keys(machine).map((k) => [k, process.env[k]]));
+  const t = makeTarget();
+  Object.assign(process.env, machine);
+  try {
+    for (const [over, expected] of [[{}, "module.exports = 1;\n"], [{ patch: t.patch }, "module.exports = 2;\n"]] as const) {
+      let seen = "";
+      const fake = fakeDocker({ run: (copyDir) => ((seen = readFileSync(path.join(copyDir, "a.js"), "utf8")), 0) });
+      await runInSandbox(request(t, over), { spawner: fake.spawner });
+      assert.equal(seen, expected, `${"patch" in over ? "patched" : "base"} copy, byte for byte`);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(t.root, { recursive: true, force: true });
+  }
+});
+
 test("Docker missing, or the image missing, is refused before any copy is made", async () => {
   const t = makeTarget();
   try {
