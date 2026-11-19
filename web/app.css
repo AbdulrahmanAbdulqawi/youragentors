@@ -559,6 +559,11 @@ code.inline {
 .list .d { display: block; font-size: 13px; color: var(--muted); }
 .list .cost { flex: 0 0 70px; text-align: right; font-family: var(--mono); font-size: 13px; color: var(--text-2); }
 .list .state, .rows .state { flex: 0 0 auto; white-space: nowrap; }
+/* In a list the result is a pill on its own tint, like the design's status chips. */
+.list .state { height: 26px; padding: 0 10px; border-radius: 999px; background: var(--chip); font-size: 12px; font-weight: 600; }
+.list .state.good { background: var(--good-bg); }
+.list .state.warn { background: var(--warn-bg); }
+.list .state.bad { background: var(--bad-bg); }
 .rows .state { font-family: var(--mono); font-size: 12px; }
 /* A list inside a card: a sunken box, each row ending in a small arrow. */
 .card .list { background: var(--sunk); box-shadow: none; border-radius: 12px; }

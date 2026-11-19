@@ -1199,21 +1199,22 @@ const testLine = (run) => run.timedOut ? "timed out"
 async function proposalsView() {
   const proposals = await api("/api/proposals");
   const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
-  const side = h("section", { class: "side" },
-    h("div", {},
+  const side = h("section", { class: "side stack" },
+    h("div", { class: "card" },
       h("h1", { class: "display" }, "Proposed changes."),
       h("p", { class: "lede" }, "DevCrew writes a change from a spec, checks it against the spec and has the three reviewers read it. Then you decide.")),
-    h("div", { class: "rows" },
-      h("div", {}, h("span", {}, h("span", { class: "strong" }, "Never applied for you"), h("br"), h("span", { class: "small muted" }, "Your project is only read. Each proposal is a patch you can apply yourself."))),
-      h("div", {}, h("span", {}, h("span", { class: "strong" }, "A pull request only when you say so"), h("br"), h("span", { class: "small muted" }, "A ready proposal can become a draft pull request after you type yes. DevCrew never merges.")))),
-    h("div", { class: "push" }, h("a", { class: "btn primary big", href: "#/implement/new" }, "New change")));
+    h("div", { class: "card" },
+      h("div", { class: "rows" },
+        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Never applied for you"), h("br"), h("span", { class: "small muted" }, "Your project is only read. Each proposal is a patch you can apply yourself."))),
+        h("div", {}, h("span", {}, h("span", { class: "strong" }, "A pull request only when you say so"), h("br"), h("span", { class: "small muted" }, "A ready proposal can become a draft pull request after you type yes. DevCrew never merges."))))),
+    h("a", { class: "btn primary big", href: "#/implement/new" }, "New change"));
   return [side, h("section", { class: "main" },
     h("div", { class: "row" },
       h("h1", { class: "title" }, "Proposals"),
       h("div", { class: "spacer" }),
-      h("span", { class: "muted" }, `${plural(proposals.length, "proposal")} · ${money(total)} spent on them`)),
+      h("span", { class: "kicker" }, `${plural(proposals.length, "proposal")} · ${money(total)} spent on them`)),
     proposals.length === 0
-      ? h("p", { class: "body" }, "No proposals yet. They appear here after an implement run.")
+      ? h("div", { class: "card" }, h("p", { class: "body" }, "No proposals yet. They appear here after an implement run."))
       : h("div", { class: "list" }, proposals.map((p) =>
           h("a", { href: `#/proposal/${encodeURIComponent(p.id)}` },
             h("span", { class: "grow" },
