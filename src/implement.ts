@@ -252,6 +252,7 @@ function mergeEdits(before: CheckedEdits, round: CheckedEdits): CheckedEdits {
     refused: [...before.refused, ...round.refused],
     files,
     created: new Set([...before.created, ...round.created]),
+    unfinished: round.unfinished ?? before.unfinished,
     outside: [...before.outside, ...round.outside.filter((o) => !before.outside.some((b) => b.file === o.file))],
   };
 }
@@ -338,6 +339,8 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     const own = result.edits;
     const edits = before ? mergeEdits(before, own) : own;
     const reasons: Reason[] = [];
+    // Stopped before it finished (v4 item B5): what it made is still built and shown, but it is not ready.
+    if (own.unfinished) reasons.push({ text: own.unfinished, fixable: false });
     if (own.files.size === 0) reasons.push({ text: "the implementer proposed no change; its handoff says why", fixable: false });
     if (own.refused.length > 0) reasons.push({ text: `${plural(own.refused.length, "edit was", "edits were")} refused`, fixable: false });
     if (edits.files.size === 0) return { edits, reasons, failed: false };
@@ -534,6 +537,7 @@ export function resultJson(config: Config, spec: Spec, planned: PlannedImplement
       files: [...edits.files.keys()],
       created: [...edits.created],
       outside: edits.outside,
+      unfinished: edits.unfinished,
     },
     contract,
     review: review && reviewAsJson(config, review),
@@ -554,6 +558,9 @@ export function handoffMarkdown(outcome: ImplementOutcome): string {
     return `${lines.join("\n").trimEnd()}\n`;
   }
   lines.push(outcome.edits.handoff, "");
+  if (outcome.edits.unfinished) {
+    lines.push("## Not finished", "", `The implementer did not finish: ${outcome.edits.unfinished}.`, "");
+  }
   if (outcome.edits.outside.length > 0) {
     lines.push("## Files outside the spec", "", "The spec did not name these. The implementer changed them anyway, saying why; a person must accept them before this change becomes a pull request.", "");
     for (const o of outcome.edits.outside) lines.push(`- \`${o.file}\`: ${o.why}`);

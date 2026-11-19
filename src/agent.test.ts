@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerBound, answerToolCall, BUDGET_REACHED, checkModelsUsed, LAST_TOOL_CALL, ModelError, TOOL_LIMIT_REACHED } from "./agent.ts";
+import { answerBound, answerToolCall, BUDGET_REACHED, checkModelsUsed, LAST_TOOL_CALL, ModelError, TOOL_LIMIT_REACHED, toldToFinish } from "./agent.ts";
 import { planRun, type TurnInput, TurnLedger } from "./budget.ts";
 import { priceFor, utf8Bytes } from "./pricing.ts";
 
@@ -137,6 +137,20 @@ test("calls answered side by side cannot both take the last room", async () => {
   ]);
   assert.deepEqual(answers, [{ text: "a" }, { text: BUDGET_REACHED }]);
   assert.equal(second.runs.length, 0);
+});
+
+test("a stop says whether the money ran out, and a finished call says whether it was told to finish early (v4 item B5)", async () => {
+  const noRoom = await answerToolCall(ledgerAfterOneTurn(0.01), { name: "read_file", number: 1, maxCalls: 60, resultBytes: 9000 }, tool("x").run);
+  assert.equal("stop" in noRoom && noRoom.budget, true, "out of money");
+  const tooBig = await answerToolCall(ledgerAfterOneTurn(10), { name: "grep", number: 1, maxCalls: 60, resultBytes: 10 }, tool("x".repeat(11)).run);
+  assert.equal("stop" in tooBig && tooBig.budget, false, "a bug, not money");
+  assert.equal(new ModelError("x", 0.5, true).budget, true);
+  assert.equal(new ModelError("x", 0.5).budget, false);
+
+  assert.equal(toldToFinish(BUDGET_REACHED), "budget");
+  assert.equal(toldToFinish(TOOL_LIMIT_REACHED), "tool limit");
+  assert.equal(toldToFinish(`1: x${LAST_TOOL_CALL}`), "tool limit");
+  assert.equal(toldToFinish("1: x"), undefined);
 });
 
 test("a tool with short answers declares a smaller bound, so its check holds less room", () => {

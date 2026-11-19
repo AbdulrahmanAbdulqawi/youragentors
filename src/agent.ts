@@ -59,7 +59,15 @@ const TOOL_DEFINITION_BYTES = 400;
 /** How long a tool call waits for the turn that made it to report its real output. */
 const TURN_WAIT_MS = 10_000;
 
-export type ToolAnswer = { text: string } | { stop: string };
+/** A tool call's answer, or why the call must stop; `budget` when it is because the money ran out. */
+export type ToolAnswer = { text: string } | { stop: string; budget: boolean };
+
+/** Whether a tool answer told the model to finish early, and why (v4 item B5). */
+export function toldToFinish(answer: string): "budget" | "tool limit" | undefined {
+  if (answer === BUDGET_REACHED) return "budget";
+  if (answer === TOOL_LIMIT_REACHED || answer.endsWith(LAST_TOOL_CALL)) return "tool limit";
+  return undefined;
+}
 
 /** The most bytes a tool's answer may hold: its own bound when it has a smaller one, else the request's. */
 export const answerBound = (tool: Pick<ModelTool, "maxResultBytes">, requestBytes: number): number =>
@@ -86,6 +94,7 @@ export async function answerToolCall(
     const bytes = utf8Bytes(text);
     if (bytes > call.resultBytes) {
       return {
+        budget: false,
         stop:
           `the ${call.name} tool answered with ${bytes} bytes, more than the ${call.resultBytes} its budget check ` +
           "allowed for. That is a bug in DevCrew's tool, so the call was stopped rather than risk the cap.",
@@ -101,6 +110,7 @@ export async function answerToolCall(
     return { text: refusal };
   }
   return {
+    budget: true,
     stop:
       `the budget has no room for another turn: up to $${ledger.spentBoundUsd().toFixed(4)} spent of the ` +
       `$${ledger.maxUsd.toFixed(4)} cap after ${ledger.turns} turn(s), and the model was still calling tools.`,
@@ -120,15 +130,24 @@ export interface ModelResponse {
   modelsUsed?: string[];
   /** What each of those models cost, as the SDK reports it. */
   costByModel?: Record<string, number>;
+  /**
+   * Set when the model was told to finish before it chose to: the money for
+   * more turns ran out ("budget"), or it reached its tool-call ceiling. Its
+   * reply may then leave work undone (v4 item B5).
+   */
+  finishedEarly?: "budget" | "tool limit";
 }
 
 export class ModelError extends Error {
   /** What the failed call still cost, so it can be logged against the budget. */
   readonly costUsd: number;
-  constructor(message: string, costUsd = 0) {
+  /** True when the call stopped because its money ran out, not because something went wrong. */
+  readonly budget: boolean;
+  constructor(message: string, costUsd = 0, budget = false) {
     super(message);
     this.name = "ModelError";
     this.costUsd = costUsd;
+    this.budget = budget;
   }
 }
 
@@ -210,7 +229,9 @@ export const callClaude: CallModel = async (request) => {
       (tools?.list ?? []).reduce((sum, t) => sum + utf8Bytes(t.name) + utf8Bytes(t.description) + TOOL_DEFINITION_BYTES, 0),
   });
   /** Why a tool call stopped the run, once one has. */
-  let stoppedBy: string | undefined;
+  let stoppedBy: { reason: string; budget: boolean } | undefined;
+  /** What the model was told when it was asked to finish early. */
+  let finishedEarly: ModelResponse["finishedEarly"];
   // Resolved when the running turn reports its real output (message_delta).
   let turnFinished: Promise<void> = Promise.resolve();
   let finishTurn = (): void => {};
@@ -232,18 +253,20 @@ export const callClaude: CallModel = async (request) => {
             // The ceiling and the cap are enforced here, not left to the prompt.
             const number = ++toolCalls;
             await waitForTurn();
-            const answer = stoppedBy
-              ? { stop: stoppedBy }
+            const answer: ToolAnswer = stoppedBy
+              ? { stop: stoppedBy.reason, budget: stoppedBy.budget }
               : await answerToolCall(
                   ledger,
                   { name: definition.name, number, maxCalls: tools.maxCalls, resultBytes: answerBound(definition, tools.resultBytes) },
                   () => definition.run(args as Record<string, unknown>),
                 );
             if ("stop" in answer) {
-              stoppedBy ??= answer.stop;
+              stoppedBy ??= { reason: answer.stop, budget: answer.budget };
               abort.abort();
               return { content: [{ type: "text" as const, text: "Stopped." }], isError: true };
             }
+            const told = toldToFinish(answer.text);
+            if (told === "budget" || (told && !finishedEarly)) finishedEarly = told;
             return { content: [{ type: "text" as const, text: answer.text }] };
           }),
         ),
@@ -289,9 +312,9 @@ export const callClaude: CallModel = async (request) => {
   // that is larger than our own content explains (the ledger's bound would
   // no longer hold), or once its real cost passes the cap. The tool handler
   // above is what keeps a normal run under the cap.
-  const stop = (reason: string): never => {
+  const stop = (reason: string, budget = false): never => {
     abort.abort();
-    throw new ModelError(`Model call stopped: ${reason}`, ledger.spentBoundUsd());
+    throw new ModelError(`Model call stopped: ${reason}`, ledger.spentBoundUsd(), budget);
   };
 
   try {
@@ -324,21 +347,22 @@ export const callClaude: CallModel = async (request) => {
             stop(
               `the cost reached $${ledger.spentUsd().toFixed(4)}, over the cap of ` +
                 `$${request.maxUsd.toFixed(4)}, after ${ledger.turns} turn(s).`,
+              true,
             );
           }
         }
       }
-      if (stoppedBy) stop(stoppedBy);
-      if (message.type === "result") return readResult(request, message, credentialSource);
+      if (stoppedBy) stop(stoppedBy.reason, stoppedBy.budget);
+      if (message.type === "result") return { ...readResult(request, message, credentialSource), ...(finishedEarly ? { finishedEarly } : {}) };
     }
   } catch (error) {
     // A tool call that stops the run aborts the SDK, which then throws an error of its own.
     if (stoppedBy && !(error instanceof ModelError)) {
-      throw new ModelError(`Model call stopped: ${stoppedBy}`, ledger.spentBoundUsd());
+      throw new ModelError(`Model call stopped: ${stoppedBy.reason}`, ledger.spentBoundUsd(), stoppedBy.budget);
     }
     throw error;
   }
-  if (stoppedBy) throw new ModelError(`Model call stopped: ${stoppedBy}`, ledger.spentBoundUsd());
+  if (stoppedBy) throw new ModelError(`Model call stopped: ${stoppedBy.reason}`, ledger.spentBoundUsd(), stoppedBy.budget);
   throw new ModelError("Model call ended without a result");
 };
 
@@ -372,7 +396,9 @@ function readResult(
         : message.subtype === "success"
           ? message.result
           : `${message.subtype}${"errors" in message ? `: ${message.errors.join("; ")}` : ""}`;
-    throw new ModelError(`Model call failed: ${reason}`, costUsd);
+    // The SDK's own cap counts as money running out only when tokens were really used.
+    const budget = message.subtype === "error_max_budget_usd" && inputTokens + outputTokens > 0;
+    throw new ModelError(`Model call failed: ${reason}`, costUsd, budget);
   }
   const modelsUsed = Object.keys(message.modelUsage).sort();
   checkModelsUsed(request.model, modelsUsed, costUsd);

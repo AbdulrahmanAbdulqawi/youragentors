@@ -12,6 +12,7 @@ import {
   IMPLEMENTER_OUTPUT_TOKENS,
   IMPLEMENTER_TOOL_BYTES,
   IMPLEMENTER_TOOL_CALLS,
+  NO_HANDOFF,
   prepareImplementer,
   runImplementer,
 } from "./implementer.ts";
@@ -281,6 +282,57 @@ test("the implementer may change a file outside the spec when it says why, and i
   assert.match(system, /you may change or create it with why_outside: one sentence on why the goal needs it\. A person must accept each such file/);
   assert.match(system, /always refused, with or without a reason/);
   assert.match(system, /- edit_file \{"file", "find", "replace", "why_outside"\}/);
+});
+
+test("when the implementer stops before it finishes, the edits it made are kept and marked unfinished (v4 item B5)", async () => {
+  const edit = (request: ModelRequest) =>
+    use(request, "edit_file", { file: "src/checkout.js", find: "findCoupon(coupons, code)", replace: "lookUp(code)" });
+
+  // The money ran out before it could reply: kept, with DevCrew's own handoff.
+  const broke = await run(async (request: ModelRequest) => {
+    await edit(request);
+    throw new ModelError("Model call stopped: the budget has no room for another turn", 1.49, true);
+  });
+  assert.equal(broke.result.ok, true);
+  if (broke.result.ok) {
+    assert.match(broke.result.edits.files.get("src/checkout.js")!, /lookUp\(code\)/);
+    assert.equal(broke.result.edits.handoff, NO_HANDOFF);
+    assert.equal(broke.result.edits.unfinished, "stopped at the budget: the money for the implementer ran out before it could reply, so it wrote no handoff");
+  }
+  assert.equal(broke.result.costUsd, 1.49, "what it cost still counts");
+
+  // Another failure part-way: kept, and says what went wrong.
+  const failed = await run(async (request: ModelRequest) => {
+    await edit(request);
+    throw new ModelError("Model call failed: error_max_turns");
+  });
+  assert.ok(failed.result.ok && failed.result.edits.unfinished === "the implementer stopped before it finished (Model call failed: error_max_turns), so it wrote no handoff");
+
+  // Told the money ran out, it replied: its handoff is kept, and it is still unfinished.
+  const told = await run(async (request: ModelRequest) => {
+    await edit(request);
+    return { ...reply("I changed checkout.js; the test is still to write."), finishedEarly: "budget" as const };
+  });
+  assert.ok(told.result.ok);
+  if (told.result.ok) {
+    assert.equal(told.result.edits.handoff, "I changed checkout.js; the test is still to write.");
+    assert.equal(told.result.edits.unfinished, "stopped at the budget: the implementer was told the money ran out, and its handoff says what is left");
+  }
+  const ceiling = await run(async (request: ModelRequest) => ({ ...reply((await edit(request), "Out of calls.")), finishedEarly: "tool limit" as const }));
+  assert.ok(ceiling.result.ok && ceiling.result.edits.unfinished === "stopped at the tool limit of 60 calls: its handoff says what is left");
+
+  // Its last reply cut off part-way: the tool edits are kept.
+  const cut = await run(async (request: ModelRequest) => {
+    await edit(request);
+    return reply('{"edits": [{"file": "src/checkout.js", "find": "x');
+  });
+  assert.ok(cut.result.ok && /^the implementer's last reply could not be read \(The implementer's reply is not the JSON object asked for/.test(cut.result.edits.unfinished ?? ""));
+
+  // With nothing made yet, a stop is a failure, as before.
+  const empty = await run(async () => {
+    throw new ModelError("Model call stopped: the budget has no room for another turn", 0.2, true);
+  });
+  assert.equal(empty.result.ok, false);
 });
 
 test("an edit tool's answer always fits the size its budget check allows for", () => {

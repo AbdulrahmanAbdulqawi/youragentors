@@ -10,7 +10,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import type { CallModel, ModelRequest } from "./agent.ts";
+import { type CallModel, ModelError, type ModelRequest } from "./agent.ts";
 import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
@@ -98,6 +98,8 @@ function fakeModel(implementer: unknown, findings: Record<string, unknown[]> = {
     requests.push(request);
     const usage = { inputTokens: 1000, outputTokens: 100, apiDurationMs: 500, modelsUsed: ["claude-opus-5-5"] };
     if (/You are the implementer/.test(request.system)) {
+      // A function plays the implementer itself: it may call the tools the request offers, then reply or throw.
+      if (typeof implementer === "function") return { ...usage, costUsd: 0.04, ...(await (implementer as Implementer)(request)) };
       return { ...usage, costUsd: 0.04, text: typeof implementer === "string" ? implementer : JSON.stringify(implementer) };
     }
     const kind = /You are the (\w+) reviewer/.exec(request.system)![1]!;
@@ -105,6 +107,7 @@ function fakeModel(implementer: unknown, findings: Record<string, unknown[]> = {
   };
   return { callModel, requests };
 }
+type Implementer = (request: ModelRequest) => Promise<{ text: string; finishedEarly?: "budget" | "tool limit" }>;
 
 /**
  * Plans and runs implement on a fresh target, and checks that the target is as
@@ -206,6 +209,28 @@ test("a file outside the spec is built and reviewed, and every record says a per
   assert.match(files["handoff.md"]!, /## Files outside the spec\n\nThe spec did not name these\.[^\n]*a person must accept them before this change becomes a pull request\.\n\n- `src\/cart\.js`: findCoupon needs a comment/);
   assert.deepEqual(JSON.parse(files["result.json"]!).edits.outside, [{ file: "src/cart.js", why }]);
   assert.match(describeOutcome(outcome), /Outside the spec, waiting for a person to accept them:\n  src\/cart\.js: findCoupon needs/);
+});
+
+test("work cut short by the budget is built, reviewed and shown, marked not ready (v4 item B5)", async () => {
+  const useTool = (request: ModelRequest, name: string, args: Record<string, unknown>) => request.tools!.list.find((t) => t.name === name)!.run(args);
+  // It fixes checkout.js with a tool, then the money runs out before it writes the test or replies.
+  const { outcome, files, requests, runs } = await implement(async (request: ModelRequest) => {
+    await useTool(request, "edit_file", goodEdits[0]!);
+    throw new ModelError("Model call stopped: the budget has no room for another turn", 1.49, true);
+  });
+  assert.equal(outcome.status, "not ready");
+  assert.equal(
+    outcome.headline,
+    "Not ready: stopped at the budget: the money for the implementer ran out before it could reply, so it wrote no handoff; 1 of 2 code checks failed.",
+  );
+  assert.match(outcome.patch!, /^\+  const coupon = coupons\.find\(\(c\) => c\.code === code\);$/m, "what it made is built");
+  assert.equal(requests.length, 4, "and reviewed, from the review's own share");
+  assert.match(files["handoff.md"]!, /^# Handoff from the implementer\n\nThe implementer stopped before it finished, so it wrote no handoff\./);
+  assert.match(files["handoff.md"]!, /## Not finished\n\nThe implementer did not finish: stopped at the budget: the money for the implementer ran out/);
+  assert.match(JSON.parse(files["result.json"]!).edits.unfinished, /^stopped at the budget/);
+  assert.equal(outcome.rounds.length, 1, "no fix round: a person decides what to do with unfinished work");
+  const [, , , , , cost] = runs[0]!;
+  assert.ok(Math.abs((cost as number) - (1.49 + 3 * 0.05)) < 1e-9, `what it cost still counts: ${cost}`);
 });
 
 test("a refused edit makes it not ready, the rest is still built and reviewed, and the handoff lists it", async () => {

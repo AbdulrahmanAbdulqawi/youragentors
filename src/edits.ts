@@ -166,6 +166,12 @@ export interface CheckedEdits {
    * before the change can become a pull request.
    */
   outside: Array<{ file: string; why: string }>;
+  /**
+   * Set when the implementer stopped before it finished (v4 item B5): why, as
+   * a reason the proposal is not ready, e.g. "stopped at the budget: …". The
+   * edits it made are kept, built and shown.
+   */
+  unfinished?: string;
 }
 
 /** Overlapping occurrences too: "aa" occurs twice in "aaa". */

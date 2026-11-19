@@ -502,11 +502,19 @@ function recordedCall(name: string, args: Record<string, unknown>): string {
   return `${name}(${shown.length > 300 ? `${shown.slice(0, 300)}…` : shown})`;
 }
 
+/** The handoff DevCrew writes when the implementer stopped before it could write its own. */
+export const NO_HANDOFF =
+  "The implementer stopped before it finished, so it wrote no handoff. The change below is what it made until then; " +
+  "what is left is not known. Read the change and the checks, then run the spec again with more money for the " +
+  "implementer (DEVCREW_MAX_USD_PER_IMPLEMENT), or split it into smaller specs.";
+
 /**
  * Runs the implementer and checks its edits: each edit made with a tool is
- * checked as it is made, and any edits in the final reply after them. A
- * failed call or a reply that cannot be read is returned as a failure with
- * what it cost, and nothing is applied; it is never half-used.
+ * checked as it is made, and any edits in the final reply after them. When it
+ * stops before it finishes (the money ran out, the call failed, its last reply
+ * cannot be read), the edits it already made are kept and marked unfinished
+ * (v4 item B5). With no edits made, such a stop is a failure with what it
+ * cost. Nothing is ever applied to the repository.
  */
 export async function runImplementer(
   deps: ImplementerDeps,
@@ -538,13 +546,32 @@ export async function runImplementer(
       tools: editing ? { maxCalls: prepared.plan.toolCalls, list: tools, resultBytes: IMPLEMENTER_TOOL_BYTES } : undefined,
     });
   } catch (error) {
+    const costUsd = error instanceof ModelError ? error.costUsd : 0;
+    const why = (error as Error).message.replace(/\.$/, "");
+    if (session.applied > 0) {
+      return {
+        ok: true,
+        edits: {
+          ...session.result(NO_HANDOFF),
+          unfinished:
+            error instanceof ModelError && error.budget
+              ? "stopped at the budget: the money for the implementer ran out before it could reply, so it wrote no handoff"
+              : `the implementer stopped before it finished (${why}), so it wrote no handoff`,
+        },
+        toolCalls,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd,
+        durationMs: Date.now() - started,
+      };
+    }
     return {
       ok: false,
       error: `The implementer's call failed: ${(error as Error).message}`,
       toolCalls,
       inputTokens: 0,
       outputTokens: 0,
-      costUsd: error instanceof ModelError ? error.costUsd : 0,
+      costUsd,
       durationMs: Date.now() - started,
     };
   }
@@ -556,11 +583,28 @@ export async function runImplementer(
     outputTokens: response.outputTokens,
     costUsd: response.costUsd,
   };
+  // Told to finish before it chose to: its reply says what is left, and the proposal is not ready.
+  const toldToFinish =
+    response.finishedEarly === "budget"
+      ? "stopped at the budget: the implementer was told the money ran out, and its handoff says what is left"
+      : response.finishedEarly === "tool limit"
+        ? `stopped at the tool limit of ${prepared.plan.toolCalls} calls: its handoff says what is left`
+        : undefined;
   try {
     const reply = editing ? readFinalReply(response.text) : parseImplementerReply(response.text);
     for (const raw of reply.edits) await session.apply(raw);
-    return { ok: true, edits: session.result(reply.handoff), ...usage, durationMs: Date.now() - started };
+    const edits = session.result(reply.handoff);
+    return { ok: true, edits: toldToFinish ? { ...edits, unfinished: toldToFinish } : edits, ...usage, durationMs: Date.now() - started };
   } catch (error) {
+    const why = (error as Error).message.replace(/\.$/, "");
+    if (session.applied > 0) {
+      return {
+        ok: true,
+        edits: { ...session.result(NO_HANDOFF), unfinished: toldToFinish ?? `the implementer's last reply could not be read (${why})` },
+        ...usage,
+        durationMs: Date.now() - started,
+      };
+    }
     return {
       ok: false,
       error: `${(error as Error).message} It began: ${response.text.slice(0, 200)}`,
