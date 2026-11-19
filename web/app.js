@@ -5,6 +5,44 @@
 // as HTML.
 "use strict";
 
+// Light or dark: the computer's setting, unless a choice was saved on this computer.
+// Set first, so the page is drawn in the right colours. Storage can be blocked; then the choice is not kept.
+const THEME_KEY = "devcrew-theme";
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+function savedTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    return saved === "dark" || saved === "light" ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+const shownTheme = () => document.documentElement.dataset.theme ?? (darkQuery.matches ? "dark" : "light");
+
+function labelThemeButton() {
+  const label = shownTheme() === "dark" ? "Switch to light" : "Switch to dark";
+  const button = document.getElementById("theme");
+  button?.setAttribute("aria-label", label);
+  button?.setAttribute("title", label);
+}
+
+const saved = savedTheme();
+if (saved) document.documentElement.dataset.theme = saved;
+labelThemeButton();
+darkQuery.addEventListener("change", labelThemeButton);
+document.getElementById("theme")?.addEventListener("click", () => {
+  const next = shownTheme() === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch {
+    // Not kept for next time; the page still switches now.
+  }
+  labelThemeButton();
+});
+
 const view = document.getElementById("view");
 
 /** Builds an element. Children are nodes or strings; strings become text nodes. */
@@ -1248,11 +1286,17 @@ async function proposalView(id) {
 // ---------------------------------------------------------------- router
 
 async function refreshSpend() {
+  const box = document.getElementById("spend-box");
   try {
     const status = await api("/api/status");
     document.getElementById("spend").textContent = `${money(status.spentUsd)} of ${money(status.capUsd)} used this month`;
+    const used = status.capUsd > 0 ? Math.min(100, (status.spentUsd / status.capUsd) * 100) : 0;
+    // Set through the style object, not a style attribute: the page's policy blocks inline styles.
+    document.getElementById("spend-fill").style.width = `${used}%`;
+    box.hidden = false;
   } catch {
     document.getElementById("spend").textContent = "";
+    box.hidden = true;
   }
 }
 

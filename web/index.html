@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>DevCrew</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500;600&amp;display=swap">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="#/review">DevCrew<span class="dot">.</span></a>
+  <a class="brand" href="#/review"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>DevCrew</a>
   <nav aria-label="Main" class="nav">
     <a href="#/review" data-nav="review">Review</a>
     <a href="#/implement" data-nav="implement">Implement</a>
@@ -18,8 +19,12 @@
     <a href="#/settings" data-nav="settings">Settings</a>
   </nav>
   <div class="spacer"></div>
-  <div class="spend" id="spend" aria-live="polite"></div>
-  <a class="btn dark" href="#/review">New review</a>
+  <div class="spend" id="spend-box" hidden>
+    <span id="spend" aria-live="polite"></span>
+    <span class="spend-bar" aria-hidden="true"><i id="spend-fill"></i></span>
+  </div>
+  <button class="theme" id="theme" type="button" aria-label="Switch to dark"></button>
+  <a class="btn primary" href="#/review">New review</a>
 </header>
 <main id="view" class="view" aria-live="polite"></main>
 <noscript>DevCrew's screen needs JavaScript.</noscript>
