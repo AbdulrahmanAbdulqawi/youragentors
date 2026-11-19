@@ -16,6 +16,7 @@ import { type ContractResult, describeContract, runContract } from "./contract.t
 import { type Db, logRun } from "./db.ts";
 import { resolveCommit, resolveRepo } from "./diff.ts";
 import { baseFileReader, type CheckedEdits, type ReadBase } from "./edits.ts";
+import { findTools } from "./find-tools.ts";
 import type { Embedder } from "./embed.ts";
 import {
   fileList,
@@ -24,6 +25,7 @@ import {
   type ImplementerResult,
   prepareFeedbackRound,
   prepareImplementer,
+  readingToolNames,
   type PreparedImplementer,
   type RoundFeedback,
   runImplementer,
@@ -86,7 +88,7 @@ export async function planImplement(
   const prepared = await prepareImplementer(spec, baseFileReader(repoRoot, baseCommit), {
     allowanceUsd: allowanceUsd * IMPLEMENTER_SHARE,
     price: priceFor(config.model).price,
-    toolNames: deps.searchAvailable ? ["read_file", "search"] : ["read_file"],
+    toolNames: readingToolNames(deps.searchAvailable),
     repoFiles: await fileList(repoRoot, baseCommit),
   });
   return {
@@ -261,7 +263,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   const readBase = baseFileReader(planned.repoRoot, planned.baseCommit);
   const { boundary } = planned.prepared;
   // read_file, edit_file and create_file come with the implementer's edit session.
-  const tools: ModelTool[] = [];
+  const tools: ModelTool[] = findTools(planned.repoRoot, planned.baseCommit, boundary, IMPLEMENTER_TOOL_BYTES);
   if (index) tools.push(indexSearchTool(db, index, boundary, IMPLEMENTER_TOOL_BYTES));
   const extraRounds = deps.extraRounds ?? EXTRA_ROUNDS;
   const spent = { inputTokens: 0, outputTokens: 0, costUsd: 0 };

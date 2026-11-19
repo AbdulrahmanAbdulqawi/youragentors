@@ -17,7 +17,7 @@ import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { describeOutcome, describePlan, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golden.ts";
-import { baseReadFileTool, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
+import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { describePlan as describePrPlan, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
@@ -432,7 +432,7 @@ async function main(argv: string[]): Promise<number> {
       const repo = values.name ?? path.basename(projectRoot).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       const prepared = await preparePlanner(
-        { db, config, toolNames: indexed ? ["read_file", "search"] : ["read_file"] },
+        { db, config, toolNames: readingToolNames(indexed) },
         request,
         repoRoot,
         baseCommit,
@@ -447,10 +447,10 @@ async function main(argv: string[]): Promise<number> {
         console.log("\nIMPLEMENT_PLAN_PLANNED --plan-only: nothing was sent to a model.");
         return 0;
       }
-      const tools = [baseReadFileTool(repoRoot, baseCommit, prepared.boundary)];
-      if (indexed) {
-        tools.push(indexSearchTool(db, { repo, embed: await createEmbedder(config.embedding) }, prepared.boundary, IMPLEMENTER_TOOL_BYTES));
-      }
+      const search = indexed
+        ? indexSearchTool(db, { repo, embed: await createEmbedder(config.embedding) }, prepared.boundary, IMPLEMENTER_TOOL_BYTES)
+        : undefined;
+      const tools = readingTools(repoRoot, baseCommit, prepared.boundary, search);
       const started = Date.now();
       const draft = await writePlanDraft({ db, config, callModel: callClaude, tools }, request, prepared, {
         repoRoot,
@@ -534,7 +534,7 @@ async function main(argv: string[]): Promise<number> {
       const repo = values.name ?? path.basename(projectRoot).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       const prepared = await prepareSpecWriter(
-        { db, config, toolNames: indexed ? ["read_file", "search"] : ["read_file"] },
+        { db, config, toolNames: readingToolNames(indexed) },
         ticket,
         repoRoot,
         baseCommit,
@@ -549,10 +549,10 @@ async function main(argv: string[]): Promise<number> {
         console.log("\nIMPLEMENT_SPEC_PLANNED --plan-only: nothing was sent to a model.");
         return 0;
       }
-      const tools = [baseReadFileTool(repoRoot, baseCommit, prepared.boundary)];
-      if (indexed) {
-        tools.push(indexSearchTool(db, { repo, embed: await createEmbedder(config.embedding) }, prepared.boundary, IMPLEMENTER_TOOL_BYTES));
-      }
+      const search = indexed
+        ? indexSearchTool(db, { repo, embed: await createEmbedder(config.embedding) }, prepared.boundary, IMPLEMENTER_TOOL_BYTES)
+        : undefined;
+      const tools = readingTools(repoRoot, baseCommit, prepared.boundary, search);
       const started = Date.now();
       const draft = await writeSpecDraft({ db, config, callModel: callClaude, tools }, ticket, prepared, {
         repoRoot,

@@ -166,19 +166,24 @@ test("a ticket too large for the per-run cap is refused before any model call", 
   }
 });
 
-test("the file list is cut to its size limit and says how many more there are", async () => {
+test("a file list too long to show becomes a folder overview within its size limit", async () => {
   const repo = mkdtempSync(path.join(tmpdir(), "devcrew-file-list-"));
   try {
     const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" });
     git("init", "-q", "-b", "main");
-    for (let i = 0; i < 600; i++) writeFileSync(path.join(repo, `file-number-${String(i).padStart(4, "0")}.txt`), "x");
+    for (const folder of ["src/services", "src/pages"]) mkdirSync(path.join(repo, folder), { recursive: true });
+    for (let i = 0; i < 300; i++) writeFileSync(path.join(repo, `src/services/service-number-${String(i).padStart(4, "0")}.ts`), "x");
+    for (let i = 0; i < 300; i++) writeFileSync(path.join(repo, `src/pages/page-number-${String(i).padStart(4, "0")}.ts`), "x");
+    writeFileSync(path.join(repo, "README.md"), "x");
     git("add", "-A");
     git("commit", "-q", "-m", "many");
     const list = await fileList(repo, "HEAD");
-    const lines = list.split("\n");
-    assert.ok(Buffer.byteLength(list) <= FILE_LIST_BYTES + 100);
-    assert.match(lines.at(-1)!, /^…and \d+ more files: use search or read_file to find them\.$/);
-    assert.equal(lines.length - 1 + Number(/and (\d+) more/.exec(lines.at(-1)!)![1]), 600);
+    assert.ok(Buffer.byteLength(list) <= FILE_LIST_BYTES + 300);
+    assert.equal(
+      list,
+      "(601 files: too many to list, so this is an overview of the folders, with how many files each holds. See a folder with list_files; find code by name with grep.)\n" +
+        "src/ (600)\n  pages/ (300)\n  services/ (300)\nREADME.md",
+    );
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

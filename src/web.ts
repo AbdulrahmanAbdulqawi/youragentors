@@ -27,7 +27,7 @@ import { indexRepo } from "./indexer.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
 import { planImplement, proposalFiles, runImplement } from "./implement.ts";
-import { baseReadFileTool, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
+import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { OpenPrError, openPr, planOpenPr, type Runner } from "./open-pr.ts";
 import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
@@ -725,12 +725,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         const root = await readAt(projectRoot, base);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a ticket over the budget is refused with nothing spent.
-        const prepared = await prepareSpecWriter({ db, config, toolNames: ["read_file", "search"] }, ticket, root, baseCommit);
+        const prepared = await prepareSpecWriter({ db, config, toolNames: readingToolNames(true) }, ticket, root, baseCommit);
         return start("spec", name, "The spec writer is reading the ticket and the project.", async (job) => {
-          const tools = [
-            baseReadFileTool(root, baseCommit, prepared.boundary),
+          const tools = readingTools(
+            root,
+            baseCommit,
+            prepared.boundary,
             indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
-          ];
+          );
           const draft = await writeSpecDraft({ db, config, callModel: deps.callModel, tools }, ticket, prepared, { repoRoot: root, base, baseCommit });
           job.draft = { project: name, base, spec: draft.spec, notes: draft.notes, removed: draft.removed };
           job.message = "The draft is ready for you to read and edit.";
@@ -749,12 +751,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         const root = await readAt(projectRoot, base);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a request over the budget is refused with nothing spent.
-        const prepared = await preparePlanner({ db, config, toolNames: ["read_file", "search"] }, ask, root, baseCommit);
+        const prepared = await preparePlanner({ db, config, toolNames: readingToolNames(true) }, ask, root, baseCommit);
         return start("plan", name, "The planner is reading the request and the project.", async (job) => {
-          const tools = [
-            baseReadFileTool(root, baseCommit, prepared.boundary),
+          const tools = readingTools(
+            root,
+            baseCommit,
+            prepared.boundary,
             indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
-          ];
+          );
           const draft = await writePlanDraft({ db, config, callModel: deps.callModel, tools }, ask, prepared, { repoRoot: root, base, baseCommit });
           job.plan = {
             project: name,

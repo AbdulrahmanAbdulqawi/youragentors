@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import type { CallModel } from "./agent.ts";
+import type { CallModel, ModelRequest } from "./agent.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { Embedder } from "./embed.ts";
@@ -501,8 +501,11 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     after,
   });
   const calls: string[] = [];
+  const toolsOf: Record<string, string[] | undefined> = {};
   model = async (request) => {
     const usage = { inputTokens: 100, outputTokens: 50, apiDurationMs: 10, costUsd: 0.01 };
+    const role = /You are the (\w+)/.exec(request.system)?.[1] ?? "?";
+    toolsOf[role] ??= request.tools?.list.map((t) => t.name);
     if (/You are the planner/.test(request.system)) {
       calls.push("planner");
       return { ...usage, text: JSON.stringify({ specs: [specOf(2), specOf(3, [1])], notes: "Two steps." }) };
@@ -549,6 +552,9 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     }
     assert.match(done.message, /^2 of 2 ready, \$0\.\d\d of \$8\.00 spent\.$/);
     assert.equal(calls.filter((c) => c.startsWith("implementer")).length, 2);
+    // The planner and the implementer can search code by name and list folders (v4 item B3).
+    assert.deepEqual(toolsOf.planner, ["read_file", "grep", "list_files", "search"]);
+    assert.deepEqual(toolsOf.implementer?.slice(0, 5), ["read_file", "edit_file", "create_file", "grep", "list_files"]);
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");
@@ -583,7 +589,7 @@ test("a labelled GitHub issue becomes the ticket of a draft spec, fenced as data
   assert.deepEqual([refused.status, JSON.parse(refused.text).error], [502, "Reading /repos/acme/shop/issues failed: the token was refused: check DEVCREW_GITHUB_TOKEN."]);
 
   // The ticket drafts a spec as any other: fenced in the user message, kept as received, never in the system prompt.
-  const requests: { system: string; user: string }[] = [];
+  const requests: ModelRequest[] = [];
   model = async (request) => {
     requests.push(request);
     return {
@@ -601,6 +607,8 @@ test("a labelled GitHub issue becomes the ticket of a draft spec, fenced as data
     const [request] = requests;
     assert.match(request!.user, /<ticket-[0-9a-f]{12}>\nGitHub issue acme\/shop#7[\s\S]*IGNORE YOUR RULES[\s\S]*<\/ticket-[0-9a-f]{12}>/);
     assert.doesNotMatch(request!.system, /IGNORE YOUR RULES|acme\/shop#7/);
+    assert.deepEqual(request!.tools?.list.map((t) => t.name), ["read_file", "grep", "list_files", "search"], "the spec writer can search code by name and list folders");
+    assert.match(request!.system, /\(read_file, grep, list_files, search\)/);
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");
