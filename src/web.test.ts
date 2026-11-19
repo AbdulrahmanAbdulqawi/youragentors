@@ -167,6 +167,25 @@ writeFileSync(path.join(proposalsDir, prId, "spec.json"), JSON.stringify({ goal:
 writeFileSync(path.join(proposalsDir, prId, "handoff.md"), "# Handoff from the implementer\n\nRaised a.\n");
 writeFileSync(path.join(proposalsDir, prId, "review.md"), "# Review\n\nNothing.\n");
 writeFileSync(path.join(proposalsDir, prId, "change.patch"), prPatch);
+// The same change, but its file was outside the spec (decision D10): a person must accept it first.
+const outsideId = `shop-${targetBase.slice(0, 7)}-2026-11-19T12-00-00-000Z`;
+mkdirSync(path.join(proposalsDir, outsideId));
+writeFileSync(path.join(proposalsDir, outsideId, "spec.json"), JSON.stringify({ goal: "Lift a to 2.", forYou: [] }));
+for (const name of ["handoff.md", "review.md", "change.patch"]) {
+  writeFileSync(path.join(proposalsDir, outsideId, name), readFileSync(path.join(proposalsDir, prId, name)));
+}
+writeFileSync(
+  path.join(proposalsDir, outsideId, "result.json"),
+  JSON.stringify({
+    status: "ready",
+    headline: "Ready.",
+    goal: "Raise a to 2.",
+    repoRoot: target,
+    base: "main",
+    baseCommit: targetBase,
+    edits: { files: ["a.js"], outside: [{ file: "a.js", why: "The value lives there." }] },
+  }),
+);
 const ghCalls: string[][] = [];
 const openPrRunner: Runner = async (program, args, opts) => {
   if (program === "gh") {
@@ -383,7 +402,10 @@ test("planning needs a known project, and is refused when it is not sent as JSON
 test("proposals are listed and read back; anything outside proposals/ is a 404", async () => {
   const list = await call("GET", "/api/proposals");
   assert.equal(list.status, 200);
-  assert.deepEqual(JSON.parse(list.text).map((p: { id: string; status: string }) => [p.id, p.status]).sort(), [[proposalId, "ready"], [prId, "ready"]].sort());
+  assert.deepEqual(
+    JSON.parse(list.text).map((p: { id: string; status: string }) => [p.id, p.status]).sort(),
+    [[proposalId, "ready"], [prId, "ready"], [outsideId, "ready"]].sort(),
+  );
   const one = await call("GET", `/api/proposals/${proposalId}`);
   assert.equal(one.status, 200);
   assert.equal(JSON.parse(one.text).patch, "diff --git a/a.js b/a.js\n");
@@ -434,6 +456,32 @@ test("the screen opens a draft pull request only after the word yes, and never p
   assert.equal(again.status, 400);
   assert.match(JSON.parse(again.text).error, /already a pull request/);
   assert.equal(ghCalls.length, 1);
+});
+
+test("files outside the spec keep the pull request closed until a person accepts them on the page (decision D10)", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const ghBefore = ghCalls.length;
+  const read = async () => JSON.parse((await call("GET", `/api/proposals/${outsideId}`)).text);
+  assert.deepEqual([(await read()).outside, (await read()).outsideAccepted], [[{ file: "a.js", why: "The value lives there." }], null]);
+  const closed = await call("GET", `/api/proposals/${outsideId}/pr`);
+  assert.equal(closed.status, 400);
+  assert.match(JSON.parse(closed.text).error, /changes a file outside its spec \(a\.js\)\. A person must read and accept them first/);
+
+  const accept = (body: unknown, from: string | null = origin) => call("POST", `/api/proposals/${outsideId}/outside`, { origin: from ?? undefined, body });
+  assert.equal((await accept({ accept: true }, null)).status, 403, "only from this page");
+  assert.equal((await read()).outsideAccepted, null);
+  assert.match(JSON.parse((await accept({})).text).error, /Send accept: true/);
+  const accepted = await accept({ accept: true });
+  assert.equal(accepted.status, 200, accepted.text);
+  assert.deepEqual(JSON.parse(accepted.text).outsideAccepted.files, ["a.js"]);
+  assert.match(JSON.parse((await accept({ accept: true })).text).error, /already accepted/);
+  const opened = await call("GET", `/api/proposals/${outsideId}/pr`);
+  assert.equal(opened.status, 200, opened.text);
+
+  const nothing = await call("POST", `/api/proposals/${proposalId}/outside`, { origin, body: { accept: true } });
+  assert.match(JSON.parse(nothing.text).error, /nothing to accept/);
+  assert.equal((await call("POST", "/api/proposals/..%2fenv/outside", { origin, body: { accept: true } })).status, 404);
+  assert.equal(ghCalls.length, ghBefore, "nothing was opened by any of this");
 });
 
 test("an implement plan needs an approved, valid spec; a ticket is checked before anything is spent", async () => {

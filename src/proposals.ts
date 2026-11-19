@@ -48,6 +48,35 @@ export interface PullRequestRecord {
   openedAt: string;
 }
 
+/** A person's OK for the files a proposal changed outside its spec (decision D10). */
+export interface OutsideAcceptance {
+  files: string[];
+  acceptedAt: string;
+}
+
+/** The OK on record for a proposal folder, or null when there is none. */
+export async function readOutsideAcceptance(folder: string): Promise<OutsideAcceptance | null> {
+  const text = await readText(folder, "outside-accepted.json");
+  return text === undefined ? null : (JSON.parse(text) as OutsideAcceptance);
+}
+
+/**
+ * Records that a person accepted the files a proposal changed outside its
+ * spec, exactly as result.json lists them. Writes only inside the proposal's
+ * own folder, once: an acceptance is never overwritten.
+ */
+export async function acceptOutsideFiles(proposalsDir: string, id: string, now: Date = new Date()): Promise<OutsideAcceptance> {
+  const folder = await folderOf(proposalsDir, id);
+  const raw = await readText(folder, "result.json");
+  if (raw === undefined) throw new ProposalNotFound(id);
+  const outside = (JSON.parse(raw) as StoredResult).edits?.outside ?? [];
+  if (outside.length === 0) throw new Error("This proposal changes no file outside its spec; there is nothing to accept.");
+  if (await readOutsideAcceptance(folder)) throw new Error("These files were already accepted.");
+  const record: OutsideAcceptance = { files: outside.map((o) => o.file), acceptedAt: now.toISOString() };
+  await writeFile(path.join(folder, "outside-accepted.json"), `${JSON.stringify(record, null, 2)}\n`, { flag: "wx" });
+  return record;
+}
+
 /** Records the pull request a proposal became. Fails if one is already recorded: one proposal, one pull request. */
 export async function recordPullRequest(folder: string, record: Omit<PullRequestRecord, "openedAt">, now: Date = new Date()): Promise<void> {
   const full: PullRequestRecord = { ...record, openedAt: now.toISOString() };
@@ -65,7 +94,12 @@ interface StoredResult {
   costUsd?: number;
   durationMs?: number;
   implementer?: { ok?: boolean; error?: string; toolCalls?: string[] };
-  edits?: { files?: string[]; created?: string[]; refused?: Array<{ file: string; reason: string }> };
+  edits?: {
+    files?: string[];
+    created?: string[];
+    refused?: Array<{ file: string; reason: string }>;
+    outside?: Array<{ file: string; why: string }>;
+  };
   contract?: { passed?: boolean; checks?: Array<Record<string, unknown> & { passed?: boolean }> };
   tests?: Record<string, unknown>;
   review?: {
@@ -171,6 +205,9 @@ export async function readProposal(proposalsDir: string, id: string) {
     changedFiles: result.edits?.files ?? [],
     createdFiles: result.edits?.created ?? [],
     refused: result.edits?.refused ?? [],
+    /** Files changed outside the spec, each with the implementer's reason; a person must accept them (decision D10). */
+    outside: result.edits?.outside ?? [],
+    outsideAccepted: await readOutsideAcceptance(folder),
     checks: (result.contract?.checks ?? []).map((c) => ({
       id: String(c.id ?? ""),
       file: String(c.file ?? ""),

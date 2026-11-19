@@ -77,8 +77,15 @@ export function readFinalReply(text: string): ImplementerReply {
   return { edits: edits ?? [], handoff: handoff.trim() };
 }
 
-const changeSchema = z.object({ file: z.string().min(1), find: z.string().min(1), replace: z.string() }).strict();
-const createSchema = z.object({ file: z.string().min(1), content: z.string() }).strict();
+/** Why a file outside the spec is needed (v4 item B4, decision D10): one sentence for the person who accepts it. */
+const whyOutside = z.string().max(500).optional();
+const changeSchema = z
+  .object({ file: z.string().min(1), find: z.string().min(1), replace: z.string(), why_outside: whyOutside })
+  .strict();
+const createSchema = z.object({ file: z.string().min(1), content: z.string(), why_outside: whyOutside }).strict();
+
+/** The reason an edit to a file the spec does not name is refused when it gives no why_outside. */
+export const OUTSIDE_SPEC = "the spec does not allow this file";
 
 /** Folders whose files configure CI, at any depth. Compared in lower case. */
 const CI_FOLDERS = new Set([".github", ".gitlab", ".circleci", ".buildkite"]);
@@ -153,6 +160,12 @@ export interface CheckedEdits {
   files: Map<string, string>;
   /** Which of those files are new. */
   created: Set<string>;
+  /**
+   * Files the spec does not name that an edit changed or created anyway, each
+   * with the implementer's reason (decision D10). A person must accept them
+   * before the change can become a pull request.
+   */
+  outside: Array<{ file: string; why: string }>;
 }
 
 /** Overlapping occurrences too: "aa" occurs twice in "aaa". */
@@ -168,7 +181,7 @@ const toLf = (text: string): string => text.replace(/\r\n/g, "\n");
 
 /** What one edit came to: applied, or refused with the reason. */
 export type EditOutcome =
-  | { ok: true; file: string; kind: "change" | "create"; lines: number }
+  | { ok: true; file: string; kind: "change" | "create"; lines: number; outside?: true }
   | { ok: false; file: string; reason: string };
 
 /**
@@ -187,6 +200,8 @@ export class EditSession {
   readonly #files = new Map<string, string>();
   readonly #created = new Set<string>();
   readonly #crlf = new Set<string>();
+  /** Files outside the spec, with the reason the first edit to each gave. */
+  readonly #outside = new Map<string, string>();
   #count = 0;
 
   constructor(allowed: readonly string[], readBase: ReadBase) {
@@ -229,7 +244,11 @@ export class EditSession {
     const path = checked.path;
     const forbidden = forbiddenFile(path);
     if (forbidden) return refuse(forbidden);
-    if (!allowsFile(this.#allowed, path)) return refuse("the spec does not allow this file");
+    // A file the spec does not name is allowed only with a reason, and only
+    // after the forbidden files above are refused: a reason never opens those.
+    const inSpec = allowsFile(this.#allowed, path);
+    const outside = inSpec ? undefined : edit.why_outside?.trim() || undefined;
+    if (!inSpec && !outside) return refuse(OUTSIDE_SPEC);
 
     // The file as earlier edits left it, or as it is at the base.
     const touched = this.#files.has(path);
@@ -251,7 +270,7 @@ export class EditSession {
             : "the file already exists; change it with find and replace",
         );
       }
-      return this.#accept(index, path, "create", edit.content);
+      return this.#accept(index, path, "create", edit.content, outside);
     }
 
     if (current === undefined) return refuse("there is no such file at the base; create it with content instead");
@@ -269,14 +288,16 @@ export class EditSession {
     }
     if (find === replace) return refuse("it changes nothing: find and replace are the same");
     const at = current.indexOf(find);
-    return this.#accept(index, path, "change", current.slice(0, at) + replace + current.slice(at + find.length));
+    return this.#accept(index, path, "change", current.slice(0, at) + replace + current.slice(at + find.length), outside);
   }
 
-  #accept(index: number, path: string, kind: "change" | "create", text: string): EditOutcome {
+  #accept(index: number, path: string, kind: "change" | "create", text: string, outside?: string): EditOutcome {
+    if (outside && !this.#outside.has(path)) this.#outside.set(path, outside);
     this.#files.set(path, text);
     if (kind === "create") this.#created.add(path);
     this.#accepted.push({ index, file: path, kind });
-    return { ok: true, file: path, kind, lines: text.split("\n").length };
+    const lines = text.split("\n").length;
+    return this.#outside.has(path) ? { ok: true, file: path, kind, lines, outside: true } : { ok: true, file: path, kind, lines };
   }
 
   /** The edits so far, with the handoff; a CRLF file gets its CRLF breaks back. */
@@ -289,6 +310,7 @@ export class EditSession {
       refused: [...this.#refused],
       files,
       created: new Set(this.#created),
+      outside: [...this.#outside].map(([file, why]) => ({ file, why })),
     };
   }
 }

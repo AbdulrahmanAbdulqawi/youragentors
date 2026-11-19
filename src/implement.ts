@@ -239,7 +239,10 @@ function feedbackOf(p: Proposal): RoundFeedback {
   };
 }
 
-/** Round 1's edits with a later round's on top: the later text wins, and a file stays "created" if it was. */
+/**
+ * Round 1's edits with a later round's on top: the later text wins, a file
+ * stays "created" if it was, and a file outside the spec keeps its first reason.
+ */
 function mergeEdits(before: CheckedEdits, round: CheckedEdits): CheckedEdits {
   const files = new Map(before.files);
   for (const [p, text] of round.files) files.set(p, text);
@@ -249,6 +252,7 @@ function mergeEdits(before: CheckedEdits, round: CheckedEdits): CheckedEdits {
     refused: [...before.refused, ...round.refused],
     files,
     created: new Set([...before.created, ...round.created]),
+    outside: [...before.outside, ...round.outside.filter((o) => !before.outside.some((b) => b.file === o.file))],
   };
 }
 
@@ -465,10 +469,16 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
       : status === "failed"
         ? `Failed: ${reasons.join("; ")}`
         : `Not ready${after}${keptRound < rounds.length ? ` (round ${keptRound}'s proposal kept)` : ""}: ${reasons.join("; ")}.`;
+  // Files outside the spec (decision D10): said in the headline, so no one opens a pull request without seeing them.
+  const outside = edits?.outside.length ?? 0;
+  const headlineWithOutside =
+    outside > 0 && status !== "failed"
+      ? `${headline} ${plural(outside, "file is", "files are")} outside the spec and need${outside === 1 ? "s" : ""} your OK before a pull request.`
+      : headline;
 
   const outcome: ImplementOutcome = {
     status,
-    headline,
+    headline: headlineWithOutside,
     reasons: status === "ready" ? [] : reasons,
     implementer,
     edits,
@@ -523,6 +533,7 @@ export function resultJson(config: Config, spec: Spec, planned: PlannedImplement
       refused: edits.refused,
       files: [...edits.files.keys()],
       created: [...edits.created],
+      outside: edits.outside,
     },
     contract,
     review: review && reviewAsJson(config, review),
@@ -543,6 +554,11 @@ export function handoffMarkdown(outcome: ImplementOutcome): string {
     return `${lines.join("\n").trimEnd()}\n`;
   }
   lines.push(outcome.edits.handoff, "");
+  if (outcome.edits.outside.length > 0) {
+    lines.push("## Files outside the spec", "", "The spec did not name these. The implementer changed them anyway, saying why; a person must accept them before this change becomes a pull request.", "");
+    for (const o of outcome.edits.outside) lines.push(`- \`${o.file}\`: ${o.why}`);
+    lines.push("");
+  }
   if (outcome.edits.refused.length > 0) {
     lines.push("## Edits DevCrew refused", "", "These were not applied:", "");
     for (const r of outcome.edits.refused) lines.push(`- edit ${r.index + 1}, \`${r.file}\`: ${r.reason}`);
@@ -595,6 +611,9 @@ export function describeOutcome(outcome: ImplementOutcome): string {
           (r.stopped ? `; stopped: ${r.stopped}` : ""),
       );
     }
+  }
+  if (outcome.edits && outcome.edits.outside.length > 0) {
+    lines.push("", "Outside the spec, waiting for a person to accept them:", ...outcome.edits.outside.map((o) => `  ${o.file}: ${o.why}`));
   }
   if (outcome.edits && outcome.edits.refused.length > 0) {
     lines.push("", "Refused edits:", ...outcome.edits.refused.map((r) => `  ${r.file}: ${r.reason}`));

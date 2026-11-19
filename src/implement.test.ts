@@ -14,7 +14,7 @@ import type { CallModel, ModelRequest } from "./agent.ts";
 import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
-import { planImplement, proposalFiles, runImplement } from "./implement.ts";
+import { describeOutcome, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import type { Spec } from "./spec.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
@@ -188,6 +188,24 @@ test("an empty proposal is not ready, is not reviewed, and keeps its handoff", a
   assert.deepEqual(Object.keys(files).sort(), ["handoff.md", "result.json", "spec.json"]);
   assert.match(files["handoff.md"]!, /The spec does not allow the file the fix needs\./);
   assert.equal(runs.length, 1);
+});
+
+test("a file outside the spec is built and reviewed, and every record says a person must accept it (decision D10)", async () => {
+  const why = "findCoupon needs a comment that unknown codes are expected.";
+  const { outcome, files, requests } = await implement({
+    edits: [...goodEdits, { file: "src/cart.js", find: "module.exports = { findCoupon };", replace: "// Unknown codes are expected.\nmodule.exports = { findCoupon };", why_outside: why }],
+    handoff: "Done; I also touched cart.js.",
+  });
+  assert.equal(outcome.status, "ready", "outside files do not make it not ready: they wait for a person");
+  assert.equal(
+    outcome.headline,
+    "Ready for you to look at: 3 files changed, all 2 code checks passed, no blocker in the review. 1 file is outside the spec and needs your OK before a pull request.",
+  );
+  assert.match(outcome.patch!, /^\+\/\/ Unknown codes are expected\.$/m);
+  assert.equal(requests.length, 4, "the whole change, the outside file too, is reviewed");
+  assert.match(files["handoff.md"]!, /## Files outside the spec\n\nThe spec did not name these\.[^\n]*a person must accept them before this change becomes a pull request\.\n\n- `src\/cart\.js`: findCoupon needs a comment/);
+  assert.deepEqual(JSON.parse(files["result.json"]!).edits.outside, [{ file: "src/cart.js", why }]);
+  assert.match(describeOutcome(outcome), /Outside the spec, waiting for a person to accept them:\n  src\/cart\.js: findCoupon needs/);
 });
 
 test("a refused edit makes it not ready, the rest is still built and reviewed, and the handoff lists it", async () => {
@@ -386,6 +404,28 @@ test("a failed check goes back to the implementer, and round 2 makes it ready", 
   assert.match(handoff, /^# Handoff from the implementer\n\nUnknown codes now charge the full price\.\n\n## Rounds\n/);
   assert.match(handoff, /### Round 2 \(the proposal you see\)\n\nAsked to fix:\n\n- code check test-calls-total failed\n\nChanged: `test\/checkout\.test\.js`, `src\/checkout\.js`\.\n\nThe implementer said: Added the missing test\.\n\nLeft after it: nothing, it was ready\./);
   assert.match(handoff, /### Round 1\n\nChanged: `src\/checkout\.js`\.\n\nLeft after it: 1 of 2 code checks failed\./);
+});
+
+test("files outside the spec are kept across rounds, each with its first reason (decision D10)", async () => {
+  const cartEdit = (replace: string, why: string) => ({ file: "src/cart.js", find: "module.exports = { findCoupon };", replace, why_outside: why });
+  const model = roundsModel([
+    { edits: [checkoutFix, cartEdit("// expected\nmodule.exports = { findCoupon };", "Round 1's reason.")], handoff: "Round 1." },
+    {
+      edits: [
+        testFile,
+        { file: "src/cart.js", find: "// expected", replace: "// unknown codes are expected", why_outside: "Round 2's reason." },
+        { file: "docs/coupons.md", content: "Unknown codes charge the full price.\n", why_outside: "Notes for support." },
+      ],
+      handoff: "Round 2.",
+    },
+  ]);
+  const { outcome } = await withRounds(model);
+  assert.equal(outcome.status, "ready");
+  assert.deepEqual(outcome.edits!.outside, [
+    { file: "src/cart.js", why: "Round 1's reason." },
+    { file: "docs/coupons.md", why: "Notes for support." },
+  ]);
+  assert.match(outcome.headline, /2 files are outside the spec and need your OK before a pull request\.$/);
 });
 
 test("a round that does not improve stops the loop, and the better proposal is kept", async () => {

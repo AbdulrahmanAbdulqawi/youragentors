@@ -812,6 +812,30 @@ function prBox(p) {
     fill(box, h("p", { class: "small muted" }, "Only a ready proposal can become a pull request."));
     return box;
   }
+  // Files outside the spec (decision D10): the pull request waits for a person's OK on exactly these.
+  if ((p.outside ?? []).length > 0 && !p.outsideAccepted) {
+    const accept = h("button", { class: "btn primary", type: "button" }, "Accept these files");
+    const status = h("div", { role: "status" });
+    accept.addEventListener("click", async () => {
+      accept.disabled = true;
+      try {
+        await api(`/api/proposals/${encodeURIComponent(p.id)}/outside`, { accept: true });
+        await route();
+      } catch (error) {
+        fill(status, failure(error));
+        accept.disabled = false;
+      }
+    });
+    fill(box,
+      h("h2", { class: "subtitle" }, "First, the files outside the spec"),
+      h("p", { class: "small muted" },
+        `This change also touches ${plural(p.outside.length, "file")} the spec did not name: ${p.outside.map((o) => o.file).join(", ")}. ` +
+        `Read why under "Changed outside the spec" and look at ${p.outside.length === 1 ? "it" : "them"} in the change. ` +
+        `A pull request can be opened once you accept ${p.outside.length === 1 ? "it" : "them"}.`),
+      h("div", { class: "row" }, accept),
+      status);
+    return box;
+  }
   const open = h("button", { class: "btn primary", type: "button" }, "Open a draft pull request…");
   open.addEventListener("click", async () => {
     open.disabled = true;
@@ -1282,6 +1306,14 @@ async function proposalView(id) {
   const main = h("section", { class: "main" },
     section("The goal", h("p", { class: "body" }, withCode(p.goal))),
     p.implementerError && h("div", { class: "notice bad" }, p.implementerError),
+    (p.outside ?? []).length > 0 && section("Changed outside the spec",
+      h("p", { class: "body" }, p.outsideAccepted
+        ? `You accepted ${p.outside.length === 1 ? "this file" : "these files"} ${when(p.outsideAccepted.acceptedAt)}.`
+        : "The spec did not name these files. The implementer changed them anyway and says why. Look at them in the change below: a pull request needs your OK for them first."),
+      h("div", { class: "rows" }, p.outside.map((o) =>
+        h("div", {},
+          h("span", { class: "grow" }, h("span", { class: "strong break" }, o.file), h("br"), h("span", { class: "small muted" }, o.why)),
+          h("span", { class: `state ${p.outsideAccepted ? "good" : "warn"}` }, p.outsideAccepted ? "Accepted" : "Needs your OK"))))),
     p.checks.length > 0 && section("Checks from the spec",
       h("div", { class: "rows" }, p.checks.map((c) =>
         h("div", {},

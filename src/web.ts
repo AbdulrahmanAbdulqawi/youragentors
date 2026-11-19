@@ -31,7 +31,7 @@ import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implem
 import { OpenPrError, openPr, planOpenPr, type Runner } from "./open-pr.ts";
 import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
-import { listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import { acceptOutsideFiles, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
 import type { Finding, ReviewerResult } from "./reviewer.ts";
@@ -712,6 +712,23 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       method: "GET",
       pattern: /^\/api\/proposals\/([^/]+)$/,
       run: async (match) => readProposal(proposalsDir, decodeURIComponent(match[1]!)),
+    },
+    {
+      // A person accepts the files a proposal changed outside its spec (decision D10). Writes only in proposals/.
+      method: "POST",
+      pattern: /^\/api\/proposals\/([^/]+)\/outside$/,
+      run: async (match, request) => {
+        const id = decodeURIComponent(match[1]!);
+        const body = await readJson(request);
+        if (body.accept !== true) throw new HttpError(400, "Send accept: true to accept the files outside the spec.");
+        try {
+          await acceptOutsideFiles(proposalsDir, id);
+        } catch (error) {
+          if (error instanceof ProposalNotFound) throw error;
+          throw new HttpError(400, (error as Error).message);
+        }
+        return readProposal(proposalsDir, id);
+      },
     },
     {
       // Drafts a spec from a ticket: one model call, read-only tools. The draft stays in the job for the person to edit.

@@ -264,6 +264,25 @@ test("without tools the implementer is asked for the one-JSON reply", async () =
   assert.match(bare.prompt.user, /Reply with the JSON object only\.$/);
 });
 
+test("the implementer may change a file outside the spec when it says why, and is told a person must accept it (decision D10)", async () => {
+  const answers: string[] = [];
+  const { result, requests } = await run(async (request: ModelRequest) => {
+    answers.push(await use(request, "create_file", { file: "src/cart.js", content: "x" }));
+    answers.push(await use(request, "edit_file", { file: "src/cart.js", find: "module.exports = {};", replace: "module.exports = { lookUp };", why_outside: "lookUp lives in the cart module." }));
+    answers.push(await use(request, "create_file", { file: ".env", content: "KEY=1\n", why_outside: "The ticket asks for it." }));
+    return reply("Done; cart.js is outside the spec.");
+  });
+  assert.equal(answers[0], "Refused, nothing changed: src/cart.js: the spec does not allow this file. If the goal truly needs this file, try again with why_outside saying why; a person decides. Otherwise leave it.");
+  assert.equal(answers[1], "Applied: src/cart.js changed, 2 lines now. It is outside the spec: a person will be asked to accept it.");
+  assert.match(answers[2]!, /^Refused, nothing changed: \.env: it is an environment file, which may hold secrets\. Fix the edit/);
+  assert.ok(result.ok);
+  if (result.ok) assert.deepEqual(result.edits.outside, [{ file: "src/cart.js", why: "lookUp lives in the cart module." }]);
+  const { system } = requests[0]!;
+  assert.match(system, /you may change or create it with why_outside: one sentence on why the goal needs it\. A person must accept each such file/);
+  assert.match(system, /always refused, with or without a reason/);
+  assert.match(system, /- edit_file \{"file", "find", "replace", "why_outside"\}/);
+});
+
 test("an edit tool's answer always fits the size its budget check allows for", () => {
   const longest = editAnswer({ ok: false, file: `src/${"a".repeat(2000)}.js`, reason: "its find text occurs 12 times in the file as the earlier edits left it; it must occur exactly once" });
   assert.ok(utf8Bytes(longest) <= EDIT_ANSWER_BYTES, `${utf8Bytes(longest)} bytes`);

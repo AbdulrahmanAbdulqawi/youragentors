@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { branchName, describePlan, fixBranchName, OpenPrError, openPr, parseGitHubRemote, planOpenPr, type Runner, runProgram } from "./open-pr.ts";
+import { acceptOutsideFiles, readProposal } from "./proposals.ts";
 
 const GITHUB_URL = "https://github.com/acme/shop.git";
 const NOW = new Date("2026-11-18T11:30:00Z");
@@ -227,6 +228,39 @@ test("refused before anything is pushed: not ready, not GitHub, no such base bra
     assert.equal(w.gh.length + notReady.gh.length + gitlab.gh.length, 0);
   } finally {
     for (const x of [notReady, gitlab, w]) rmSync(x.root, { recursive: true, force: true });
+  }
+});
+
+test("files outside the spec keep the pull request closed until a person accepts exactly them (decision D10)", async () => {
+  const w = makeWorld();
+  try {
+    const resultFile = path.join(w.proposal, "result.json");
+    const result = JSON.parse(readFileSync(resultFile, "utf8"));
+    const outside = [{ file: "test/app.test.js", why: "The new value needs a test, and the spec named no test file." }];
+    writeFileSync(resultFile, JSON.stringify({ ...result, edits: { ...result.edits, outside } }));
+    await assert.rejects(
+      planOpenPr(w.proposal, { run: w.run, now: NOW }),
+      /changes a file outside its spec \(test\/app\.test\.js\)\. A person must read and accept them first: press Accept these files/,
+    );
+
+    // The page shows them, then a person accepts them: once, and only for a proposal that has any.
+    const id = path.basename(w.proposal);
+    const shown = await readProposal(w.root, id);
+    assert.deepEqual([shown.outside, shown.outsideAccepted], [outside, null]);
+    const accepted = await acceptOutsideFiles(w.root, id, NOW);
+    assert.deepEqual(accepted, { files: ["test/app.test.js"], acceptedAt: NOW.toISOString() });
+    assert.deepEqual((await readProposal(w.root, id)).outsideAccepted, accepted);
+    await assert.rejects(acceptOutsideFiles(w.root, id), /already accepted/);
+    assert.ok((await planOpenPr(w.proposal, { run: w.run, now: NOW })).branch.startsWith("devcrew/"), "now it can be opened");
+
+    // An acceptance covers only the files it names.
+    writeFileSync(resultFile, JSON.stringify({ ...result, edits: { ...result.edits, outside: [...outside, { file: "app.js", why: "x" }] } }));
+    await assert.rejects(planOpenPr(w.proposal, { run: w.run, now: NOW }), /changes 2 files outside its spec \(test\/app\.test\.js, app\.js\)/);
+    writeFileSync(resultFile, JSON.stringify(result));
+    await assert.rejects(acceptOutsideFiles(w.root, id), /no file outside its spec; there is nothing to accept/);
+    assert.equal(w.gh.length, 0, "nothing was opened");
+  } finally {
+    rmSync(w.root, { recursive: true, force: true });
   }
 });
 

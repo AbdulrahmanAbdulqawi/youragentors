@@ -21,6 +21,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { withPatchCommit } from "./proposal.ts";
+import { readOutsideAcceptance } from "./proposals.ts";
 import { gitRead } from "./repo.ts";
 
 const run = promisify(execFile);
@@ -126,7 +127,7 @@ interface SavedResult {
   repoRoot?: unknown;
   base?: unknown;
   baseCommit?: unknown;
-  edits?: { files?: unknown };
+  edits?: { files?: unknown; outside?: Array<{ file: string; why: string }> };
   review?: { change?: { headCommit?: unknown } };
 }
 
@@ -180,6 +181,18 @@ export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?
     throw new OpenPrError(
       `This proposal is "${String(result.status)}", not ready: ${String(result.headline)} Only a ready proposal is opened as a pull request.`,
     );
+  }
+  // Files outside the spec (decision D10) go to GitHub only after a person accepted exactly these files.
+  const outside = result.edits?.outside ?? [];
+  if (outside.length > 0) {
+    const accepted = await readOutsideAcceptance(dir);
+    const same = accepted !== null && outside.every((o) => accepted.files.includes(o.file));
+    if (!same) {
+      throw new OpenPrError(
+        `This proposal changes ${outside.length === 1 ? "a file" : `${outside.length} files`} outside its spec (${outside.map((o) => o.file).join(", ")}). ` +
+          "A person must read and accept them first: press Accept these files on the proposal's page.",
+      );
+    }
   }
   const already = await readFile(path.join(dir, "pr.json"), "utf8").then(
     (text) => (JSON.parse(text) as { url?: string }).url ?? "a pull request",

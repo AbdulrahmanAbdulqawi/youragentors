@@ -215,6 +215,46 @@ test("an edit session checks each edit the moment it is made, and a refused one 
   assert.deepEqual(result.refused.map((e) => e.index), [0, 2], "every edit is numbered in the order it was made");
 });
 
+test("a file outside the spec is accepted only with a reason, and never a forbidden one (decision D10)", async () => {
+  const session = new EditSession(["src/cart.js"], fakeBase({ "src/cart.js": "a\n", "src/Program.cs": "builder.Build();\n" }));
+  assert.deepEqual(await session.apply({ file: "src/Program.cs", find: "builder.Build();", replace: "builder.AddWhatsApp();\nbuilder.Build();" }), {
+    ok: false,
+    file: "src/Program.cs",
+    reason: "the spec does not allow this file",
+  });
+  assert.deepEqual(await session.apply({ file: "src/Program.cs", find: "builder.Build();", replace: "x", why_outside: "   " }), {
+    ok: false,
+    file: "src/Program.cs",
+    reason: "the spec does not allow this file",
+  }, "a blank reason is no reason");
+  const why = "The new service must be registered at startup, and the spec did not name Program.cs.";
+  assert.deepEqual(
+    await session.apply({ file: "src/Program.cs", find: "builder.Build();", replace: "builder.AddWhatsApp();\nbuilder.Build();", why_outside: why }),
+    { ok: true, file: "src/Program.cs", kind: "change", lines: 3, outside: true },
+  );
+  assert.deepEqual(await session.apply({ file: "src/Whatsapp.cs", content: "class W {}\n", why_outside: "Its new service." }), {
+    ok: true,
+    file: "src/Whatsapp.cs",
+    kind: "create",
+    lines: 2,
+    outside: true,
+  });
+  for (const forbidden of [".github/workflows/ci.yml", ".env", "package-lock.json"]) {
+    const outcome = await session.apply({ file: forbidden, content: "x", why_outside: "The ticket says so." });
+    assert.equal(outcome.ok, false, `${forbidden} stays refused, reason or not`);
+  }
+  // A file the spec allows is not outside it, reason or not; a second edit keeps the first reason.
+  assert.deepEqual(await session.apply({ file: "src/cart.js", find: "a", replace: "b", why_outside: "x" }), { ok: true, file: "src/cart.js", kind: "change", lines: 2 });
+  await session.apply({ file: "src/Program.cs", find: "builder.Build();", replace: "app.Build();", why_outside: "another reason" });
+  assert.deepEqual(session.result("Done.").outside, [
+    { file: "src/Program.cs", why },
+    { file: "src/Whatsapp.cs", why: "Its new service." },
+  ]);
+  // The one-JSON reply may give a reason too.
+  const viaJson = await check([{ file: "docs/setup.md", content: "x", why_outside: "Setup steps for the new channel." }], ["src/**/*.js"]);
+  assert.deepEqual(viaJson.outside, [{ file: "docs/setup.md", why: "Setup steps for the new channel." }]);
+});
+
 test("with edit tools, the final reply is the handoff; the one-JSON reply still works", () => {
   assert.deepEqual(readFinalReply("  I added the WhatsApp service.\nThe page is left for spec 2.  "), {
     edits: [],
