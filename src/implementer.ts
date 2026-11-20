@@ -30,8 +30,10 @@ import type { Spec } from "./spec.ts";
 /**
  * The ceiling on the implementer's tool calls. Below it, money decides: each
  * call is answered only while the turn that reads it fits the cap (D12).
+ * Raised from 60 to 100 on 2026-11-20 (Abdulrahman): WhatsApp spec 1, across
+ * server and client, hit 60 calls with half the implementer's $3.00 unspent.
  */
-export const IMPLEMENTER_TOOL_CALLS = 60;
+export const IMPLEMENTER_TOOL_CALLS = 100;
 /** The most bytes one tool result may hold; the budget plan relies on it. */
 export const IMPLEMENTER_TOOL_BYTES = 9000;
 /** The most bytes of named files shown in the prompt; the rest are read with tools. */

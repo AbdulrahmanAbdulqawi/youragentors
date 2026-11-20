@@ -86,7 +86,7 @@ test("a good reply is checked and applied in memory; the ticket stays out of the
   const [request] = requests;
   assert.equal(request!.maxUsd, 1.5, "the call is capped at the allowance");
   assert.equal(request!.tools?.maxCalls, IMPLEMENTER_TOOL_CALLS, "money, not an up-front worst case, limits the calls (D12)");
-  assert.equal(IMPLEMENTER_TOOL_CALLS, 60, "the ceiling in v4 item B1");
+  assert.equal(IMPLEMENTER_TOOL_CALLS, 100, "the ceiling: 60 in v4 item B1, raised to 100 on 2026-11-20");
   assert.equal(request!.tools?.resultBytes, IMPLEMENTER_TOOL_BYTES, "the check before each call knows how large an answer can be");
   assert.ok(prepared.plan.firstTurnUsd <= 1.5);
   assert.ok(!request!.system.includes("Checkout crashes") && !request!.system.includes(spec.goal), "no spec or ticket text in the system prompt");
@@ -319,7 +319,7 @@ test("when the implementer stops before it finishes, the edits it made are kept 
     assert.equal(told.result.edits.unfinished, "stopped at the budget: the implementer was told the money ran out, and its handoff says what is left");
   }
   const ceiling = await run(async (request: ModelRequest) => ({ ...reply((await edit(request), "Out of calls.")), finishedEarly: "tool limit" as const }));
-  assert.ok(ceiling.result.ok && ceiling.result.edits.unfinished === "stopped at the tool limit of 60 calls: its handoff says what is left");
+  assert.ok(ceiling.result.ok && ceiling.result.edits.unfinished === "stopped at the tool limit of 100 calls: its handoff says what is left");
 
   // Its last reply cut off part-way: the tool edits are kept.
   const cut = await run(async (request: ModelRequest) => {

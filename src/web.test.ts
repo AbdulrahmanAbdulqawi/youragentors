@@ -14,6 +14,7 @@ import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { Embedder } from "./embed.ts";
 import { type Comment, type FailedRun, GitHubError, type Issue, type PullRequest } from "./github.ts";
+import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
 import { runProgram, type Runner } from "./open-pr.ts";
 import { createApp, refusal, type ReviewRow, reviewView } from "./web.ts";
 
@@ -499,7 +500,7 @@ test("an implement plan needs an approved, valid spec; a ticket is checked befor
   assert.equal(ok.status, 200, ok.text);
   const planned = JSON.parse(ok.text);
   assert.equal(planned.allowanceUsd, 3);
-  assert.equal(planned.toolCalls, 60, "a ceiling; the money decides how many are made");
+  assert.equal(planned.toolCalls, IMPLEMENTER_TOOL_CALLS, "a ceiling; the money decides how many are made");
   assert.ok(planned.implementerUsd <= planned.allowanceUsd);
   assert.deepEqual(planned.shown, ["a.js"]);
 
