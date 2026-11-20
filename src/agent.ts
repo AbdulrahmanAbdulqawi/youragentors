@@ -43,6 +43,11 @@ export interface ModelRequest {
   };
   /** Output limit per turn, when a caller plans for more than MAX_OUTPUT_TOKENS. */
   maxOutputTokens?: number;
+  /**
+   * Told after each turn what the call has spent so far, and whether the model
+   * has been told to finish early, for the person watching (src/activity.ts).
+   */
+  onProgress?: (progress: { spentUsd: number; told?: "budget" | "tool limit" }) => void;
 }
 
 const TOOL_SERVER = "devcrew";
@@ -343,6 +348,7 @@ export const callClaude: CallModel = async (request) => {
         } else if (event.type === "message_delta") {
           ledger.finishTurn(event.usage.output_tokens ?? 0);
           finishTurn();
+          request.onProgress?.({ spentUsd: ledger.spentUsd(), ...(finishedEarly ? { told: finishedEarly } : {}) });
           if (ledger.spentUsd() > request.maxUsd) {
             stop(
               `the cost reached $${ledger.spentUsd().toFixed(4)}, over the cap of ` +

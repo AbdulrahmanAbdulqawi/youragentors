@@ -7,6 +7,7 @@
 
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { type OnActivity, reportingTools, toldLine } from "./activity.ts";
 import { type CallModel, ModelError, type ModelTool } from "./agent.ts";
 import { planByTurn, type TurnPlan } from "./budget.ts";
 import type { Credentials } from "./config.ts";
@@ -457,6 +458,10 @@ export interface ImplementerDeps {
   tools: ModelTool[];
   /** The repository at the base, or the proposal as it stands in a feedback round: what edits apply to. */
   readBase: ReadBase;
+  /** Told each tool call in plain words, for the person watching (src/activity.ts). */
+  onActivity?: OnActivity;
+  /** Told what this call has spent so far, after each turn. */
+  onSpent?: (usd: number) => void;
 }
 
 export type ImplementerResult = {
@@ -497,13 +502,22 @@ export async function runImplementer(
   const toolCalls: string[] = [];
   const session = new EditSession(spec.files, deps.readBase);
   const own = sessionTools(session, deps.readBase, prepared.boundary);
-  const tools = [...own, ...deps.tools.filter((t) => !own.some((o) => o.name === t.name))].map((tool) => ({
+  const recorded = [...own, ...deps.tools.filter((t) => !own.some((o) => o.name === t.name))].map((tool) => ({
     ...tool,
     run: async (args: Record<string, unknown>) => {
       toolCalls.push(recordedCall(tool.name, args));
       return tool.run(args);
     },
   }));
+  const tools = reportingTools(recorded, deps.onActivity);
+  let toldShown = false;
+  const onProgress = (progress: { spentUsd: number; told?: "budget" | "tool limit" }) => {
+    deps.onSpent?.(progress.spentUsd);
+    if (progress.told && !toldShown) {
+      toldShown = true;
+      deps.onActivity?.(toldLine("implementer", progress.told));
+    }
+  };
   // With tools, the edits are made with them and the final reply is the handoff (the prompt says so).
   const editing = prepared.plan.toolCalls > 0;
 
@@ -516,6 +530,7 @@ export async function runImplementer(
       maxUsd: prepared.plan.allowanceUsd,
       maxOutputTokens: IMPLEMENTER_OUTPUT_TOKENS,
       tools: editing ? { maxCalls: prepared.plan.toolCalls, list: tools, resultBytes: IMPLEMENTER_TOOL_BYTES } : undefined,
+      onProgress,
     });
   } catch (error) {
     const costUsd = error instanceof ModelError ? error.costUsd : 0;

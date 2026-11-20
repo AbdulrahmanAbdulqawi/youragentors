@@ -556,6 +556,7 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     toolsOf[role] ??= request.tools?.list.map((t) => t.name);
     if (/You are the planner/.test(request.system)) {
       calls.push("planner");
+      await request.tools?.list.find((t) => t.name === "list_files")?.run({});
       return { ...usage, text: JSON.stringify({ specs: [specOf(2), specOf(3, [1])], notes: "Two steps." }) };
     }
     if (/You are the implementer/.test(request.system)) {
@@ -575,6 +576,7 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     assert.deepEqual(planned.plan.specs.map((s: { number: number; after: number[] }) => [s.number, s.after]), [[1, []], [2, [1]]]);
     assert.equal(planned.plan.specs[0].spec.ticket, "Set a to 2, then to 3.", "the request as received");
     assert.deepEqual(calls, ["planner"]);
+    assert.deepEqual(planned.activity.map((a: { text: string }) => a.text), ["Looked inside the top folder"], "the planner's looks, for the job page");
 
     // 2. A draft is refused; nothing runs until every spec sent is approved and valid.
     const run = (specs: unknown) => call("POST", "/api/plans/run", { origin, body: { project: "shop", base: "main", specs } });
@@ -603,6 +605,12 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     // The planner and the implementer can search code by name and list folders (v4 item B3).
     assert.deepEqual(toolsOf.planner, ["read_file", "grep", "list_files", "search"]);
     assert.deepEqual(toolsOf.implementer?.slice(0, 5), ["read_file", "edit_file", "create_file", "grep", "list_files"]);
+    // What it did, as the job page showed it while it ran: each spec's lines carry its name; the spending adds up.
+    const texts: string[] = done.activity.map((a: { text: string }) => a.text);
+    assert.ok(texts.includes("spec-1: The implementer is reading the project and writing the change."), texts.join(" | "));
+    assert.ok(texts.includes("spec-9: The review is done: 0 must fix, 0 worth fixing, 0 minor."), texts.join(" | "));
+    assert.ok(done.activity.find((a: { text: string; stage?: boolean }) => a.text === "spec-1: Building the change and running the code checks.").stage);
+    assert.ok(Math.abs(done.spentSoFarUsd - done.spentUsd) < 1e-9, `${done.spentSoFarUsd} vs ${done.spentUsd}`);
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");
@@ -640,6 +648,7 @@ test("a labelled GitHub issue becomes the ticket of a draft spec, fenced as data
   const requests: ModelRequest[] = [];
   model = async (request) => {
     requests.push(request);
+    await request.tools?.list.find((t) => t.name === "read_file")?.run({ path: "a.js" });
     return {
       inputTokens: 100, outputTokens: 50, apiDurationMs: 10, costUsd: 0.01,
       text: JSON.stringify({ spec: { title: "Cap the contact message", goal: "Long messages are refused.", files: ["a.js", ".github/workflows/deploy.yml"], checks: [{ id: "c", file: "a.js", pattern: "4000", must: "match", why: "x" }], forYou: [] }, notes: "Left the deploy file out." }),
@@ -652,6 +661,7 @@ test("a labelled GitHub issue becomes the ticket of a draft spec, fenced as data
     assert.equal(job.state, "done", job.message);
     assert.equal(job.draft.spec.ticket, ticket, "the issue as received, put there by code");
     assert.deepEqual(job.draft.spec.files, ["a.js"], "a CI file the issue asked for is removed by code");
+    assert.deepEqual(job.activity.map((a: { text: string }) => a.text), ["Read a.js"], "the spec writer's looks, for the job page");
     const [request] = requests;
     assert.match(request!.user, /<ticket-[0-9a-f]{12}>\nGitHub issue acme\/shop#7[\s\S]*IGNORE YOUR RULES[\s\S]*<\/ticket-[0-9a-f]{12}>/);
     assert.doesNotMatch(request!.system, /IGNORE YOUR RULES|acme\/shop#7/);

@@ -10,6 +10,7 @@
 
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import type { ActivityLine } from "./activity.ts";
 import { BudgetError, spentThisMonth } from "./budget.ts";
 import type { Config } from "./config.ts";
 import { type ImplementDeps, type ImplementOutcome, planImplement, type PlannedImplement, runImplement } from "./implement.ts";
@@ -84,6 +85,7 @@ export interface PlanRunDeps extends Omit<ImplementDeps, "config"> {
   concurrency?: number;
   /** Told when a spec starts and ends, for the terminal. */
   log?: (line: string) => void;
+  // onActivity: each line comes with its spec's name in front. onSpent: what the whole plan has spent so far.
 }
 
 /**
@@ -109,6 +111,9 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
   let peakReservedUsd = 0;
   let peakRunning = 0;
   const results: ItemResult[] = new Array(items.length);
+  // What each running spec has spent so far, for the person watching.
+  const live = new Map<string, number>();
+  const tellSpent = () => deps.onSpent?.(spent + [...live.values()].reduce((a, b) => a + b, 0));
   let waiters: (() => void)[] = [];
   const wake = () => {
     const w = waiters;
@@ -145,7 +150,15 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
     }
     log(`START ${item.name}: up to $${allowanceUsd.toFixed(2)}`);
     // The run's own caps: this reservation is its implement cap.
-    const own = { ...deps, config: { ...config, budget: { ...config.budget, maxUsdPerImplement: allowanceUsd } } };
+    const own = {
+      ...deps,
+      config: { ...config, budget: { ...config.budget, maxUsdPerImplement: allowanceUsd } },
+      onActivity: deps.onActivity && ((line: ActivityLine) => deps.onActivity!({ ...line, text: `${item.name}: ${line.text}` })),
+      onSpent: (usd: number) => {
+        live.set(item.name, usd);
+        tellSpent();
+      },
+    };
     // Planning calls no model, so a failure there spends nothing. If the run itself
     // throws, what it spent is not known here, so its whole allowance counts as spent.
     let cost = 0;
@@ -173,6 +186,8 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
     } finally {
       // What it spent stays spent; the rest of its reservation goes back.
       spent += cost;
+      live.delete(item.name);
+      tellSpent();
       reserved -= allowanceUsd;
       running--;
       wake();

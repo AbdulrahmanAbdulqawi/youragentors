@@ -279,14 +279,47 @@ async function startView() {
 
 // ---------------------------------------------------------------- waiting
 
+/** Minutes and seconds since the job started: "2:05". */
+const sinceStart = (startedAt, at) => {
+  const s = Math.max(0, Math.round((Date.parse(at) - Date.parse(startedAt)) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
 async function jobView(id) {
   const message = h("p", { class: "body" }, "");
   const title = h("h2", { class: "title" }, "Working…");
   const extra = h("div", {});
+  // What it is doing, as it goes: each stage and each look or edit, newest last.
+  const spentLine = h("span", { class: "mono" }, "");
+  const activity = h("ol", { class: "activity", "aria-live": "polite", "aria-label": "What it is doing" });
+  const activityCard = h("div", { class: "card activity-card", hidden: true },
+    h("div", { class: "row between" }, h("div", { class: "caps" }, "What it is doing"), spentLine),
+    activity);
+  let shown = 0;
+  const showActivity = (job) => {
+    const lines = job.activity ?? [];
+    if (typeof job.spentSoFarUsd === "number") spentLine.textContent = `${money(job.spentSoFarUsd)} so far`;
+    if (lines.length === 0) return;
+    activityCard.hidden = false;
+    // The server keeps the last lines only: when it has dropped some, start the list again.
+    if (lines.length < shown || activity.children.length > lines.length) {
+      activity.replaceChildren();
+      shown = 0;
+    }
+    const atBottom = activity.scrollHeight - activity.scrollTop - activity.clientHeight < 40;
+    for (const line of lines.slice(shown)) {
+      activity.append(h("li", { class: line.stage ? "stage" : "" },
+        h("span", { class: "at" }, sinceStart(job.startedAt, line.at)),
+        h("span", { class: "what" }, line.text)));
+    }
+    shown = lines.length;
+    if (atBottom) activity.scrollTop = activity.scrollHeight;
+  };
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" }, h("h1", { class: "display" }, "One moment."), h("p", { class: "lede" }, "You can leave this page; the work carries on.")));
   const main = h("section", { class: "main" },
-    h("div", { class: "card big" }, title, message, h("div", { class: "bar", role: "img", "aria-label": "In progress" }, h("i", {})), extra));
+    h("div", { class: "card big" }, title, message, h("div", { class: "bar", role: "img", "aria-label": "In progress" }, h("i", {})), extra),
+    activityCard);
 
   async function poll() {
     if (location.hash !== `#/job/${id}`) return;
@@ -306,6 +339,7 @@ async function jobView(id) {
               : job.kind === "implement" ? "Writing and checking the change."
                 : `Reading ${job.project}.`;
     message.textContent = job.message;
+    showActivity(job);
     if (job.state === "running") return void setTimeout(poll, 1500);
     if (job.kind === "pr") {
       main.querySelector(".bar")?.remove();

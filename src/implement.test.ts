@@ -14,7 +14,8 @@ import { type CallModel, ModelError, type ModelRequest } from "./agent.ts";
 import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
-import { describeOutcome, planImplement, proposalFiles, runImplement } from "./implement.ts";
+import type { ActivityLine } from "./activity.ts";
+import { describeOutcome, type ImplementDeps, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import type { Spec } from "./spec.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
@@ -115,7 +116,10 @@ type Implementer = (request: ModelRequest) => Promise<{ text: string; finishedEa
  * with a scratch folder of its own: counting them in the shared temp folder
  * here would race with that file's tests.
  */
-async function implement(implementer: unknown, options: { findings?: Record<string, unknown[]>; spec?: Spec; extraRounds?: number } = {}) {
+async function implement(
+  implementer: unknown,
+  options: { findings?: Record<string, unknown[]>; spec?: Spec; extraRounds?: number; watch?: Pick<ImplementDeps, "onActivity" | "onSpent"> } = {},
+) {
   const repo = makeTarget();
   try {
     const before = snapshot(repo);
@@ -124,13 +128,42 @@ async function implement(implementer: unknown, options: { findings?: Record<stri
     const used = options.spec ?? spec;
     const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", used);
     // One round unless a test asks for more: the fix rounds have tests of their own below.
-    const outcome = await runImplement({ db, config, callModel, extraRounds: options.extraRounds ?? 0 }, used, planned);
+    const outcome = await runImplement({ db, config, callModel, extraRounds: options.extraRounds ?? 0, ...options.watch }, used, planned);
     assert.deepEqual(snapshot(repo), before, "the target repository is unchanged, .git included");
     return { outcome, runs, requests, planned, files: proposalFiles(config, used, planned, outcome) };
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
 }
+
+test("a run says what it is doing as it goes, and what it has spent so far (the job page)", async () => {
+  const lines: ActivityLine[] = [];
+  const spentSeen: number[] = [];
+  const useTool = (request: ModelRequest, name: string, args: Record<string, unknown>) => request.tools!.list.find((t) => t.name === name)!.run(args);
+  const { outcome } = await implement(
+    async (request: ModelRequest) => {
+      await useTool(request, "grep", { pattern: "findCoupon" });
+      await useTool(request, "edit_file", goodEdits[0]!);
+      await useTool(request, "create_file", goodEdits[1]!);
+      return { text: "Unknown codes now charge the full price." };
+    },
+    { watch: { onActivity: (line) => lines.push(line), onSpent: (usd) => spentSeen.push(usd) } },
+  );
+  assert.equal(outcome.status, "ready");
+  assert.deepEqual(lines, [
+    { text: "The implementer is reading the project and writing the change.", stage: true },
+    { text: "Searched the code for “findCoupon”: 4 matching lines" },
+    { text: "Changed src/checkout.js" },
+    { text: "Created test/checkout.test.js" },
+    { text: "The implementer is done: it changed 2 files." },
+    { text: "Building the change and running the code checks.", stage: true },
+    { text: "Code checks: 2 of 2 passed." },
+    { text: "The three reviewers are reading the change.", stage: true },
+    { text: "The review is done: 0 must fix, 0 worth fixing, 0 minor." },
+  ]);
+  assert.ok(spentSeen.every((usd, i) => i === 0 || usd >= spentSeen[i - 1]!), `never goes down: ${spentSeen.join(", ")}`);
+  assert.ok(Math.abs(spentSeen.at(-1)! - outcome.costUsd) < 1e-9, "ends at what the run cost");
+});
 
 test("a ready proposal: built, checked, reviewed, logged as one run, and the target untouched", async () => {
   const { outcome, runs, requests, planned, files } = await implement({ edits: goodEdits, handoff: "Unknown codes now charge the full price." });

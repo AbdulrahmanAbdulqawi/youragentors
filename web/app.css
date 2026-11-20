@@ -685,3 +685,12 @@ code.inline.cmd { display: block; padding: 10px 12px; border: 1px solid var(--li
 .setting-input.key { flex: 0 0 300px; }
 .setting-input.key input { padding: 0 12px; font-size: 13px; font-weight: 400; }
 @media (max-width: 720px) { .setting-input.key { flex: 1 1 100%; } }
+
+/* What a running job is doing, as it goes (job page): stages and tool calls, newest last. */
+.activity-card { gap: 12px; }
+.activity { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; font-size: 13px; }
+.activity li { display: flex; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line-2); min-width: 0; }
+.activity li:first-child { border-top: 0; }
+.activity .at { flex: 0 0 auto; font-family: var(--mono); font-size: 12px; color: var(--faint); min-width: 40px; }
+.activity .what { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.activity li.stage .what { color: var(--text); font-weight: 600; }

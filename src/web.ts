@@ -14,6 +14,7 @@
 // ever holds one, only whether it is set and its last four characters.
 
 import { randomBytes } from "node:crypto";
+import type { ActivityLine } from "./activity.ts";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -168,6 +169,9 @@ export function reviewView(row: ReviewRow, minConfidence: number, decisions: Rec
   };
 }
 
+/** The most activity lines a job keeps for the screen. */
+const ACTIVITY_LINES = 300;
+
 interface Job {
   id: string;
   kind: "review" | "refresh" | "pr" | "spec" | "implement" | "plan" | "plan-run";
@@ -175,6 +179,10 @@ interface Job {
   state: "running" | "done" | "failed";
   /** One line for the person: what is happening, or what went wrong. */
   message: string;
+  /** What the job is doing, in plain words, as it goes: stages and tool calls, newest last (src/activity.ts). */
+  activity?: { at: string; text: string; stage?: boolean }[];
+  /** What the job has spent so far, while it runs. */
+  spentSoFarUsd?: number;
   startedAt: string;
   /** The review's run id, once it has finished. */
   reviewId?: number;
@@ -278,6 +286,17 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
   const embed = (): Promise<Embedder> => (embedder ??= deps.loadEmbedder());
 
   const running = (): Job | undefined => [...jobs.values()].find((job) => job.state === "running");
+
+  /** Keeps what a job is doing for the screen: its last ACTIVITY_LINES lines, and what it has spent; a stage is also its message. */
+  const watching = (job: Job) => ({
+    onActivity: (line: ActivityLine) => {
+      const list = (job.activity ??= []);
+      list.push({ at: new Date().toISOString(), ...line });
+      if (list.length > ACTIVITY_LINES) list.splice(0, list.length - ACTIVITY_LINES);
+      if (line.stage) job.message = line.text;
+    },
+    onSpent: (usd: number) => void (job.spentSoFarUsd = usd),
+  });
 
   function start(kind: Job["kind"], project: string, message: string, work: (job: Job) => Promise<void>): Job {
     const busy = running();
@@ -750,7 +769,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
             prepared.boundary,
             indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
           );
-          const draft = await writeSpecDraft({ db, config, callModel: deps.callModel, tools }, ticket, prepared, { repoRoot: root, base, baseCommit });
+          const draft = await writeSpecDraft({ db, config, callModel: deps.callModel, tools, ...watching(job) }, ticket, prepared, { repoRoot: root, base, baseCommit });
           job.draft = { project: name, base, spec: draft.spec, notes: draft.notes, removed: draft.removed };
           job.message = "The draft is ready for you to read and edit.";
         });
@@ -776,7 +795,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
             prepared.boundary,
             indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
           );
-          const draft = await writePlanDraft({ db, config, callModel: deps.callModel, tools }, ask, prepared, { repoRoot: root, base, baseCommit });
+          const draft = await writePlanDraft({ db, config, callModel: deps.callModel, tools, ...watching(job) }, ask, prepared, { repoRoot: root, base, baseCommit });
           job.plan = {
             project: name,
             base,
@@ -819,7 +838,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               tests: testSetup && { setup: testSetup, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) },
               repoPath: root,
               base,
-              log: (line) => (job.message = line),
+              ...watching(job),
+              log: (line) => watching(job).onActivity({ text: line, stage: true }),
               save: async (item, planned, outcome) => {
                 // Two runs can end in the same millisecond: the folder name is then taken, so try the next one.
                 for (let ms = 0; ; ms++) {
@@ -878,6 +898,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               callModel: deps.callModel,
               index: { repo: name, embed: await embed() },
               tests: testSetup && { setup: testSetup, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) },
+              ...watching(job),
             },
             spec,
             planned,

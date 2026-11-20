@@ -16,6 +16,7 @@ import { type ContractResult, describeContract, runContract } from "./contract.t
 import { type Db, logRun } from "./db.ts";
 import { resolveCommit, resolveRepo } from "./diff.ts";
 import { baseFileReader, type CheckedEdits, type ReadBase } from "./edits.ts";
+import type { OnActivity } from "./activity.ts";
 import { findTools } from "./find-tools.ts";
 import type { Embedder } from "./embed.ts";
 import {
@@ -51,6 +52,10 @@ export interface ImplementDeps {
   tests?: { setup: ProjectTests; run?: (request: SandboxRequest) => Promise<SandboxResult> };
   /** Fix rounds after the first; EXTRA_ROUNDS when absent, 0 for one round only. */
   extraRounds?: number;
+  /** Told each stage and tool call in plain words, for the person watching (src/activity.ts). */
+  onActivity?: OnActivity;
+  /** Told what the run has spent so far, as it goes. */
+  onSpent?: (usd: number) => void;
 }
 
 export interface PlannedImplement {
@@ -257,6 +262,14 @@ function mergeEdits(before: CheckedEdits, round: CheckedEdits): CheckedEdits {
   };
 }
 
+/** What the implementer's call came to, in one line for the person watching. */
+function implementerLine(result: ImplementerResult): string {
+  if (!result.ok) return `The implementer failed: ${result.error}`;
+  const n = result.edits.files.size;
+  const changed = n === 0 ? "changed nothing" : `changed ${plural(n, "file", "files")}`;
+  return result.edits.unfinished ? `The implementer stopped before it finished and ${changed}.` : `The implementer is done: it ${changed}.`;
+}
+
 /** Runs a planned implement, with up to EXTRA_ROUNDS fix rounds, and logs it as one run of kind `implement`. */
 export async function runImplement(deps: ImplementDeps, spec: Spec, planned: PlannedImplement): Promise<ImplementOutcome> {
   const { db, config, index } = deps;
@@ -276,7 +289,11 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     spent.inputTokens += u.inputTokens;
     spent.outputTokens += u.outputTokens;
     spent.costUsd += u.costUsd;
+    deps.onSpent?.(spent.costUsd);
   };
+  const note = (text: string, stage = false) => deps.onActivity?.(stage ? { text, stage } : { text });
+  // The implementer's own calls: what it spends counts on top of what the run spent before it.
+  const watch = { onActivity: deps.onActivity, onSpent: (usd: number) => deps.onSpent?.(spent.costUsd + usd) };
 
   /** Builds the files as a proposal and checks it: contract, review within what is left, tests. */
   const evaluate = async (edits: CheckedEdits): Promise<Proposal> => {
@@ -286,12 +303,15 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     let review: ReviewResult | undefined;
     let tests: TestOutcome | undefined;
     try {
+      note("Building the change and running the code checks.", true);
       const built = await withProposal(planned.repoRoot, planned.baseCommit, edits.files, async (proposal) => {
         const contract = await runContract(spec, edits.files, readBase);
+        note(`Code checks: ${contract.checks.filter((c) => c.passed).length} of ${contract.checks.length} passed.`);
         // The review may spend its cap, and never more than the run has left.
         const reviewUsd = Math.min(planned.reviewCapUsd, planned.allowanceUsd - spent.costUsd);
         try {
           if (reviewUsd <= 0) throw new BudgetError("the implementer used the whole allowance");
+          note("The three reviewers are reading the change.", true);
           const review = await runReview(
             {
               db,
@@ -311,12 +331,17 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
         }
       });
       ({ patch, contract, review } = built);
-      if (review) add(review);
+      if (review) {
+        add(review);
+        const c = review.synthesis.counts;
+        note(`The review is done: ${c.blocker} must fix, ${c["should-fix"]} worth fixing, ${c.nit} minor.`);
+      }
     } catch (error) {
       if (!(error instanceof ProposalError)) throw error;
       reasons.push({ text: error.message.replace(/\.$/, ""), fixable: false });
     }
     if (patch !== undefined && deps.tests) {
+      note("Running the project's own tests on the change.", true);
       tests = await runProjectTests(deps.tests.setup, { repoRoot: planned.repoRoot, baseCommit: planned.baseCommit, patch }, deps.tests.run);
       if (!tests.ok) reasons.push({ text: tests.summary.replace(/^The /, "the ").replace(/\.$/, ""), fixable: FIXABLE_TESTS.has(tests.verdict) });
     }
@@ -357,12 +382,14 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   try {
     let roundStarted = Date.now();
     let costBefore = 0;
+    note("The implementer is reading the project and writing the change.", true);
     implementer = await runImplementer(
-      { callModel: deps.callModel, credentials, model: config.model, tools, readBase },
+      { callModel: deps.callModel, credentials, model: config.model, tools, readBase, ...watch },
       spec,
       planned.prepared,
     );
     add(implementer);
+    note(implementerLine(implementer));
     kept = await afterImplementer(implementer, undefined);
     const record = (round: number, asked: string[], result: ImplementerResult, p: Proposal): RoundRecord => ({
       round,
@@ -412,8 +439,10 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
         const text = current.files.get(p);
         return text !== undefined ? { text } : readBase(p);
       };
-      const result = await runImplementer({ callModel: deps.callModel, credentials, model: config.model, tools, readBase: readCurrent }, spec, prepared);
+      note(`Fix round ${round}: the implementer is fixing what was found.`, true);
+      const result = await runImplementer({ callModel: deps.callModel, credentials, model: config.model, tools, readBase: readCurrent, ...watch }, spec, prepared);
       add(result);
+      note(implementerLine(result));
       const changed = result.ok && result.edits.files.size > 0;
       const next: Proposal = changed
         ? await afterImplementer(result, current)

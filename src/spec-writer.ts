@@ -9,6 +9,7 @@
 // removed by code and reported.
 
 import { randomBytes } from "node:crypto";
+import { type OnActivity, reportingTools, toldLine } from "./activity.ts";
 import { type CallModel, MAX_OUTPUT_TOKENS, ModelError, type ModelResponse, type ModelTool } from "./agent.ts";
 import { allowanceForRun, planByTurn, spentThisMonth, type TurnPlan } from "./budget.ts";
 import { type Config, requireCredentials } from "./config.ts";
@@ -211,6 +212,10 @@ export interface SpecWriterDeps {
   config: Config;
   callModel: CallModel;
   tools: ModelTool[];
+  /** Told each tool call in plain words, for the person watching (src/activity.ts). */
+  onActivity?: OnActivity;
+  /** Told what the call has spent so far, after each turn. */
+  onSpent?: (usd: number) => void;
 }
 
 /**
@@ -227,13 +232,24 @@ export async function writeSpecDraft(
   const { db, config } = deps;
   const started = Date.now();
   const toolCalls: string[] = [];
-  const tools = deps.tools.map((tool) => ({
-    ...tool,
-    run: async (args: Record<string, unknown>) => {
-      toolCalls.push(`${tool.name}(${JSON.stringify(args)})`);
-      return tool.run(args);
-    },
-  }));
+  const tools = reportingTools(
+    deps.tools.map((tool) => ({
+      ...tool,
+      run: async (args: Record<string, unknown>) => {
+        toolCalls.push(`${tool.name}(${JSON.stringify(args)})`);
+        return tool.run(args);
+      },
+    })),
+    deps.onActivity,
+  );
+  let toldShown = false;
+  const onProgress = (progress: { spentUsd: number; told?: "budget" | "tool limit" }) => {
+    deps.onSpent?.(progress.spentUsd);
+    if (progress.told && !toldShown) {
+      toldShown = true;
+      deps.onActivity?.(toldLine("spec writer", progress.told));
+    }
+  };
   const log = (ok: boolean, usage: { inputTokens: number; outputTokens: number; costUsd: number }, detail: Record<string, unknown>) =>
     logRun(db, {
       kind: "implement-spec",
@@ -254,6 +270,7 @@ export async function writeSpecDraft(
         prepared.plan.toolCalls > 0 && tools.length > 0
           ? { maxCalls: prepared.plan.toolCalls, list: tools, resultBytes: IMPLEMENTER_TOOL_BYTES }
           : undefined,
+      onProgress,
     });
   } catch (error) {
     const costUsd = error instanceof ModelError ? error.costUsd : 0;
