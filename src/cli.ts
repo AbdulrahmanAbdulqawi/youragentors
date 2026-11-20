@@ -20,7 +20,7 @@ import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golde
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
-import { describePlan as describePrPlan, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
+import { describePlan as describePrPlan, gitHubPullRequests, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { recordPullRequest, saveProposal } from "./proposals.ts";
 import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
@@ -105,9 +105,10 @@ Commands:
   open-pr <proposal-folder> [--plan-only]
                                   Open a DRAFT pull request from a ready proposal you have read: shows the
                                   plan, waits for you to type yes, then pushes its change.patch as a new
-                                  devcrew/* branch (never forced, never an existing branch) and runs
-                                  gh pr create --draft, with your own git and gh sign-ins. DevCrew never
-                                  merges: you review, let CI run and merge on GitHub.
+                                  devcrew/* branch (never forced, never an existing branch) with your own
+                                  git sign-in, and opens it as a draft through GitHub's API with
+                                  DEVCREW_GITHUB_PR_TOKEN (checked before anything is pushed). DevCrew
+                                  never merges: you review, let CI run and merge on GitHub.
                                   --plan-only shows the plan and pushes nothing.
   implement-golden [file]         Build the scratch fixture shop and run each case of the implementer golden
                                   set (default golden/implement.json) through implement, scored by code:
@@ -676,13 +677,16 @@ async function main(argv: string[]): Promise<number> {
   if (command === "open-pr") {
     const [folder] = rest;
     if (!folder) throw new UsageError("open-pr needs the proposal folder an implement run wrote.");
-    const plan = await planOpenPr(folder);
+    const config = loadConfig();
+    const pullRequests = gitHubPullRequests({ apiUrl: config.github.apiUrl, token: config.github.prToken });
+    const plan = await planOpenPr(folder, { github: pullRequests });
     if (values["plan-only"]) {
       console.log(describePrPlan(plan));
       console.log("\nOPEN_PR_PLANNED --plan-only: nothing was pushed.");
       return 0;
     }
     const opened = await openPr(plan, {
+      github: pullRequests,
       confirm: async (question) => {
         const rl = createInterface({ input: process.stdin, output: process.stdout });
         try {

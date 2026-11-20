@@ -29,7 +29,7 @@ import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
 import { planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
-import { OpenPrError, openPr, planOpenPr, type Runner } from "./open-pr.ts";
+import { gitHubPullRequests, OpenPrError, openPr, planOpenPr, type PullRequestApi, type Runner } from "./open-pr.ts";
 import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
 import { acceptOutsideFiles, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
@@ -61,8 +61,10 @@ export interface WebDeps {
   envFile?: string;
   /** Where implement writes its proposal folders. Defaults to proposals/ in the working directory. */
   proposalsDir?: string;
-  /** How open-pr runs git and gh; tests give a fake. */
+  /** How open-pr runs git; tests give a fake. */
   openPrRunner?: Runner;
+  /** How open-pr checks its token and opens the draft (decision D13); tests give a fake. Defaults to GitHub's API with config.github.prToken. */
+  pullRequests?: PullRequestApi;
   /** How the sandbox runs a project's tests; tests give a fake. */
   sandboxRun?: (request: SandboxRequest) => Promise<SandboxResult>;
   /** Reads GitHub (read-only); tests give a fake. Defaults to src/github.ts with config.github. */
@@ -940,7 +942,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           job.proposalId = id;
           job.branch = plan.branch;
           // The person has already typed yes; openPr's own question is answered with that.
-          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner });
+          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner, github: pullRequests() });
           if (!opened) throw new Error("Nothing was pushed.");
           await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit });
           job.prUrl = opened.url;
@@ -962,7 +964,12 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
   /** The open-pr plan for a proposal that exists in proposals/; refusals come back as OpenPrError. */
   async function prPlan(id: string) {
     await readProposal(proposalsDir, id); // a plain folder name inside proposals/, or a 404
-    return planOpenPr(path.join(path.resolve(proposalsDir), id), { run: deps.openPrRunner });
+    return planOpenPr(path.join(path.resolve(proposalsDir), id), { run: deps.openPrRunner, github: pullRequests() });
+  }
+
+  /** open-pr's GitHub API, with the pull-request token as the Settings page last saved it. */
+  function pullRequests(): PullRequestApi {
+    return deps.pullRequests ?? gitHubPullRequests({ apiUrl: config.github.apiUrl, token: config.github.prToken });
   }
 
   return async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {

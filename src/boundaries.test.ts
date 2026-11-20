@@ -112,7 +112,7 @@ test("only the listed files start other programs", () => {
       "src/proposal.ts":
         "runs git to build an implementer's proposal as a commit in its own scratch repository under the system temp folder; the target repository is only read",
       "src/open-pr.ts":
-        "after a person types yes, runs git push (a new devcrew/* branch, never forced) and gh pr create --draft, into the proposal's base: for a fix of a devcrew/* pull request (decision D9), that pull request's branch; see the push and merge rules below",
+        "after a person types yes, runs git push (a new devcrew/* branch, never forced, with the person's own git sign-in); the draft pull request is opened over GitHub's API (decision D13), see the network rule; for a fix of a devcrew/* pull request (decision D9), into that pull request's branch; see the push and merge rules below",
       "src/pr-branch.ts":
         "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with the person's git sign-in); the target repository is only read",
       "src/sandbox.ts":
@@ -149,6 +149,8 @@ test("only the listed files use the network", () => {
       "src/web.ts": "serves the local screen on 127.0.0.1",
       "src/github.ts":
         "reads GitHub's REST API (decision D5): GET requests only, to the configured API host, with the read-only token from config; never writes to GitHub",
+      "src/open-pr.ts":
+        "decision D13: GitHub's REST API with DEVCREW_GITHUB_PR_TOKEN from config, to the configured API host only: one GET of the repository to check the token before anything is pushed, and, after a person types yes and the branch is pushed, one POST that opens it as a draft pull request",
       "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
       "scripts/make-review-fixtures.mjs":
         "makes no network call of its own: `fetch(` is only sample code inside the planted injection case",
@@ -199,6 +201,8 @@ test("only src/open-pr.ts pushes to a target or opens a pull request", () => {
     patterns: [
       /["'`]push["'`]\s*,/, // git push as an argument list
       /["'`]pr["'`]\s*,\s*["'`]create["'`]/, // gh pr create
+      /\/pulls["'`]/, // the REST API's create endpoint, POST /repos/{owner}/{repo}/pulls (decision D13)
+      /\bcreatePullRequest\b/, // the GraphQL mutation
     ],
     allowed: {
       "src/open-pr.ts":
@@ -206,6 +210,16 @@ test("only src/open-pr.ts pushes to a target or opens a pull request", () => {
     },
     instead: "Go through open-pr: it refuses anything not ready, any existing branch, and asks first.",
   });
+});
+
+test("pull requests are opened only with the pull-request token, never the read-only one (decisions D5 and D13)", () => {
+  const files = nonTestFiles();
+  const calls = files.flatMap((f) => [...f.source.matchAll(/gitHubPullRequests\(\{([^}]*)\}/g)].map((m) => ({ path: f.path, args: m[1]! })));
+  assert.ok(calls.length >= 2, "the screen and the command line both open pull requests through gitHubPullRequests");
+  for (const call of calls) {
+    assert.match(call.args, /\btoken:\s*config\.github\.prToken\b/, `${call.path} must give gitHubPullRequests config.github.prToken, not the read-only token`);
+  }
+  for (const f of files) assert.doesNotMatch(f.source, /createGitHubReader\([^)]*prToken/, `${f.path}: the reader stays read-only (D5)`);
 });
 
 test("only src/pr-branch.ts fetches commits from a remote, and only into DevCrew's own copy", () => {
@@ -233,6 +247,8 @@ test("nothing merges, force-pushes or marks a pull request ready", () => {
       /["'`]--force(?:-with-lease|-if-includes)?["'`]/, // git push --force
       /["'`]\+(?:refs\/|\$\{[^}]*\}:)/, // git push +<ref>:<ref>, a forced update
       /\/pulls\/[^"'`]*\/merge/, // the REST API's merge endpoint
+      /\b(?:mergePullRequest|markPullRequestReadyForReview|enablePullRequestAutoMerge)\b/, // the same through GraphQL
+      /\bdraft\s*["'`]?\s*:\s*false\b/, // a pull request that is not a draft
     ],
     allowed: {},
     instead: "DevCrew is suggest-only and never merges (CLAUDE.md). A person merges on GitHub.",

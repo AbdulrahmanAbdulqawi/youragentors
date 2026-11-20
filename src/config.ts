@@ -104,6 +104,8 @@ const schema = z.object({
   LANGFUSE_SECRET_KEY: optional,
   // Decision D5: a fine-grained, read-only token for the chosen repositories. Never logged.
   DEVCREW_GITHUB_TOKEN: optional,
+  // Decision D13: a second fine-grained token, Pull requests: read and write only, used by open-pr alone. Never logged.
+  DEVCREW_GITHUB_PR_TOKEN: optional,
   DEVCREW_GITHUB_API: z.string().trim().url("DEVCREW_GITHUB_API must be a URL").default("https://api.github.com"),
 });
 
@@ -185,6 +187,8 @@ export interface Config {
   readonly github: {
     readonly apiUrl: string;
     readonly token?: string;
+    /** Decision D13: the token open-pr opens a draft pull request with, after a person types yes; nothing else uses it. */
+    readonly prToken?: string;
   };
 }
 
@@ -281,7 +285,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
             secretKey: e.LANGFUSE_SECRET_KEY,
           })
         : undefined,
-    github: Object.freeze({ apiUrl: e.DEVCREW_GITHUB_API.replace(/\/+$/, ""), token: e.DEVCREW_GITHUB_TOKEN }),
+    github: Object.freeze({ apiUrl: e.DEVCREW_GITHUB_API.replace(/\/+$/, ""), token: e.DEVCREW_GITHUB_TOKEN, prToken: e.DEVCREW_GITHUB_PR_TOKEN }),
   });
 }
 
@@ -491,6 +495,12 @@ export const KEYS = [
     kind: "secret",
   },
   {
+    key: "DEVCREW_GITHUB_PR_TOKEN",
+    label: "GitHub token for pull requests",
+    help: "A second fine-grained token, for the repositories DevCrew may open pull requests on, with Pull requests: read and write and nothing else. Used only after you type yes, to open a draft pull request; the branch itself is pushed with your own git sign-in. DevCrew never merges with it.",
+    kind: "secret",
+  },
+  {
     key: "LANGFUSE_HOST",
     label: "Langfuse address",
     help: "Your own Langfuse, for traces of reviews. Set the address and both keys, or none. A change applies after the screen is restarted.",
@@ -624,6 +634,10 @@ export function redactConfig(config: Config): unknown {
     langfuse: config.langfuse
       ? { ...config.langfuse, secretKey: mask(config.langfuse.secretKey) }
       : "not configured",
-    github: { ...config.github, token: config.github.token ? mask(config.github.token) : "not set (public repositories only)" },
+    github: {
+      ...config.github,
+      token: config.github.token ? mask(config.github.token) : "not set (public repositories only)",
+      prToken: config.github.prToken ? mask(config.github.prToken) : "not set (open-pr cannot open pull requests)",
+    },
   };
 }

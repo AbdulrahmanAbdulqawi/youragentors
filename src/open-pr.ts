@@ -13,7 +13,12 @@
 // new devcrew/...-fix-... branch and opened as a draft into that devcrew/*
 // branch, for a person to merge there. The original branch is never pushed to.
 //
-// It uses the person's own git and gh sign-ins; DevCrew holds no GitHub token.
+// The branch is pushed with the person's own git sign-in. The pull request is
+// opened through GitHub's REST API with DEVCREW_GITHUB_PR_TOKEN (decision D13,
+// replacing the gh program): a fine-grained token with Pull requests: read and
+// write and nothing else, used by this file alone. Before anything is pushed,
+// one GET checks that the token is set and can see the repository, so a
+// missing or wrong token stops here rather than leaving a branch behind.
 // The local target repository is still only read.
 
 import { execFile } from "node:child_process";
@@ -79,8 +84,8 @@ export function fixBranchName(prBranch: string, now: Date): string {
   return `${BRANCH_PREFIX}${slugOf(words, 36) || "change"}-fix-${stampOf(now)}`;
 }
 
-/** Runs a program without a shell; open-pr's git and gh calls go through here, so tests can fake them. */
-export type Runner = (program: "git" | "gh", args: string[], options?: { cwd?: string; input?: string }) => Promise<string>;
+/** Runs a program without a shell; open-pr's git calls go through here, so tests can fake them. */
+export type Runner = (program: "git", args: string[], options?: { cwd?: string; input?: string }) => Promise<string>;
 
 export const runProgram: Runner = async (program, args, options = {}) => {
   const pending = run(program, args, { cwd: options.cwd, maxBuffer: 16 * 1024 * 1024 });
@@ -98,6 +103,93 @@ export const runProgram: Runner = async (program, args, options = {}) => {
     throw new OpenPrError(`${program} ${args[0]} failed: ${stderr || (error as Error).message}`);
   }
 };
+
+/** What open-pr needs from GitHub's API (decision D13); tests give a fake. */
+export interface PullRequestApi {
+  /** Before anything is pushed: the token is set and can see the repository. Reads only. */
+  check(repo: GitHubRepo): Promise<void>;
+  /** After the push: opens a DRAFT pull request and returns its web address. */
+  openDraft(repo: GitHubRepo, pr: { base: string; head: string; title: string; body: string }): Promise<string>;
+}
+
+type ApiFetch = (
+  url: string,
+  init: { method: "GET" | "POST"; headers: Record<string, string>; body?: string; signal: AbortSignal },
+) => Promise<Response>;
+
+const PR_TOKEN_HELP =
+  "Make a fine-grained GitHub token with access to this repository and Pull requests: read and write, " +
+  "and set it as DEVCREW_GITHUB_PR_TOKEN (on the Settings page or in .env).";
+
+/** GitHub's own words about a refusal, on one line and cut short, with the token taken out should it ever appear. */
+function githubMessage(data: unknown, token: string): string {
+  const d = (data ?? {}) as { message?: unknown; errors?: Array<{ message?: unknown } | string> };
+  const parts = [d.message, ...(Array.isArray(d.errors) ? d.errors.map((e) => (typeof e === "string" ? e : e?.message)) : [])];
+  const text = parts.filter((p): p is string => typeof p === "string" && p.trim() !== "").join("; ").replace(/\s+/g, " ").trim();
+  const safe = text.replaceAll(token, "…").slice(0, 300);
+  return safe ? ` (GitHub says: ${safe})` : "";
+}
+
+/**
+ * GitHub's REST API with the pull-request token: one GET to check the token
+ * sees the repository, and one POST that opens a draft. Only to the configured
+ * API host; the token goes only into the Authorization header, never into a
+ * log or an error message.
+ */
+export function gitHubPullRequests(options: { apiUrl: string; token?: string; fetchImpl?: ApiFetch; timeoutMs?: number }): PullRequestApi {
+  const api = new URL(options.apiUrl);
+  const doFetch: ApiFetch = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const repoUrl = (r: GitHubRepo) =>
+    new URL(`${api.pathname.replace(/\/+$/, "")}/repos/${encodeURIComponent(r.owner)}/${encodeURIComponent(r.repo)}`, api.origin).toString();
+
+  async function call(method: "GET" | "POST", url: string, repo: GitHubRepo, payload?: unknown): Promise<Record<string, unknown>> {
+    const token = options.token;
+    if (!token) throw new OpenPrError(`open-pr opens the pull request with DEVCREW_GITHUB_PR_TOKEN, which is not set. ${PR_TOKEN_HELP}`);
+    const what = method === "GET" ? `Checking the pull-request token on ${repo.owner}/${repo.repo}` : `Opening the pull request on ${repo.owner}/${repo.repo}`;
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "devcrew",
+      Authorization: `Bearer ${token}`,
+    };
+    if (payload !== undefined) headers["Content-Type"] = "application/json";
+    let response: Response;
+    try {
+      response = await doFetch(url, {
+        method,
+        headers,
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+        signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
+      });
+    } catch (error) {
+      throw new OpenPrError(`${what} failed: GitHub could not be reached (${(error as Error).message.replaceAll(token, "…")}).`);
+    }
+    const data: unknown = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const said = githubMessage(data, token);
+      const why =
+        response.status === 401
+          ? `GitHub refused DEVCREW_GITHUB_PR_TOKEN: it is wrong or has expired${said}. ${PR_TOKEN_HELP}`
+          : response.status === 403 || response.status === 404
+            ? `DEVCREW_GITHUB_PR_TOKEN may not ${method === "GET" ? "see" : "open pull requests on"} ${repo.owner}/${repo.repo}${said}. ${PR_TOKEN_HELP}`
+            : `GitHub answered ${response.status}${said}.`;
+      throw new OpenPrError(`${what} failed: ${why}`);
+    }
+    return (data ?? {}) as Record<string, unknown>;
+  }
+
+  return {
+    async check(repo) {
+      await call("GET", repoUrl(repo), repo);
+    },
+    async openDraft(repo, pr) {
+      const data = await call("POST", `${repoUrl(repo)}/pulls`, repo, { title: pr.title, head: pr.head, base: pr.base, body: pr.body, draft: true });
+      const url = data.html_url;
+      if (typeof url !== "string" || !/^https:\/\//.test(url)) throw new OpenPrError("GitHub opened the pull request but gave no address for it.");
+      return url;
+    },
+  };
+}
 
 export interface PrPlan {
   proposalDir: string;
@@ -172,7 +264,7 @@ function prBody(
  * Reads a proposal folder and works out the pull request, refusing anything
  * that is not ready or not safe to push. Reads only; pushes nothing.
  */
-export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?: Date } = {}): Promise<PrPlan> {
+export async function planOpenPr(proposalDir: string, deps: { github: PullRequestApi; run?: Runner; now?: Date }): Promise<PrPlan> {
   const runner = deps.run ?? runProgram;
   const dir = path.resolve(proposalDir);
   const result = JSON.parse(await readProposalFile(dir, "result.json")) as SavedResult;
@@ -216,6 +308,8 @@ export async function planOpenPr(proposalDir: string, deps: { run?: Runner; now?
     throw new OpenPrError(`${repoRoot} has no "origin" remote (or is gone): open-pr pushes to origin.`);
   }
   const github = parseGitHubRemote(remoteUrl);
+  // The token that will open the pull request is set and can see the repository (D13): checked now, before anything is pushed.
+  await deps.github.check(github);
 
   // The base must be a branch on GitHub: the pull request goes into it.
   const baseLine = (await runner("git", ["ls-remote", "--heads", remoteUrl, `refs/heads/${baseBranch}`])).trim();
@@ -284,7 +378,7 @@ export interface OpenedPr {
  */
 export async function openPr(
   plan: PrPlan,
-  deps: { confirm: (question: string) => Promise<boolean>; run?: Runner; scratchRoot?: string },
+  deps: { confirm: (question: string) => Promise<boolean>; github: PullRequestApi; run?: Runner; scratchRoot?: string },
 ): Promise<OpenedPr | undefined> {
   const runner = deps.run ?? runProgram;
   if (!(await deps.confirm(`${describePlan(plan)}\n\nType yes to push the branch and open the draft pull request: `))) return undefined;
@@ -300,28 +394,20 @@ export async function openPr(
       await runner("git", ["-C", built.dir, "push", plan.remoteUrl, `${built.commit}:refs/heads/${plan.branch}`]);
       let url: string;
       try {
-        url = (
-          await runner(
-            "gh",
-            [
-              "pr", "create", "--draft",
-              "--repo", `${plan.github.owner}/${plan.github.repo}`,
-              "--base", plan.baseBranch,
-              "--head", plan.branch,
-              "--title", plan.title,
-              "--body-file", "-",
-            ],
-            // The review names the scratch commit it read; the same change is pushed as built.commit.
-            { input: plan.reviewedCommit ? plan.body.replaceAll(plan.reviewedCommit.slice(0, 7), built.commit.slice(0, 7)) : plan.body },
-          )
-        ).trim();
+        url = await deps.github.openDraft(plan.github, {
+          base: plan.baseBranch,
+          head: plan.branch,
+          title: plan.title,
+          // The review names the scratch commit it read; the same change is pushed as built.commit.
+          body: plan.reviewedCommit ? plan.body.replaceAll(plan.reviewedCommit.slice(0, 7), built.commit.slice(0, 7)) : plan.body,
+        });
       } catch (error) {
         throw new OpenPrError(
           `The branch ${plan.branch} was pushed, but the pull request could not be opened: ${(error as Error).message} ` +
             `Open it on GitHub from that branch, or delete the branch.`,
         );
       }
-      return { branch: plan.branch, commit: built.commit, url: url.split("\n").at(-1) ?? url };
+      return { branch: plan.branch, commit: built.commit, url };
     },
   );
 }

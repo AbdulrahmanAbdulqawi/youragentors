@@ -15,7 +15,7 @@ import type { Db } from "./db.ts";
 import type { Embedder } from "./embed.ts";
 import { type Comment, type FailedRun, GitHubError, type Issue, type PullRequest } from "./github.ts";
 import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
-import { runProgram, type Runner } from "./open-pr.ts";
+import { type PullRequestApi, runProgram, type Runner } from "./open-pr.ts";
 import { createApp, refusal, type ReviewRow, reviewView } from "./web.ts";
 
 const hosts = ["127.0.0.1:4400", "localhost:4400"];
@@ -187,14 +187,15 @@ writeFileSync(
     edits: { files: ["a.js"], outside: [{ file: "a.js", why: "The value lives there." }] },
   }),
 );
-const ghCalls: string[][] = [];
-const openPrRunner: Runner = async (program, args, opts) => {
-  if (program === "gh") {
-    ghCalls.push(args);
-    return "https://github.com/acme/shop/pull/9\n";
-  }
-  return runProgram(program, args.map((a) => (a === GITHUB_URL ? bare : a)), opts);
+/** Draft pull requests the fake GitHub API was asked to open (decision D13). */
+const prOpened: { repo: string; base: string; head: string; title: string; body: string }[] = [];
+const pullRequests: PullRequestApi = {
+  check: async () => {},
+  openDraft: async (r, pr) => (prOpened.push({ repo: `${r.owner}/${r.repo}`, ...pr }), "https://github.com/acme/shop/pull/9"),
 };
+/** When true, the screen uses its real GitHub API from config (which has no pull-request token here), not the fake. */
+let realPullRequests = false;
+const openPrRunner: Runner = async (program, args, opts) => runProgram(program, args.map((a) => (a === GITHUB_URL ? bare : a)), opts);
 
 const githubCalls: string[] = [];
 let githubIssues: () => Promise<Issue[]> = async () => [];
@@ -222,6 +223,9 @@ before(async () => {
       envFile,
       proposalsDir,
       openPrRunner,
+      get pullRequests() {
+        return realPullRequests ? undefined : pullRequests;
+      },
       // Read-only by its type: these five are all a GitHubReader can do.
       github: {
         issuesWithLabel: async (owner, repo, label) => (githubCalls.push(`issues ${owner}/${repo} ${label}`), githubIssues()),
@@ -429,7 +433,19 @@ test("the screen opens a draft pull request only after the word yes, and never p
   // A proposal that open-pr refuses (no spec, no handoff) is a 400 with the reason.
   assert.equal((await call("GET", `/api/proposals/${proposalId}/pr`)).status, 400);
 
-  // Not from this page, or without exactly "yes": refused, nothing pushed, gh never run.
+  // Without a pull-request token (decision D13), the plan is refused before anything is pushed, and says what to set.
+  realPullRequests = true;
+  try {
+    const noToken = await call("GET", `/api/proposals/${prId}/pr`);
+    assert.equal(noToken.status, 400, noToken.text);
+    assert.match(JSON.parse(noToken.text).error, /DEVCREW_GITHUB_PR_TOKEN, which is not set\. Make a fine-grained GitHub token .*Pull requests: read and write/);
+    const refused = await call("POST", `/api/proposals/${prId}/pr`, { origin, body: { confirm: "yes" } });
+    assert.equal(refused.status, 400, refused.text);
+  } finally {
+    realPullRequests = false;
+  }
+
+  // Not from this page, or without exactly "yes": refused, nothing pushed, no pull request opened.
   assert.equal((await call("POST", `/api/proposals/${prId}/pr`, { body: { confirm: "yes" } })).status, 403);
   for (const body of [{}, { confirm: "Yes" }, { confirm: "yes " }, { confirm: true }, { confirm: "y" }]) {
     const refused = await call("POST", `/api/proposals/${prId}/pr`, { origin, body });
@@ -437,7 +453,7 @@ test("the screen opens a draft pull request only after the word yes, and never p
     assert.match(JSON.parse(refused.text).error, /Type yes/);
   }
   assert.deepEqual(branches(), ["refs/heads/main"]);
-  assert.equal(ghCalls.length, 0);
+  assert.equal(prOpened.length, 0);
 
   const started = await call("POST", `/api/proposals/${prId}/pr`, { origin, body: { confirm: "yes" } });
   assert.equal(started.status, 200, started.text);
@@ -448,20 +464,20 @@ test("the screen opens a draft pull request only after the word yes, and never p
   assert.deepEqual(branches().sort(), ["refs/heads/main", `refs/heads/${job.branch}`].sort());
   assert.equal(gitIn(bare, "rev-parse", "main").trim(), targetBase, "main is not touched");
   assert.equal(gitIn(bare, "show", `${job.branch}:a.js`), "const a = 2;\n");
-  assert.equal(ghCalls.length, 1);
-  assert.deepEqual(ghCalls[0]!.slice(0, 3), ["pr", "create", "--draft"]);
+  assert.equal(prOpened.length, 1);
+  assert.deepEqual([prOpened[0]!.repo, prOpened[0]!.base, prOpened[0]!.head], ["acme/shop", "main", job.branch]);
 
   // Recorded: the page shows it, and a second pull request for the same proposal is refused.
   assert.equal(JSON.parse((await call("GET", `/api/proposals/${prId}`)).text).pullRequest.url, "https://github.com/acme/shop/pull/9");
   const again = await call("POST", `/api/proposals/${prId}/pr`, { origin, body: { confirm: "yes" } });
   assert.equal(again.status, 400);
   assert.match(JSON.parse(again.text).error, /already a pull request/);
-  assert.equal(ghCalls.length, 1);
+  assert.equal(prOpened.length, 1);
 });
 
 test("files outside the spec keep the pull request closed until a person accepts them on the page (decision D10)", async () => {
   const origin = `http://127.0.0.1:${port}`;
-  const ghBefore = ghCalls.length;
+  const openedBefore = prOpened.length;
   const read = async () => JSON.parse((await call("GET", `/api/proposals/${outsideId}`)).text);
   assert.deepEqual([(await read()).outside, (await read()).outsideAccepted], [[{ file: "a.js", why: "The value lives there." }], null]);
   const closed = await call("GET", `/api/proposals/${outsideId}/pr`);
@@ -482,7 +498,7 @@ test("files outside the spec keep the pull request closed until a person accepts
   const nothing = await call("POST", `/api/proposals/${proposalId}/outside`, { origin, body: { accept: true } });
   assert.match(JSON.parse(nothing.text).error, /nothing to accept/);
   assert.equal((await call("POST", "/api/proposals/..%2fenv/outside", { origin, body: { accept: true } })).status, 404);
-  assert.equal(ghCalls.length, ghBefore, "nothing was opened by any of this");
+  assert.equal(prOpened.length, openedBefore, "nothing was opened by any of this");
 });
 
 test("an implement plan needs an approved, valid spec; a ticket is checked before anything is spent", async () => {
@@ -802,15 +818,14 @@ test("a DevCrew pull request's failed check and comment become a fix on its bran
     assert.equal(planned.fix, true);
     assert.equal(planned.baseBranch, PR_BRANCH);
     assert.match(planned.branch, /^devcrew\/raise-a-fix-\d{8}-\d{4}$/);
-    const ghBefore = ghCalls.length;
+    const openedBefore = prOpened.length;
     const prStarted = await call("POST", `/api/proposals/${encodeURIComponent(implemented.proposalId)}/pr`, { origin, body: { confirm: "yes" } });
     assert.equal(prStarted.status, 200, prStarted.text);
     const opened = await waitForJob(JSON.parse(prStarted.text).id);
     assert.equal(opened.state, "done", opened.message);
-    const gh = ghCalls.slice(ghBefore);
-    assert.equal(gh.length, 1);
-    assert.deepEqual([gh[0]![gh[0]!.indexOf("--base") + 1], gh[0]![gh[0]!.indexOf("--head") + 1]], [PR_BRANCH, opened.branch]);
-    assert.ok(gh[0]!.includes("--draft"));
+    const prs = prOpened.slice(openedBefore);
+    assert.equal(prs.length, 1);
+    assert.deepEqual([prs[0]!.base, prs[0]!.head], [PR_BRANCH, opened.branch]);
     assert.equal(gitIn(bare, "rev-parse", PR_BRANCH).trim(), head, "the pull request's own branch is not pushed to");
     assert.equal(gitIn(bare, "rev-parse", `${opened.branch}^`).trim(), head, "the fix sits on top of the pull request's branch");
     assert.equal(gitIn(bare, "show", `${opened.branch}:a.js`), "const a = 3;\n");

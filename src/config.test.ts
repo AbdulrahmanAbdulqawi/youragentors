@@ -241,6 +241,19 @@ test("keys are saved write-only: set, replaced and removed in .env, never shown 
     assert.match(readFileSync(file, "utf8"), /^DEVCREW_GITHUB_TOKEN=ghp_replaced0+ABCD$/m);
     assert.doesNotMatch(readFileSync(file, "utf8"), new RegExp(token), "replaced, not added");
 
+    // The pull-request token (decision D13) is a key of its own, saved and shown the same way, and never printed.
+    const prToken = "github_pat_22BBBB0prsecretprsecret0PQRS";
+    const pr = updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", prToken, started).keys.find((k) => k.key === "DEVCREW_GITHUB_PR_TOKEN")!;
+    assert.deepEqual([pr.set, pr.shown, pr.label], [true, "…PQRS", "GitHub token for pull requests"]);
+    const both = parseConfig({ DEVCREW_GITHUB_TOKEN: token, DEVCREW_GITHUB_PR_TOKEN: prToken });
+    assert.deepEqual([both.github.token, both.github.prToken], [token, prToken]);
+    const printed = JSON.stringify(redactConfig(both));
+    assert.ok(!printed.includes(prToken) && !printed.includes(token), "neither token is printed");
+    assert.match(printed, /…PQRS/);
+    assert.match(JSON.stringify(redactConfig(parseConfig({}))), /not set \(open-pr cannot open pull requests\)/);
+    updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", null, started);
+    assert.doesNotMatch(readFileSync(file, "utf8"), /DEVCREW_GITHUB_PR_TOKEN/, "removed again");
+
     // Refused, with nothing written and the value in no message.
     const before = readFileSync(file, "utf8");
     const refusedWith = (k: unknown, v: unknown, message: RegExp) =>
