@@ -331,7 +331,7 @@ export const ADJUSTABLE = [
   {
     key: "DEVCREW_MAX_USD_PER_RUN",
     label: "Limit per question",
-    help: "The most one question to the Librarian (ask) may cost.",
+    help: "The most one question to the Librarian (ask), one spec draft or one plan may cost. Planning a big feature reads more of the project, so it needs more than a question.",
     unit: "usd",
     min: 0.05,
     max: 10,
