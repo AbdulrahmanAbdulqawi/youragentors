@@ -18,6 +18,7 @@ import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { describeOutcome, describePlan, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golden.ts";
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
+import { describeSuite } from "./detect-tests.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { describePlan as describePrPlan, gitHubPullRequests, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
@@ -724,6 +725,9 @@ async function main(argv: string[]): Promise<number> {
             `embedded=${result.chunksEmbedded} mode=${result.fullReason ? "full" : "incremental"} ` +
             `duration=${(result.durationMs / 1000).toFixed(1)}s cost=$0.00 (local embeddings)`,
         );
+        console.log(`TESTS_FOUND repo=${result.repo} suites=${result.tests.suites.length}`);
+        for (const suite of result.tests.suites) console.log(`  ${describeSuite(suite)}`);
+        for (const note of result.tests.notes) console.log(`  left out: ${note}`);
         return 0;
       }
 

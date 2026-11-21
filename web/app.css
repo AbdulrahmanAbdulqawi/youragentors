@@ -608,6 +608,11 @@ code.inline {
 /* ---------------------------------------------------------------- projects and proposals */
 
 .tests { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line-2); }
+/* The suites found on the last scan: one mono line each, then what was left out. */
+.found-box { display: flex; flex-direction: column; gap: 8px; }
+.found { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.found li { font-family: var(--mono); font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+.found li.note { font-family: inherit; font-size: 13px; color: var(--muted); }
 /* A project card: the name and its state stacked, the buttons on the right. */
 .card.project { padding: 24px 26px; gap: 18px; }
 .card.project .grow { display: flex; flex-direction: column; gap: 4px; }

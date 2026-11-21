@@ -516,6 +516,14 @@ async function doneView(id, loaded) {
 /** A project's test setup: shown, set or cleared. The command is typed by the person, never read from the project. */
 function testsRow(p) {
   const box = h("div", { class: "tests" });
+  // What the last scan found (v5): plain code read the project's files; nothing was run.
+  const found = () => !p.found
+    ? h("p", { class: "small muted" }, "Not looked for yet: refresh the project to find its tests.")
+    : h("div", { class: "found-box" },
+      h("p", { class: "small muted" }, p.found.suites.length === 0 ? "No tests found when last scanned." : "Found when last scanned:"),
+      (p.found.suites.length > 0 || p.found.notes.length > 0) && h("ul", { class: "found" },
+        p.found.suites.map((s) => h("li", {}, s.text)),
+        p.found.notes.map((n) => h("li", { class: "note" }, `Left out: ${n}`))));
   const show = () => fill(box,
     h("div", { class: "row" },
       h("span", { class: "strong" }, "Tests"),
@@ -523,7 +531,8 @@ function testsRow(p) {
         ? h("span", { class: "small" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image))
         : h("span", { class: "small muted" }, "Not set up: proposals for this project are not tested."),
       h("div", { class: "spacer" }),
-      h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change" : "Set up tests")));
+      h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change" : "Set up tests")),
+    found());
   function edit() {
     const id = `t-${p.name}`;
     const image = h("input", { id: `${id}-image`, type: "text", spellcheck: "false", class: "mono", value: p.tests?.image ?? "", placeholder: `devcrew-test/${p.name}` });

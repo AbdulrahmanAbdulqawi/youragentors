@@ -116,6 +116,24 @@ const db = {
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
     if (sql.startsWith("UPDATE repos SET test_image")) return { rowCount: params[0] === "shop" ? 1 : 0, rows: [] };
+    if (sql.includes("FROM repos r ORDER BY")) {
+      const project = { root: target, commit_sha: null, file_count: 3, indexed_at: new Date(0), test_image: null, test_command: null, reviews: "0" };
+      return {
+        rowCount: 2,
+        rows: [
+          {
+            ...project,
+            name: "shop",
+            detected_tests: {
+              commit: "a9be953",
+              suites: [{ kind: "dotnet", runner: "xunit", path: "Shop.Tests/Shop.Tests.csproj", version: "8.0", testFiles: 12, needsBrowser: false, services: ["postgres"] }],
+              notes: ["old/Old.Tests.csproj: it targets \"net48\", which DevCrew has no recipe for (.NET 5 or newer is needed)."],
+            },
+          },
+          { ...project, name: "unscanned", detected_tests: null },
+        ],
+      };
+    }
     if (sql.includes("FROM repos WHERE name = $1")) {
       return params[0] === "shop" ? { rowCount: 1, rows: [{ name: "shop", root: target }] } : { rowCount: 0, rows: [] };
     }
@@ -537,6 +555,18 @@ test("an implement plan needs an approved, valid spec; a ticket is checked befor
   assert.equal((await ticket({ project: "shop", base: "main", ticket: "  " })).status, 400);
   assert.match(JSON.parse((await ticket({ project: "shop", base: "main", ticket: "x".repeat(4001) })).text).error, /longer than 4000/);
   assert.equal((await ticket({ project: "nope", base: "main", ticket: "fix it" })).status, 404);
+});
+
+test("the projects list says which tests the last scan found, in plain words, or that it has not looked yet", async () => {
+  const res = await call("GET", "/api/projects");
+  assert.equal(res.status, 200, res.text);
+  const [shop, unscanned] = JSON.parse(res.text);
+  assert.deepEqual(shop.found.suites.map((s: { text: string }) => s.text), [
+    ".NET 8.0 (xunit) in Shop.Tests/Shop.Tests.csproj: 12 test files, needs Postgres",
+  ]);
+  assert.equal(shop.found.suites[0].path, "Shop.Tests/Shop.Tests.csproj");
+  assert.match(shop.found.notes[0], /net48/);
+  assert.equal(unscanned.found, null);
 });
 
 test("a project's test setup is set from the screen, checked like the command line", async () => {

@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { chunkText } from "./chunk.ts";
 import type { Config } from "./config.ts";
 import { type Db, logRun, toVector } from "./db.ts";
+import { describeSuite, detectTests, type TestDetection } from "./detect-tests.ts";
 import type { Embedder } from "./embed.ts";
 import { readRepo, readTextFile, type SkipReason } from "./repo.ts";
 
@@ -37,6 +38,8 @@ export interface IndexResult {
   chunksEmbedded: number;
   /** Why everything was re-indexed, when it was. */
   fullReason?: string;
+  /** The test suites found in this scan (v5, E1). */
+  tests: TestDetection;
   durationMs: number;
 }
 
@@ -124,6 +127,17 @@ export async function indexRepo(
       `${removed.length} removed; skipped ${JSON.stringify(skipped)}`,
   );
 
+  // The project's test suites, found by plain code from its files (read as data).
+  const tests = await detectTests(repo.files, async (file) => {
+    const read = await readTextFile(repo.root, file);
+    return "text" in read ? read.text : undefined;
+  });
+  log(
+    tests.suites.length === 0
+      ? "tests: none found"
+      : `tests: ${tests.suites.length} suite${tests.suites.length === 1 ? "" : "s"} found: ${tests.suites.map(describeSuite).join("; ")}`,
+  );
+
   // The path is embedded with the content: "where is X" questions often match
   // the file name better than the text.
   const vectors = await embed(
@@ -148,6 +162,10 @@ export async function indexRepo(
          indexed_at = now()`,
       [name, repo.root, repo.commit ?? null, config.embedding.model, INDEX_VERSION],
     );
+    await client.query("UPDATE repos SET detected_tests = $2 WHERE name = $1", [
+      name,
+      JSON.stringify({ commit: repo.commit ?? null, ...tests }),
+    ]);
     if (fullReason) {
       await client.query("DELETE FROM chunks WHERE repo = $1", [name]);
     } else {
@@ -203,6 +221,7 @@ export async function indexRepo(
     filesRemoved: removed.length,
     chunksEmbedded: rows.length,
     fullReason,
+    tests,
     durationMs: Date.now() - started,
   };
   // Local embeddings: no tokens billed, cost is 0.

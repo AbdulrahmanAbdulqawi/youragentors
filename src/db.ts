@@ -47,6 +47,9 @@ export async function migrate(db: Db): Promise<void> {
     -- set by a person, never read from the repository. NULL: no tests are run.
     ALTER TABLE repos ADD COLUMN IF NOT EXISTS test_image text;
     ALTER TABLE repos ADD COLUMN IF NOT EXISTS test_command jsonb;
+    -- v5 (decision D14): the test suites found when the project was last scanned
+    -- ({ commit, suites, notes }). NULL: not looked for yet.
+    ALTER TABLE repos ADD COLUMN IF NOT EXISTS detected_tests jsonb;
 
     -- One row per command run: the audit log and the basis of the monthly cap.
     CREATE TABLE IF NOT EXISTS runs (

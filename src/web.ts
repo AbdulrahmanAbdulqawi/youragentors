@@ -24,6 +24,7 @@ import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, re
 import type { Db } from "./db.ts";
 import { DiffError, readChange, resolveCommit } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
+import { describeSuite, type FoundSuite } from "./detect-tests.ts";
 import { indexRepo } from "./indexer.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
@@ -427,7 +428,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       pattern: /^\/api\/projects$/,
       run: async () => {
         const found = await db.query(
-          `SELECT r.name, r.root, r.commit_sha, r.file_count, r.indexed_at, r.test_image, r.test_command,
+          `SELECT r.name, r.root, r.commit_sha, r.file_count, r.indexed_at, r.test_image, r.test_command, r.detected_tests,
                   (SELECT count(*) FROM runs WHERE kind = 'review' AND repo = r.name) AS reviews
              FROM repos r ORDER BY r.name`,
         );
@@ -447,6 +448,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               refreshedAt: new Date(row.indexed_at).toISOString(),
               reviews: Number(row.reviews),
               tests: row.test_image && row.test_command ? { image: row.test_image, command: row.test_command } : null,
+              // The suites found on the last scan, each with its plain-words line; null when not looked for yet.
+              found: row.detected_tests
+                ? {
+                    suites: (row.detected_tests.suites as FoundSuite[]).map((suite) => ({ ...suite, text: describeSuite(suite) })),
+                    notes: row.detected_tests.notes as string[],
+                  }
+                : null,
               state: head === undefined ? "missing" : head === row.commit_sha ? "current" : "stale",
             };
           }),
