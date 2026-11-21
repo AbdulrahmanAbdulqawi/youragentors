@@ -20,6 +20,44 @@ Nothing is running. Last result: 253/253 tests (on Windows, 2026-11-19, after it
 
 **`npm test` on Windows, 2026-11-19:** 238/241 at first. All three failures came from Windows line endings (git for Windows sets `core.autocrlf=true` for the whole machine). One was a real bug: the sandbox's copy (`git archive`) turned every LF into CRLF before the tests ran in the Linux container, which can break shell scripts and text checks; it now pins `core.autocrlf=false` and `core.eol=lf`, with a test that fails on any computer without the pin. The other two were the tests' own throwaway repositories; their git helpers now turn the conversion off. A fourth problem showed up on the second run: the open-pr web test allowed its job about 5 seconds and it took 6.9; every job wait in the web tests now allows a minute, then fails with the job's message. Then 242/242 three runs in a row. Branch `claude/windows-line-endings`, pushed at Abdulrahman's request. $0.
 
+## v5: test boxes by themselves, and deployment
+
+**Goal.** Two things Abdulrahman asked for on 2026-11-21:
+
+1. **Tests without setup per project.** When DevCrew scans a project, it finds the project's tests and builds the box to run them in, by itself. Today a person builds each box by hand (decision D1), and so far only yemeni-breeze has one. ReelHub has about 3,400 .NET tests, 114 Angular test files and Flutter tests, and DevCrew ran none of them on the WhatsApp change.
+2. **Deployment.** All three kinds: deploy files written as a proposal, a local preview of a ready change, and deploying to a server. The last one changes a hard rule ("never deploy").
+
+**Planned 2026-11-21, nothing built yet.** Branch `claude/auto-env`, on top of `claude/big-tasks`. The order: tests first (E1 to E5), because a preview or a deploy is only worth it once the tests are run; then F1, F2, F3. One item per commit, as in v4.
+
+### Tests (decision D14)
+
+- [ ] E1 **Find the tests on scan.** When `index` scans a project (on the command line or the Projects page), plain code with no model reads the project's files *as data* and lists its test suites: .NET (a project with `IsTestProject` or `Microsoft.NET.Test.Sdk`; the version from `TargetFramework`), Angular and Node (Karma, Jest, Vitest or `node --test`; the Node version), Flutter (`pubspec.yaml` and `test/`), Python (pytest). It also notes when tests need a database or Redis on `localhost`. The repository only chooses *which* of DevCrew's own recipes fits and fills in paths and versions that are checked; it never supplies a command or a line of a Dockerfile. The Projects page shows what was found. $0. Done when ReelHub shows .NET 8 (`ReelHub.Tests`), Angular (114 files, needs a browser) and Flutter, and a project without tests shows "none found".
+- [ ] E2 **Build the box on scan.** For each suite, DevCrew writes a Dockerfile from its own recipe (an official base image pinned by digest: .NET SDK, Node with Chromium for Karma, Flutter, Python) and builds it right away, in the background. Only the dependency files (`*.sln`, `*.csproj`, `NuGet.config`, `Directory.*.props`, `package.json` and its lock file, `pubspec.yaml` and its lock file) are copied into the build, not the code. The build is the only step with the internet on: it downloads the packages, with npm's install scripts off; `dotnet restore` still runs the project's own MSBuild files, which is the risk D14 accepts. No DevCrew setting or secret is in the build. The image is named `devcrew-test/<project>-<suite>:<a hash of the dependency files>`; a later scan with changed dependencies builds a new one and removes the old one. The Projects page shows building, ready or failed, with the end of the build log. A new power in `src/boundaries.test.ts`: one file may run `docker build` with the internet on, with its reason. $0 in model money; disk about 1 to 3 GB per box.
+- [ ] E3 **Several suites per project.** One image and one command per project become a list. A proposal is ready only when every suite passes or fails only where the base already failed. A setup a person types by hand still wins over a found one.
+- [ ] E4 **A database beside the tests.** When tests need Postgres or Redis on `localhost`, DevCrew starts a throwaway one that shares the test box's network and nothing else (still no internet), with the user, password and database name the tests' own connection string uses, and removes it after the run. Done when ReelHub's 73 integration test files run instead of failing.
+- [ ] E5 **Checked for real on ReelHub.** Scan ReelHub, let the boxes build, run every suite on `dev` and record the counts and times ($0). Then, with Abdulrahman's OK, run WhatsApp spec 1 again to see the tests judge a real change (about $2.40).
+
+### Deployment (decision D15)
+
+- [ ] F1 **Deploy files as a proposal.** No rule changes. A "Prepare deployment" button drafts a spec from what E1 found: a Dockerfile per app, a Docker Compose file with the database, a health check and notes for Coolify. It runs through `implement` and becomes a draft pull request like any proposal. `.env` files stay forbidden, so the secrets the app needs are listed in the handoff for a person to enter in Coolify. About $1 to $3 a project.
+- [ ] F2 **Local preview of a ready change.** On a ready proposal, "Start preview" builds the app from the base plus the change, using the project's deploy files (F1), with a throwaway database and its migrations, no DevCrew secret, no internet out, and one port open on `127.0.0.1` only, so only this computer's browser reaches it. It stops after 60 minutes or with a Stop button. This runs the whole app, not only its tests, so it is a bigger step than the test box. Done when the WhatsApp card on Settings > Connections opens in a preview.
+- [ ] F3 **Deploy to a server, after a typed yes.** A hard-rule change. The proposed limits, for Abdulrahman to confirm before anything is built:
+  - Only to Coolify, through its API, with `DEVCREW_COOLIFY_URL` and `DEVCREW_COOLIFY_TOKEN`. Checked against Coolify's current API documentation first.
+  - A person links each project to its Coolify application on the Projects page: staging, and production only if wanted.
+  - **Only code a person already merged.** DevCrew deploys what is on the deploy branch. Never a `devcrew/*` branch, never a proposal that is not merged.
+  - A typed yes every time; production also needs the application's name typed.
+  - DevCrew only starts a deployment. It never changes Coolify's settings, environment variables or secrets.
+  - Every deploy is recorded (who said yes, when, which commit, the result and the end of Coolify's log). "Roll back" deploys the previous recorded commit, also after a typed yes.
+  - CLAUDE.md's hard rule is changed in the same commit, in words Abdulrahman approves, and `src/boundaries.test.ts` lists the one file allowed to call Coolify.
+
+### For Abdulrahman to decide (v5)
+
+- **D14. Test boxes by themselves.** Options given: (a) DevCrew finds the tests and a person clicks Build; (b) fully automatic on scan; (c) by hand, as today.
+  - Approved: 2026-11-21 by Abdulrahman, option (b): fully automatic on scan. This replaces two points of D1: DevCrew now builds images (point 3) and picks the test command from what it finds in the repository, among its own recipes (point 4). The test runs keep D1's isolation: no internet, no secrets, limits. What it means in practice: scanning any project downloads its packages and runs its build files with the internet on, without a person looking first.
+- **D15. Deployment.** Options given: deploy files as a proposal, a local preview, deploying to a server (pick any).
+  - Approved: 2026-11-21 by Abdulrahman: all three. F3's limits above are still to confirm before F3 is built.
+- **Still open for F3:** the Coolify address, a Coolify token, and which projects have a staging application.
+
 ## v4: big tasks
 
 **Goal:** the implementer can carry out a big spec (a new feature across 10 or more files, like WhatsApp in ReelHub) instead of saying it cannot. **Planned and built 2026-11-19 (B1 to B7 done).** The same WhatsApp spec that came back empty now comes back ready: 9 files, all checks passed, no blocker, $1.11. Branch `claude/big-tasks`, on top of `claude/graphite-ui`, 7 commits, not pushed.
