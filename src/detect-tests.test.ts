@@ -126,6 +126,21 @@ test("Node: the runner, test files, nested packages, the version, and a broken p
   ]);
 });
 
+test("Flutter: the release FVM pins, else the oldest the pubspec supports, else none", async () => {
+  const pubspec = (environment: string) => `name: app\n${environment}dependencies:\n  flutter:\n    sdk: flutter\n`;
+  const version = async (files: Record<string, string>) => {
+    const r = repo({ ...files, "app/test/a_test.dart": "" });
+    return (await detectTests(r.paths, r.reader)).suites[0]!.version;
+  };
+  assert.equal(await version({ "app/pubspec.yaml": pubspec("environment:\n  sdk: '>=3.5.0 <4.0.0'\n  flutter: '>=3.24.0'\n\n") }), "3.24.0");
+  assert.equal(await version({ "app/pubspec.yaml": pubspec("environment:\r\n  flutter: ^3.27.1\r\n") }), "3.27.1");
+  assert.equal(await version({ "app/pubspec.yaml": pubspec("environment:\n  flutter: '>=3.24.0'\n"), "app/.fvmrc": '{ "flutter": "3.24.5" }' }), "3.24.5");
+  assert.equal(await version({ "app/pubspec.yaml": pubspec(""), "app/.fvm/fvm_config.json": '{ "flutterSdkVersion": "3.22.3" }' }), "3.22.3");
+  // Anything that is not a plain release number is not passed on.
+  assert.equal(await version({ "app/pubspec.yaml": pubspec("environment:\n  flutter: any\n"), "app/.fvmrc": '{ "flutter": "stable; rm -rf /" }' }), undefined);
+  assert.equal(await version({ "app/pubspec.yaml": pubspec("environment:\n  sdk: '>=3.0.0'\nflutter_version: '>=3.24.0'\n") }), undefined);
+});
+
 test("Python: the outermost folder that names pytest, its test files and its version", async () => {
   const r = repo({
     "pyproject.toml": '[project]\nrequires-python = ">=3.11"\n[tool.pytest.ini_options]\naddopts = "-q"\n',

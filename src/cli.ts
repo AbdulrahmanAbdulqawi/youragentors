@@ -19,6 +19,7 @@ import { describeOutcome, describePlan, planImplement, proposalFiles, runImpleme
 import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golden.ts";
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { describeSuite } from "./detect-tests.ts";
+import { buildBoxes } from "./test-boxes.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { describePlan as describePrPlan, gitHubPullRequests, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
@@ -728,6 +729,17 @@ async function main(argv: string[]): Promise<number> {
         console.log(`TESTS_FOUND repo=${result.repo} suites=${result.tests.suites.length}`);
         for (const suite of result.tests.suites) console.log(`  ${describeSuite(suite)}`);
         for (const note of result.tests.notes) console.log(`  left out: ${note}`);
+        // Decision D14: a test box per suite, built right away (the only step with the internet on).
+        if (result.commit) {
+          const boxes = await buildBoxes(
+            { db, timeoutS: config.sandbox.buildTimeoutS, log: (line) => console.log(line) },
+            { name, root, commit: result.commit, suites: result.tests.suites },
+          );
+          for (const box of boxes) {
+            console.log(`TEST_BOX repo=${name} suite=${box.suite} state=${box.state} built=${box.built} image=${box.image || "none"} duration=${(box.durationMs / 1000).toFixed(1)}s cost=$0.00`);
+            if (box.state === "failed") console.log(box.detail?.trim().split("\n").slice(-15).join("\n"));
+          }
+        }
         return 0;
       }
 

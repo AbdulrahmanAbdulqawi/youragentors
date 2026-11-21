@@ -92,6 +92,13 @@ const schema = z.object({
     .min(256, "DEVCREW_SANDBOX_MEMORY_MB must be between 256 and 32768")
     .max(32768, "DEVCREW_SANDBOX_MEMORY_MB must be between 256 and 32768")
     .default(2048),
+  // v5 (decision D14): the most one test box build may take (downloading its packages included).
+  DEVCREW_BOX_BUILD_TIMEOUT_S: z.coerce
+    .number({ error: "DEVCREW_BOX_BUILD_TIMEOUT_S must be a number" })
+    .int("DEVCREW_BOX_BUILD_TIMEOUT_S must be a whole number of seconds")
+    .min(60, "DEVCREW_BOX_BUILD_TIMEOUT_S must be between 60 and 7200")
+    .max(7200, "DEVCREW_BOX_BUILD_TIMEOUT_S must be between 60 and 7200")
+    .default(1800),
   DEVCREW_WEB_HOST: z.string().trim().min(1).default("127.0.0.1"),
   DEVCREW_WEB_PORT: z.coerce
     .number({ error: "DEVCREW_WEB_PORT must be a number" })
@@ -170,6 +177,8 @@ export interface Config {
     readonly timeoutS: number;
     readonly cpus: number;
     readonly memoryMb: number;
+    /** The most one test box build may take (v5, decision D14). */
+    readonly buildTimeoutS: number;
   };
   /** Where the local screen (the serve command) listens. */
   readonly web: {
@@ -275,7 +284,12 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
         tests: e.DEVCREW_REVIEW_MODEL_TESTS ?? e.DEVCREW_MODEL,
       }),
     }),
-    sandbox: Object.freeze({ timeoutS: e.DEVCREW_SANDBOX_TIMEOUT_S, cpus: e.DEVCREW_SANDBOX_CPUS, memoryMb: e.DEVCREW_SANDBOX_MEMORY_MB }),
+    sandbox: Object.freeze({
+      timeoutS: e.DEVCREW_SANDBOX_TIMEOUT_S,
+      cpus: e.DEVCREW_SANDBOX_CPUS,
+      memoryMb: e.DEVCREW_SANDBOX_MEMORY_MB,
+      buildTimeoutS: e.DEVCREW_BOX_BUILD_TIMEOUT_S,
+    }),
     web: Object.freeze({ host: e.DEVCREW_WEB_HOST, port: e.DEVCREW_WEB_PORT }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY

@@ -96,7 +96,11 @@ async function api(path, body) {
 
 const money = (usd) => `$${Number(usd).toFixed(2)}`;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const seconds = (ms) => (ms < 60000 ? `${Math.max(1, Math.round(ms / 1000))} seconds` : `${Math.round(ms / 60000)} min`);
+const seconds = (ms) => {
+  if (ms >= 60000) return `${Math.round(ms / 60000)} min`;
+  const s = Math.max(1, Math.round(ms / 1000));
+  return `${s} second${s === 1 ? "" : "s"}`;
+};
 
 function when(iso) {
   const date = new Date(iso);
@@ -513,16 +517,30 @@ async function doneView(id, loaded) {
 
 // ---------------------------------------------------------------- projects
 
+/** A suite's test box (v5): built by DevCrew from its own recipe on each scan. */
+function boxState(box, building) {
+  if (!box) return h("span", { class: "state" }, building ? "Box waiting to be built" : "No box yet: refresh to build it");
+  if (box.state === "ready") return h("span", { class: "state good" }, `Box ready${box.durationMs ? ` · built in ${seconds(box.durationMs)}` : ""}`);
+  if (box.state === "building") return h("span", { class: "state warn" }, box.interrupted ? "Box build was cut off: refresh to build it" : "Building its box…");
+  return h("span", { class: "state bad" }, "Box failed");
+}
+
 /** A project's test setup: shown, set or cleared. The command is typed by the person, never read from the project. */
 function testsRow(p) {
   const box = h("div", { class: "tests" });
   // What the last scan found (v5): plain code read the project's files; nothing was run.
+  // Boxes are built one after another: while one is building, the others are waiting their turn.
+  const building = Boolean(p.boxesBuilding || p.found?.suites.some((s) => s.box?.state === "building" && !s.box.interrupted));
   const found = () => !p.found
     ? h("p", { class: "small muted" }, "Not looked for yet: refresh the project to find its tests.")
     : h("div", { class: "found-box" },
       h("p", { class: "small muted" }, p.found.suites.length === 0 ? "No tests found when last scanned." : "Found when last scanned:"),
       (p.found.suites.length > 0 || p.found.notes.length > 0) && h("ul", { class: "found" },
-        p.found.suites.map((s) => h("li", {}, s.text)),
+        p.found.suites.map((s) => h("li", {},
+          h("span", {}, s.text),
+          " ",
+          boxState(s.box, building),
+          s.box?.state === "failed" && s.box.detail && h("details", {}, h("summary", { class: "linkbtn" }, "Why the box failed (the end of its log)"), h("pre", { class: "code" }, s.box.detail)))),
         p.found.notes.map((n) => h("li", { class: "note" }, `Left out: ${n}`))));
   const show = () => fill(box,
     h("div", { class: "row" },

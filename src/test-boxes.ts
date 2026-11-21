@@ -1,0 +1,384 @@
+// v5 item E2 (decision D14): a test box per suite, built on scan.
+//
+// A box is a Docker image DevCrew writes the Dockerfile for, from its own
+// recipe for the suite's kind (.NET, Node, Flutter, Python). Only the suite's
+// dependency files (project files, package.json and its lock file, pubspec,
+// requirements) are copied into the build, never the code. The build is the
+// one step with the internet on: it downloads the packages. npm runs with its
+// install scripts off; `dotnet restore` and `pip install` still run the
+// project's own build files, the risk D14 accepted. No DevCrew setting or
+// secret goes into the build. Tests later run in the box with D1's isolation
+// (no internet, no secrets, limits), through the script the recipe puts at
+// /devcrew/run-tests.
+//
+// Plain code, no model. The target repository is only read (git ls-tree and
+// git show, through gitRead); the build folder is DevCrew's own, under the
+// system temp folder, and removed afterwards.
+
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { type Db, logRun } from "./db.ts";
+import { type FoundSuite, safePath } from "./detect-tests.ts";
+import { gitRead } from "./repo.ts";
+import { type Spawner, spawnProgram } from "./sandbox.ts";
+
+/** Bump when a recipe changes, so every box is built again on the next scan. */
+export const RECIPE_VERSION = 1;
+
+/** Every build folder is a folder with this prefix under the system temp folder. */
+export const BUILD_PREFIX = "devcrew-box-";
+
+/** The most of a failed build's log kept, from its end. */
+export const LOG_KEEP_BYTES = 16 * 1024;
+
+export const DEFAULT_NODE = "22";
+export const DEFAULT_PYTHON = "3.12";
+
+export interface BoxRecipe {
+  /** The suite's name within its project: kind and place, e.g. "dotnet-reelhub.tests". */
+  key: string;
+  /** The image's name without its tag: devcrew-test/<project>-<key>. */
+  repository: string;
+  dockerfile: string;
+  /** /devcrew/run-tests in the box: what a test run executes (v5, E3). */
+  runScript: string;
+  /** The dependency files copied into the build, relative to the repository root. */
+  files: string[];
+}
+
+/** A name Docker accepts: lowercase letters, digits, dots, dashes, underscores; at most 100 characters. */
+function dockerName(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/[._-]{2,}/g, "-")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 100)
+    .replace(/[._-]+$/, "");
+}
+
+const dirOf = (file: string): string => (file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".");
+const at = (dir: string, name: string): string => (dir === "." ? name : `${dir}/${name}`);
+
+/** The suite's key: its kind and folder, e.g. "dotnet-reelhub.tests", "node-reelhub.client", "python-root". */
+export function suiteKey(suite: FoundSuite): string {
+  const place = suite.kind === "dotnet" ? dirOf(suite.path) : suite.path;
+  return `${suite.kind}-${place === "." ? "root" : dockerName(place.replaceAll("/", "-"))}`;
+}
+
+const DOTNET_FILE = /(^|\/)([^/]+\.(sln|slnx|csproj|fsproj|vbproj|props|targets)|nuget\.config|global\.json|packages\.lock\.json)$/i;
+const NODE_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"];
+
+/**
+ * DevCrew's recipe for a suite: the Dockerfile, the run script and the files to copy.
+ * Every value put into them was checked by the finder (paths) or is matched here
+ * (versions); nothing else from the repository reaches them.
+ */
+export function recipeFor(project: string, suite: FoundSuite, files: readonly string[]): BoxRecipe | { why: string } {
+  if (!safePath(suite.path)) return { why: `${JSON.stringify(suite.path.slice(0, 120))} is not a path DevCrew passes on.` };
+  const key = suiteKey(suite);
+  const repository = `devcrew-test/${dockerName(`${project}-${key}`)}`;
+  const tracked = files.filter((f) => !f.split("/").some((part) => part === "node_modules" || part === "bin" || part === "obj") && safePath(f));
+  const results = "/work/.devcrew-results";
+
+  if (suite.kind === "dotnet") {
+    if (!suite.version || !/^\d{1,2}\.\d$/.test(suite.version)) return { why: `the .NET version ${JSON.stringify(suite.version)} is not one DevCrew knows.` };
+    return {
+      key,
+      repository,
+      files: tracked.filter((f) => DOTNET_FILE.test(f)),
+      dockerfile: [
+        `FROM mcr.microsoft.com/dotnet/sdk:${suite.version}`,
+        "ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 NUGET_PACKAGES=/opt/nuget",
+        "COPY deps/ /devcrew/deps/",
+        // Restore with the internet on, into /opt/nuget; then that folder is NuGet's only source, so a test run restores offline.
+        `RUN cd /devcrew/deps && dotnet restore "${suite.path}" && chmod -R a+rX /opt/nuget && rm -rf /devcrew/deps`,
+        "ENV RestoreSources=/opt/nuget",
+        "COPY run-tests /devcrew/run-tests",
+        "RUN chmod 555 /devcrew/run-tests",
+        "",
+      ].join("\n"),
+      runScript: [
+        "#!/bin/sh",
+        "set -e",
+        "cd /work",
+        `exec dotnet test "${suite.path}" --logger "trx;LogFileName=r.trx" --results-directory ${results}`,
+        "",
+      ].join("\n"),
+    };
+  }
+
+  if (suite.kind === "node") {
+    const version = suite.version ?? DEFAULT_NODE;
+    if (!/^\d{2}$/.test(version)) return { why: `the Node version ${JSON.stringify(version)} is not one DevCrew knows.` };
+    const dir = suite.path;
+    const lock = NODE_LOCKS.find((name) => tracked.includes(at(dir, name)));
+    const install = lock === "yarn.lock"
+      ? "corepack enable && yarn install --frozen-lockfile --ignore-scripts"
+      : lock === "pnpm-lock.yaml"
+        ? "corepack enable && pnpm install --frozen-lockfile --ignore-scripts"
+        : lock
+          ? "npm ci --ignore-scripts --no-audit --no-fund"
+          : "npm install --ignore-scripts --no-audit --no-fund";
+    const angular = suite.runner === "karma" && tracked.includes(at(dir, "angular.json"));
+    const test = {
+      karma: angular ? "npx ng test --watch=false --browsers=ChromeHeadless" : "npx karma start --single-run --browsers ChromeHeadless",
+      jest: "npx jest --ci",
+      vitest: `npx vitest run --reporter=default --reporter=junit --outputFile.junit=${results}/junit.xml`,
+      "node-test": `node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=${results}/junit.xml`,
+    }[suite.runner as "karma" | "jest" | "vitest" | "node-test"];
+    if (!test) return { why: `DevCrew has no Node recipe for ${suite.runner}.` };
+    const browser = suite.needsBrowser;
+    return {
+      key,
+      repository,
+      files: [at(dir, "package.json"), ...(lock ? [at(dir, lock)] : []), ...(tracked.includes(at(dir, ".npmrc")) ? [at(dir, ".npmrc")] : [])],
+      dockerfile: [
+        `FROM node:${version}-bookworm-slim`,
+        ...(browser
+          ? [
+              "RUN apt-get update && apt-get install -y --no-install-recommends chromium && rm -rf /var/lib/apt/lists/*",
+              // Chromium runs as a non-root user without kernel privileges in the test box, so without its own sandbox.
+              "RUN printf '#!/bin/sh\\nexec /usr/bin/chromium --no-sandbox --disable-dev-shm-usage \"$@\"\\n' > /devcrew-chromium && chmod 555 /devcrew-chromium",
+              "ENV CHROME_BIN=/devcrew-chromium",
+            ]
+          : []),
+        "ENV NG_CLI_ANALYTICS=false NEXT_TELEMETRY_DISABLED=1",
+        "COPY deps/ /devcrew/deps/",
+        `RUN cd "/devcrew/deps/${dir}" && ${install} && chmod -R a+rX /devcrew/deps`,
+        "COPY run-tests /devcrew/run-tests",
+        "RUN chmod 555 /devcrew/run-tests",
+        "",
+      ].join("\n"),
+      runScript: [
+        "#!/bin/sh",
+        "set -e",
+        `cd "/work/${dir}"`,
+        // The packages were installed when the box was built; the copy of the code gets a link to them.
+        `[ -e node_modules ] || ln -s "/devcrew/deps/${dir}/node_modules" node_modules`,
+        `exec ${test}`,
+        "",
+      ].join("\n"),
+    };
+  }
+
+  if (suite.kind === "flutter") {
+    const dir = suite.path;
+    // The release the project names (a tag of Flutter's repository), or the stable channel when it names none.
+    const release = suite.version ?? "stable";
+    if (release !== "stable" && !/^\d{1,2}\.\d{1,3}\.\d{1,3}$/.test(release)) return { why: `the Flutter version ${JSON.stringify(release)} is not one DevCrew knows.` };
+    return {
+      key,
+      repository,
+      files: [at(dir, "pubspec.yaml"), ...(tracked.includes(at(dir, "pubspec.lock")) ? [at(dir, "pubspec.lock")] : [])],
+      dockerfile: [
+        "FROM debian:bookworm-slim",
+        "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils && rm -rf /var/lib/apt/lists/*",
+        // Flutter's own stable channel, from its official repository.
+        `RUN git clone --depth 1 --branch ${release} https://github.com/flutter/flutter.git /opt/flutter`,
+        "ENV PATH=/opt/flutter/bin:$PATH PUB_CACHE=/opt/pub-cache FLUTTER_SUPPRESS_ANALYTICS=true",
+        // One throwaway test run while the internet is on, so every file a test run needs is downloaded now.
+        "RUN flutter config --no-analytics && dart --disable-analytics && flutter create --template=package /tmp/warm && cd /tmp/warm && flutter test && rm -rf /tmp/warm",
+        "COPY deps/ /devcrew/deps/",
+        `RUN cd "/devcrew/deps/${dir}" && flutter pub get && chmod -R a+rX /opt/flutter /opt/pub-cache`,
+        "COPY run-tests /devcrew/run-tests",
+        "RUN chmod 555 /devcrew/run-tests",
+        "",
+      ].join("\n"),
+      runScript: [
+        "#!/bin/sh",
+        "set -e",
+        `cd "/work/${dir}"`,
+        "export FLUTTER_ALREADY_LOCKED=true",
+        "flutter pub get --offline",
+        `exec flutter test --no-pub --reporter expanded`,
+        "",
+      ].join("\n"),
+    };
+  }
+
+  // Python
+  const version = suite.version ?? DEFAULT_PYTHON;
+  if (!/^3\.\d{1,2}$/.test(version)) return { why: `the Python version ${JSON.stringify(version)} is not one DevCrew knows.` };
+  const dir = suite.path;
+  const requirements = tracked.filter((f) => dirOf(f) === dir && /^requirements[^/]*\.txt$/.test(f.slice(f.lastIndexOf("/") + 1)));
+  return {
+    key,
+    repository,
+    files: requirements,
+    dockerfile: [
+      `FROM python:${version}-slim`,
+      "ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1",
+      "COPY deps/ /devcrew/deps/",
+      `RUN pip install --no-cache-dir pytest${requirements.map((f) => ` -r "/devcrew/deps/${f}"`).join("")}`,
+      "COPY run-tests /devcrew/run-tests",
+      "RUN chmod 555 /devcrew/run-tests",
+      "",
+    ].join("\n"),
+    runScript: ["#!/bin/sh", "set -e", `cd "/work/${dir}"`, `exec python -m pytest --junitxml=${results}/junit.xml`, ""].join("\n"),
+  };
+}
+
+/** The box's tag: a hash of the recipe and the dependency files, so a change in either builds a new box. */
+export function boxTag(recipe: BoxRecipe, contents: ReadonlyMap<string, string>): string {
+  const hash = createHash("sha256").update(`recipe ${RECIPE_VERSION}\n${recipe.dockerfile}\n${recipe.runScript}\n`);
+  for (const file of [...recipe.files].sort()) hash.update(`${file}\n${contents.get(file) ?? ""}\n`);
+  return hash.digest("hex").slice(0, 16);
+}
+
+export type BoxState = "building" | "ready" | "failed";
+
+export interface BoxResult {
+  suite: string;
+  image: string;
+  state: BoxState;
+  /** Built now (false: the same box was already there). */
+  built: boolean;
+  /** Why it failed, or the end of the build log. */
+  detail?: string;
+  durationMs: number;
+}
+
+export interface BuildDeps {
+  db: Db;
+  spawner?: Spawner;
+  /** Where build folders are made; the system temp folder unless a test gives its own. */
+  scratchRoot?: string;
+  timeoutS: number;
+  log?: (line: string) => void;
+}
+
+/** Runs a program to the end; returns its exit code and the end of its output. */
+async function runCapture(spawner: Spawner, program: string, args: string[], timeoutS?: number): Promise<{ code: number | null; tail: string; timedOut: boolean }> {
+  const kept: Buffer[] = [];
+  let keptBytes = 0;
+  const handle = spawner(program, args, {
+    onOutput: (chunk) => {
+      kept.push(chunk);
+      keptBytes += chunk.length;
+      while (kept.length > 1 && keptBytes - kept[0]!.length >= LOG_KEEP_BYTES) keptBytes -= kept.shift()!.length;
+    },
+  });
+  let timedOut = false;
+  const timer = timeoutS ? setTimeout(() => ((timedOut = true), handle.kill()), timeoutS * 1000) : undefined;
+  let code: number | null;
+  try {
+    code = await handle.done;
+  } catch (error) {
+    return { code: null, tail: `${program} could not be started: ${(error as Error).message}`, timedOut: false };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return { code: timedOut ? null : code, tail: Buffer.concat(kept).subarray(-LOG_KEEP_BYTES).toString("utf8"), timedOut };
+}
+
+async function record(db: Db, repo: string, suite: string, image: string, state: BoxState, detail: string | null, commit: string, durationMs: number | null): Promise<void> {
+  await db.query(
+    `INSERT INTO test_boxes (repo, suite, image, state, detail, commit_sha, duration_ms, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+     ON CONFLICT (repo, suite) DO UPDATE SET image = EXCLUDED.image, state = EXCLUDED.state, detail = EXCLUDED.detail,
+       commit_sha = EXCLUDED.commit_sha, duration_ms = COALESCE(EXCLUDED.duration_ms, test_boxes.duration_ms), updated_at = now()`,
+    [repo, suite, image, state, detail, commit, durationMs],
+  );
+}
+
+/** Projects with builds running now, so a second scan does not start the same builds again. */
+const building = new Set<string>();
+
+export function isBuilding(project: string): boolean {
+  return building.has(project);
+}
+
+/**
+ * Builds a box for each suite found at `commit`, one after another, and records each
+ * in test_boxes. A box whose tag already exists is reused. Boxes of suites no longer
+ * found are forgotten. Never throws for a failed build: the failure is recorded.
+ */
+export async function buildBoxes(
+  deps: BuildDeps,
+  project: { name: string; root: string; commit: string; suites: readonly FoundSuite[] },
+): Promise<BoxResult[]> {
+  const spawner = deps.spawner ?? spawnProgram;
+  const log = deps.log ?? (() => {});
+  if (building.has(project.name)) {
+    log(`test boxes: ${project.name} is already building`);
+    return [];
+  }
+  building.add(project.name);
+  try {
+    const files = (await gitRead(project.root, ["ls-tree", "-r", "--name-only", "-z", project.commit])).split("\0").filter(Boolean);
+    const keys = project.suites.map(suiteKey);
+    await deps.db.query("DELETE FROM test_boxes WHERE repo = $1 AND NOT (suite = ANY($2::text[]))", [project.name, keys]);
+    if (project.suites.length === 0) return [];
+
+    const docker = await runCapture(spawner, "docker", ["version", "--format", "{{.Server.Version}}"], 60);
+    const results: BoxResult[] = [];
+    for (const suite of project.suites) {
+      const started = Date.now();
+      const key = suiteKey(suite);
+      const recipe = recipeFor(project.name, suite, files);
+      const finish = async (image: string, state: BoxState, built: boolean, detail?: string) => {
+        const durationMs = Date.now() - started;
+        // A box that was already there keeps the time its build took; only a build records a new one.
+        await record(deps.db, project.name, key, image, state, detail ?? null, project.commit, built || state === "failed" ? durationMs : null);
+        await logRun(deps.db, { kind: "box-build", repo: project.name, durationMs, ok: state === "ready", detail: { suite: key, image, built, state } });
+        log(`test box ${key}: ${state}${built ? " (built)" : state === "ready" ? " (already built)" : ""}${detail && state === "failed" ? `: ${detail.split("\n").filter(Boolean).at(-1)?.slice(0, 200)}` : ""}`);
+        results.push({ suite: key, image, state, built, ...(detail ? { detail } : {}), durationMs });
+      };
+      if ("why" in recipe) {
+        await finish("", "failed", false, `DevCrew has no recipe for this suite: ${recipe.why}`);
+        continue;
+      }
+      if (docker.code !== 0) {
+        await finish("", "failed", false, `Docker is not available, so no test box could be built: ${docker.tail.trim().slice(-300)}. Start Docker Desktop and refresh the project.`);
+        continue;
+      }
+      const contents = new Map<string, string>();
+      for (const file of recipe.files) contents.set(file, await gitRead(project.root, ["show", `${project.commit}:${file}`]));
+      const image = `${recipe.repository}:${boxTag(recipe, contents)}`;
+      if ((await runCapture(spawner, "docker", ["image", "inspect", "--format", "{{.Id}}", image], 60)).code === 0) {
+        await finish(image, "ready", false);
+        continue;
+      }
+      await record(deps.db, project.name, key, image, "building", null, project.commit, null);
+      log(`test box ${key}: building ${image}`);
+
+      const dir = await mkdtemp(path.join(deps.scratchRoot ?? tmpdir(), BUILD_PREFIX));
+      try {
+        for (const [file, text] of contents) {
+          const target = path.join(dir, "deps", ...file.split("/"));
+          if (!target.startsWith(path.join(dir, "deps") + path.sep)) throw new Error(`refused to write ${file} outside the build folder`);
+          await mkdir(path.dirname(target), { recursive: true });
+          await writeFile(target, text);
+        }
+        await mkdir(path.join(dir, "deps"), { recursive: true });
+        await writeFile(path.join(dir, "Dockerfile"), recipe.dockerfile);
+        await writeFile(path.join(dir, "run-tests"), recipe.runScript);
+        // The one step with the internet on (decision D14): downloading the suite's packages into the box.
+        const build = await runCapture(
+          spawner,
+          "docker",
+          ["build", "--progress=plain", "--tag", image, "--label", `devcrew.project=${project.name}`, "--label", `devcrew.suite=${key}`, dir],
+          deps.timeoutS,
+        );
+        if (build.code !== 0) {
+          await finish(image, "failed", false, build.timedOut ? `The build took longer than ${deps.timeoutS} seconds and was stopped.\n${build.tail}` : build.tail);
+          continue;
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+      // Older boxes of the same suite are removed; one still in use stays until the next scan.
+      const listed = await runCapture(spawner, "docker", ["image", "ls", "--format", "{{.Tag}}", recipe.repository], 60);
+      for (const tag of listed.code === 0 ? listed.tail.split(/\r?\n/).map((t) => t.trim()) : []) {
+        if (/^[a-f0-9]{16}$/.test(tag) && `${recipe.repository}:${tag}` !== image) await runCapture(spawner, "docker", ["image", "rm", `${recipe.repository}:${tag}`], 120);
+      }
+      await finish(image, "ready", true);
+    }
+    return results;
+  } finally {
+    building.delete(project.name);
+  }
+}

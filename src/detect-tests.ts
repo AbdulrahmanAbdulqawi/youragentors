@@ -16,7 +16,7 @@ export interface FoundSuite {
   runner: Runner;
   /** Where the suite lives, relative to the root: the test project file (.NET) or the package folder ("." for the root). */
   path: string;
-  /** The version its recipe needs: the .NET SDK ("8.0"), Node's major version ("22") or Python's ("3.12"). Absent: the recipe's default. */
+  /** The version its recipe needs: the .NET SDK ("8.0"), Node's major version ("22"), the Flutter release ("3.24.0") or Python's ("3.12"). Absent: the recipe's default. */
   version?: string;
   /** Files that hold tests. */
   testFiles: number;
@@ -184,7 +184,16 @@ export async function detectTests(files: readonly string[], read: ReadFile): Pro
       notes.push(`${pubspec} is a Flutter app with no tests under test/.`);
       continue;
     }
-    suites.push({ kind: "flutter", runner: "flutter", path: dir, testFiles: tests.length, needsBrowser: false, services: servicesIn(await readAll(tests, readCounted)) });
+    const version = await flutterVersion(dir, text, files, readCounted);
+    suites.push({
+      kind: "flutter",
+      runner: "flutter",
+      path: dir,
+      ...(version ? { version } : {}),
+      testFiles: tests.length,
+      needsBrowser: false,
+      services: servicesIn(await readAll(tests, readCounted)),
+    });
   }
 
   // Python: a folder whose settings or requirements name pytest.
@@ -285,6 +294,28 @@ async function nodeVersion(dir: string, json: Record<string, unknown>, files: re
   return major && Number(major) >= 16 && Number(major) <= 40 ? major : undefined;
 }
 
+/**
+ * The Flutter release a project needs ("3.24.0"): pinned by FVM (.fvmrc, .fvm/fvm_config.json), else the
+ * oldest the pubspec says it supports (environment: flutter: '>=3.24.0'). The newest Flutter can refuse an
+ * older project's packages, so "stable" is only the last resort.
+ */
+async function flutterVersion(dir: string, pubspec: string, files: readonly string[], read: ReadFile): Promise<string | undefined> {
+  const at = (name: string) => (dir === "." ? name : `${dir}/${name}`);
+  const exact = /^\d{1,2}\.\d{1,3}\.\d{1,3}$/;
+  for (const [file, field] of [[".fvmrc", "flutter"], [".fvm/fvm_config.json", "flutterSdkVersion"]] as const) {
+    if (!files.includes(at(file))) continue;
+    try {
+      const value = asRecord(JSON.parse((await read(at(file))) ?? ""))[field];
+      if (typeof value === "string" && exact.test(value.trim())) return value.trim();
+    } catch {
+      // Not JSON: fall through to the pubspec.
+    }
+  }
+  const environment = /^environment:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)/m.exec(pubspec)?.[1] ?? "";
+  const lowest = /^[ \t]+flutter:[ \t]*["']?[ \t]*(?:>=|\^)?[ \t]*(\d{1,2}\.\d{1,3}\.\d{1,3})\b/m.exec(environment)?.[1];
+  return lowest && exact.test(lowest) ? lowest : undefined;
+}
+
 /** Python's version ("3.12"), from .python-version, then requires-python in pyproject.toml. */
 async function pythonVersion(dir: string, files: readonly string[], read: ReadFile): Promise<string | undefined> {
   const at = (name: string) => (dir === "." ? name : `${dir}/${name}`);
@@ -301,7 +332,7 @@ export function describeSuite(suite: FoundSuite): string {
   const what = {
     dotnet: `.NET ${suite.version}`,
     node: `Node${suite.version ? ` ${suite.version}` : ""}`,
-    flutter: "Flutter",
+    flutter: `Flutter${suite.version ? ` ${suite.version}` : ""}`,
     python: `Python${suite.version ? ` ${suite.version}` : ""}`,
   }[suite.kind];
   const extras = [

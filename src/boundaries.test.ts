@@ -178,6 +178,8 @@ test("only the listed files write files", () => {
         "decision D9 (v3, item 4.3): makes and updates its own bare copies under DevCrew's .cache/pr-branches/ (the alternates file that borrows the target's objects, a copy of a shallow target's shallow file); never writes the target repository",
       "src/sandbox.ts":
         "makes, opens up (chmod) and removes its own throwaway copy under the system temp folder for a sandboxed test run; never the target folder",
+      "src/test-boxes.ts":
+        "decision D14 (v5, item E2): makes and removes its own build folder under the system temp folder (DevCrew's Dockerfile and run script, and copies of the suite's dependency files read from git); never the target folder",
       "src/proposals.ts":
         "creates a new folder under DevCrew's own proposals/ (never overwriting one) holding an implement run's result, for the command line and the screen",
       "src/config.ts":
@@ -192,6 +194,22 @@ test("only the listed files write files", () => {
     },
     instead:
       "DevCrew writes only its own files (reviews, results, settings), never a repository it reads. Return the text to src/cli.ts to save, or add the file to this list with its reason.",
+  });
+});
+
+test("only src/test-boxes.ts builds Docker images, and nothing starts a container with a network (decisions D1 and D14)", () => {
+  checkRule(nonTestFiles(), {
+    what: "build a Docker image or start a container with a network",
+    patterns: [
+      /\[\s*["'`]build["'`]/, // docker build
+      /["'`]--network["'`]\s*,\s*["'`](?!none["'`])/, // docker run --network <anything but none>
+      /["'`]--network=(?!none)/,
+    ],
+    allowed: {
+      "src/test-boxes.ts":
+        "decision D14 (v5, item E2): builds one test box per suite found on a scan, from DevCrew's own recipe, with only the suite's dependency files in the build folder; the build is the one step with the internet on (it downloads the packages); no build argument, secret or DevCrew setting goes in. Test runs keep D1's --network none (src/sandbox.ts)",
+    },
+    instead: "Test runs go through src/sandbox.ts with --network none. A new image or a network for a container is a new power: add the file here with its reason.",
   });
 });
 

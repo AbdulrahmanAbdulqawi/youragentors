@@ -116,6 +116,16 @@ const db = {
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
     if (sql.startsWith("UPDATE repos SET test_image")) return { rowCount: params[0] === "shop" ? 1 : 0, rows: [] };
+    if (sql.includes("FROM test_boxes")) {
+      return {
+        rowCount: 3,
+        rows: [
+          { repo: "shop", suite: "dotnet-shop.tests", image: "devcrew-test/shop-dotnet-shop.tests:0123456789abcdef", state: "failed", detail: `${"x".repeat(5000)}error NU1101: no such package`, duration_ms: 4200, updated_at: new Date(0) },
+          { repo: "shop", suite: "node-shop.client", image: "devcrew-test/shop-node-shop.client:0123456789abcdef", state: "building", detail: null, duration_ms: null, updated_at: new Date() },
+          { repo: "shop", suite: "flutter-mobile", image: "devcrew-test/shop-flutter-mobile:0123456789abcdef", state: "building", detail: null, duration_ms: null, updated_at: new Date(0) },
+        ],
+      };
+    }
     if (sql.includes("FROM repos r ORDER BY")) {
       const project = { root: target, commit_sha: null, file_count: 3, indexed_at: new Date(0), test_image: null, test_command: null, reviews: "0" };
       return {
@@ -126,7 +136,11 @@ const db = {
             name: "shop",
             detected_tests: {
               commit: "a9be953",
-              suites: [{ kind: "dotnet", runner: "xunit", path: "Shop.Tests/Shop.Tests.csproj", version: "8.0", testFiles: 12, needsBrowser: false, services: ["postgres"] }],
+              suites: [
+                { kind: "dotnet", runner: "xunit", path: "Shop.Tests/Shop.Tests.csproj", version: "8.0", testFiles: 12, needsBrowser: false, services: ["postgres"] },
+                { kind: "node", runner: "karma", path: "shop.client", testFiles: 4, needsBrowser: true, services: [] },
+                { kind: "flutter", runner: "flutter", path: "mobile", testFiles: 2, needsBrowser: false, services: [] },
+              ],
               notes: ["old/Old.Tests.csproj: it targets \"net48\", which DevCrew has no recipe for (.NET 5 or newer is needed)."],
             },
           },
@@ -563,10 +577,24 @@ test("the projects list says which tests the last scan found, in plain words, or
   const [shop, unscanned] = JSON.parse(res.text);
   assert.deepEqual(shop.found.suites.map((s: { text: string }) => s.text), [
     ".NET 8.0 (xunit) in Shop.Tests/Shop.Tests.csproj: 12 test files, needs Postgres",
+    "Node (karma) in shop.client: 4 test files, needs a browser",
+    "Flutter (flutter) in mobile: 2 test files",
+  ]);
+  // A build marked as building is still going when it was updated recently, and was cut off when that was long ago.
+  assert.deepEqual(shop.found.suites.slice(1).map((s: { box: { state: string; interrupted: boolean } }) => [s.box.state, s.box.interrupted]), [
+    ["building", false],
+    ["building", true],
   ]);
   assert.equal(shop.found.suites[0].path, "Shop.Tests/Shop.Tests.csproj");
   assert.match(shop.found.notes[0], /net48/);
   assert.equal(unscanned.found, null);
+  // Its test box (decision D14): the state, and for a failed build the end of its log only.
+  const box = shop.found.suites[0].box;
+  assert.equal(box.state, "failed");
+  assert.equal(box.image, "devcrew-test/shop-dotnet-shop.tests:0123456789abcdef");
+  assert.equal(box.detail.length, 4000);
+  assert.match(box.detail, /NU1101: no such package$/);
+  assert.equal(shop.boxesBuilding, false);
 });
 
 test("a project's test setup is set from the screen, checked like the command line", async () => {

@@ -51,6 +51,21 @@ export async function migrate(db: Db): Promise<void> {
     -- ({ commit, suites, notes }). NULL: not looked for yet.
     ALTER TABLE repos ADD COLUMN IF NOT EXISTS detected_tests jsonb;
 
+    -- v5 (decision D14): one test box (a Docker image DevCrew built from its own
+    -- recipe) per suite found. state: building, ready or failed; detail: the end of
+    -- the build log when it failed.
+    CREATE TABLE IF NOT EXISTS test_boxes (
+      repo        text NOT NULL REFERENCES repos(name) ON DELETE CASCADE,
+      suite       text NOT NULL,
+      image       text NOT NULL,
+      state       text NOT NULL,
+      detail      text,
+      commit_sha  text,
+      duration_ms integer,
+      updated_at  timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (repo, suite)
+    );
+
     -- One row per command run: the audit log and the basis of the monthly cap.
     CREATE TABLE IF NOT EXISTS runs (
       id            bigserial PRIMARY KEY,

@@ -25,7 +25,8 @@ import type { Db } from "./db.ts";
 import { DiffError, readChange, resolveCommit } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
 import { describeSuite, type FoundSuite } from "./detect-tests.ts";
-import { indexRepo } from "./indexer.ts";
+import { indexRepo, type IndexResult } from "./indexer.ts";
+import { buildBoxes, isBuilding, suiteKey } from "./test-boxes.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
 import { planImplement, proposalFiles, runImplement } from "./implement.ts";
@@ -68,6 +69,8 @@ export interface WebDeps {
   pullRequests?: PullRequestApi;
   /** How the sandbox runs a project's tests; tests give a fake. */
   sandboxRun?: (request: SandboxRequest) => Promise<SandboxResult>;
+  /** How a scan's test boxes are built (decision D14); tests give a fake. */
+  buildBoxes?: typeof buildBoxes;
   /** Reads GitHub (read-only); tests give a fake. Defaults to src/github.ts with config.github. */
   github?: GitHubReader;
   /** Where DevCrew keeps its copies of its pull requests' branches (item 4.3); tests give their own folder and a local "GitHub". */
@@ -327,6 +330,20 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
     return job;
   }
 
+  /**
+   * Decision D14: after a scan, the test boxes of the suites it found are built in the
+   * background (the only step with the internet on); the Projects page shows how each one
+   * is doing. Returns the sentence the scan's job ends with.
+   */
+  function boxesInBackground(name: string, root: string, result: IndexResult): string {
+    if (!result.commit || result.tests.suites.length === 0) return "";
+    const build = deps.buildBoxes ?? buildBoxes;
+    void build({ db, timeoutS: config.sandbox.buildTimeoutS }, { name, root, commit: result.commit, suites: result.tests.suites }).catch((error: unknown) =>
+      console.error(`test boxes for ${name} stopped: ${error instanceof Error ? error.message : String(error)}`),
+    );
+    return ` Its test boxes are being built in the background (${result.tests.suites.length}); the Projects page shows how each one is doing.`;
+  }
+
   async function project(name: string): Promise<{ name: string; root: string }> {
     const found = await db.query("SELECT name, root FROM repos WHERE name = $1", [name]);
     if (found.rowCount === 0) throw new HttpError(404, `There is no project called "${name}".`);
@@ -432,6 +449,23 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
                   (SELECT count(*) FROM runs WHERE kind = 'review' AND repo = r.name) AS reviews
              FROM repos r ORDER BY r.name`,
         );
+        // Each suite's test box (decision D14), by project and suite key.
+        const boxRows = await db.query("SELECT repo, suite, image, state, detail, duration_ms, updated_at FROM test_boxes");
+        const boxes = new Map<string, Record<string, unknown>>(
+          boxRows.rows.map((b) => [
+            `${b.repo}\n${b.suite}`,
+            {
+              state: b.state,
+              image: b.image,
+              // The end of a failed build's log: target text, shown as text only.
+              detail: b.state === "failed" && b.detail ? String(b.detail).slice(-4000) : null,
+              // A build still marked as building long after the time limit was cut off (DevCrew stopped while it ran).
+              interrupted: b.state === "building" && Date.now() - new Date(b.updated_at).getTime() > (config.sandbox.buildTimeoutS + 60) * 1000,
+              durationMs: b.duration_ms,
+              updatedAt: new Date(b.updated_at).toISOString(),
+            },
+          ]),
+        );
         return Promise.all(
           found.rows.map(async (row) => {
             // Up to date means: the commit that was read is still the one checked out.
@@ -451,10 +485,15 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               // The suites found on the last scan, each with its plain-words line; null when not looked for yet.
               found: row.detected_tests
                 ? {
-                    suites: (row.detected_tests.suites as FoundSuite[]).map((suite) => ({ ...suite, text: describeSuite(suite) })),
+                    suites: (row.detected_tests.suites as FoundSuite[]).map((suite) => ({
+                      ...suite,
+                      text: describeSuite(suite),
+                      box: boxes.get(`${row.name}\n${suiteKey(suite)}`) ?? null,
+                    })),
                     notes: row.detected_tests.notes as string[],
                   }
                 : null,
+              boxesBuilding: isBuilding(row.name),
               state: head === undefined ? "missing" : head === row.commit_sha ? "current" : "stale",
             };
           }),
@@ -477,8 +516,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           throw new HttpError(400, `${root} is not a git repository on this computer.`);
         }
         return start("refresh", name, "Reading the project for the first time. This can take several minutes.", async (job) => {
-          await indexRepo(db, await embed(), config, root, name, { log: (line) => void (job.message = line) });
-          job.message = "The project is ready.";
+          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => void (job.message = line) });
+          job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
         });
       },
     },
@@ -489,7 +528,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         const { name, root } = await project(decodeURIComponent(match[1]!));
         return start("refresh", name, "Looking for files that changed.", async (job) => {
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => void (job.message = line) });
-          job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.`;
+          job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.${boxesInBackground(name, root, result)}`;
         });
       },
     },
