@@ -236,3 +236,10 @@ test("each limit stops the run: time, output, memory, and the size of the copy",
     rmSync(t.root, { recursive: true, force: true });
   }
 });
+
+test("a test box's own run script is a command on its own, and only in a devcrew-test/ image (v5, decision D14)", () => {
+  checkRequest({ image: "devcrew-test/shop-dotnet-shop.tests:0123456789abcdef", command: ["/devcrew/run-tests"] });
+  assert.throws(() => checkRequest({ image: "node:22", command: ["/devcrew/run-tests"] }), /must start with one of/);
+  assert.throws(() => checkRequest({ image: "devcrew-test/shop", command: ["/devcrew/run-tests", "--evil"] }), /must start with one of/);
+  assert.throws(() => checkRequest({ image: "devcrew-test/shop", command: ["/devcrew/other"] }), /must start with one of/);
+});

@@ -20,6 +20,8 @@ const FILES = [
   "Directory.Build.props",
   "global.json",
   "Shop.Server/Shop.Server.csproj",
+  "shop.client/shop.client.esproj",
+  "Shared/Shared.projitems",
   "Shop.Server/Program.cs",
   "Shop.Tests/Shop.Tests.csproj",
   "Shop.Tests/OrderTests.cs",
@@ -42,11 +44,14 @@ test(".NET: the SDK of the found version, only project files copied, packages ke
   const r = recipe("shop", dotnet);
   assert.equal(r.key, "dotnet-shop.tests");
   assert.equal(r.repository, "devcrew-test/shop-dotnet-shop.tests");
-  assert.deepEqual(r.files, ["Shop.sln", "NuGet.config", "Directory.Build.props", "global.json", "Shop.Server/Shop.Server.csproj", "Shop.Tests/Shop.Tests.csproj"]);
+  // Every MSBuild project kind: an .esproj client (as in ReelHub) or a shared project needs its SDK downloaded too.
+  assert.deepEqual(r.files, ["Shop.sln", "NuGet.config", "Directory.Build.props", "global.json", "Shop.Server/Shop.Server.csproj", "shop.client/shop.client.esproj", "Shared/Shared.projitems", "Shop.Tests/Shop.Tests.csproj"]);
   assert.match(r.dockerfile, /^FROM mcr\.microsoft\.com\/dotnet\/sdk:8\.0\n/);
   assert.match(r.dockerfile, /dotnet restore "Shop\.Tests\/Shop\.Tests\.csproj"/);
   assert.match(r.dockerfile, /ENV RestoreSources=\/opt\/nuget/);
   assert.match(r.runScript, /exec dotnet test "Shop\.Tests\/Shop\.Tests\.csproj" --logger "trx;LogFileName=r\.trx" --results-directory \/work\/\.devcrew-results/);
+  // NuGet's one-time migration cannot take its named lock in the test box (found on ReelHub, 2026-11-21): its marker goes first.
+  assert.match(r.runScript, /touch "\$HOME\/\.local\/share\/NuGet\/Migrations\/1"\ncd \/work\nexec dotnet test/);
   assert.deepEqual(recipeFor("shop", { ...dotnet, version: "8.0; rm -rf /" }, FILES), { why: 'the .NET version "8.0; rm -rf /" is not one DevCrew knows.' });
   assert.ok("why" in recipeFor("shop", { ...dotnet, path: "../x.csproj" }, FILES));
 });
@@ -59,14 +64,14 @@ test("Node: a browser for Karma, the lock file decides the installer, and instal
   assert.match(r.dockerfile, /apt-get install -y --no-install-recommends chromium/);
   assert.match(r.dockerfile, /ENV CHROME_BIN=\/devcrew-chromium/);
   assert.match(r.dockerfile, /cd "\/devcrew\/deps\/shop\.client" && npm ci --ignore-scripts/);
-  assert.match(r.runScript, /ln -s "\/devcrew\/deps\/shop\.client\/node_modules" node_modules/);
-  assert.match(r.runScript, /exec npx ng test --watch=false --browsers=ChromeHeadless/);
+  assert.match(r.dockerfile, /npm ci --ignore-scripts --no-audit --no-fund && mv node_modules \/node_modules && chmod -R a\+rX \/node_modules/);
+  assert.match(r.runScript, /cd "\/work\/shop\.client"\nexec \/node_modules\/\.bin\/ng test --watch=false --browsers=ChromeHeadless/);
 
   const yarn = recipe("shop", { ...karma, runner: "jest", needsBrowser: false, version: "20" }, ["shop.client/package.json", "shop.client/yarn.lock"]);
   assert.match(yarn.dockerfile, /^FROM node:20-bookworm-slim\n/);
   assert.doesNotMatch(yarn.dockerfile, /chromium/);
   assert.match(yarn.dockerfile, /yarn install --frozen-lockfile --ignore-scripts/);
-  assert.match(yarn.runScript, /exec npx jest --ci/);
+  assert.match(yarn.runScript, /exec \/node_modules\/\.bin\/jest --ci/);
   const pnpm = recipe("shop", { ...karma, runner: "vitest", needsBrowser: false }, ["shop.client/package.json", "shop.client/pnpm-lock.yaml"]);
   assert.match(pnpm.dockerfile, /pnpm install --frozen-lockfile --ignore-scripts/);
   assert.match(pnpm.runScript, /--reporter=junit --outputFile\.junit=\/work\/\.devcrew-results\/junit\.xml/);
@@ -75,7 +80,7 @@ test("Node: a browser for Karma, the lock file decides the installer, and instal
   assert.match(bare.dockerfile, /cd "\/devcrew\/deps\/\." && npm install --ignore-scripts/);
   assert.match(bare.runScript, /--test-reporter=junit --test-reporter-destination=\/work\/\.devcrew-results\/junit\.xml/);
   const plainKarma = recipe("shop", karma, ["shop.client/package.json"]);
-  assert.match(plainKarma.runScript, /exec npx karma start --single-run --browsers ChromeHeadless/);
+  assert.match(plainKarma.runScript, /exec \/node_modules\/\.bin\/karma start --single-run --browsers ChromeHeadless/);
   assert.ok("why" in recipeFor("shop", { ...karma, version: "latest" }, FILES));
 });
 
@@ -87,6 +92,9 @@ test("Flutter and Python boxes, from their official sources", () => {
   assert.match(pinned.dockerfile, /git clone --depth 1 --branch 3\.24\.0 https:\/\/github\.com\/flutter\/flutter\.git/);
   assert.ok("why" in recipeFor("app", { kind: "flutter", runner: "flutter", path: "mobile", version: "main", testFiles: 1, needsBrowser: false, services: [] }, ["mobile/pubspec.yaml"]));
   assert.match(flutter.runScript, /flutter pub get --offline/);
+  assert.ok(flutter.runScript.includes("--file-reporter json:/work/.devcrew-results/flutter.json"), flutter.runScript);
+  // The test box's user does not own /opt/flutter; git must still read it, or Flutter tries to rebuild itself (found on ReelHub).
+  assert.match(flutter.dockerfile, /ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe\.directory GIT_CONFIG_VALUE_0=\/opt\/flutter/);
   const python = recipe("api", { kind: "python", runner: "pytest", path: "svc", testFiles: 2, needsBrowser: false, services: [] }, ["svc/requirements.txt", "svc/requirements-dev.txt", "svc/app.py", "requirements.txt"]);
   assert.deepEqual(python.files, ["svc/requirements.txt", "svc/requirements-dev.txt"]);
   assert.match(python.dockerfile, /^FROM python:3\.12-slim\n/);
@@ -105,6 +113,8 @@ test("no recipe takes a build argument, a secret or any DevCrew setting, and eve
   for (const suite of suites) {
     const r = recipe("My Project!", suite);
     assert.doesNotMatch(r.dockerfile, /\b(ARG|--secret|--build-arg)\b|DEVCREW_|ANTHROPIC|GITHUB|TOKEN|API_KEY/, suite.path);
+    // A link made inside the copy cannot be removed from Windows afterwards; npx could try to download a tool.
+    assert.doesNotMatch(r.runScript, /\bln\b|\bnpx\b/, suite.path);
     assert.match(r.repository, /^devcrew-test\/[a-z0-9]+([._-][a-z0-9]+)*$/, r.repository);
     assert.match(suiteKey(suite), /^[a-z0-9]+([._-][a-z0-9]+)*$/);
   }

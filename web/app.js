@@ -517,6 +517,21 @@ async function doneView(id, loaded) {
 
 // ---------------------------------------------------------------- projects
 
+/** One run of a project's tests on a proposal: its verdict, where it ran, before and after, what broke. */
+function testBlock(t) {
+  return [
+    h("div", { class: "row" },
+      h("span", { class: `state ${t.verdict === "not run" ? "" : t.ok ? "good" : "bad"}` }, TEST_VERDICT[t.verdict] ?? t.verdict),
+      t.command && h("span", { class: "small muted" }, h("code", { class: "inline" }, t.command.join(" ")), " in ", h("code", { class: "inline" }, t.image))),
+    h("p", { class: "body" }, t.summary),
+    t.base && t.proposal && h("div", { class: "facts" },
+      h("div", {}, h("div", { class: "k" }, "Before the change"), h("div", { class: "v" }, testLine(t.base))),
+      h("div", {}, h("div", { class: "k" }, "With the change"), h("div", { class: "v" }, testLine(t.proposal)))),
+    (t.newFailures ?? []).length > 0 && h("div", { class: "rows" }, t.newFailures.map((name) => h("div", {}, h("span", { class: "strong break" }, name), h("span", { class: "state bad" }, "Fails only with the change")))),
+    t.proposal && !t.ok && h("details", {}, h("summary", { class: "linkbtn" }, "The test output (its end)"), h("pre", { class: "code" }, t.proposal.outputTail)),
+  ];
+}
+
 /** A suite's test box (v5): built by DevCrew from its own recipe on each scan. */
 function boxState(box, building) {
   if (!box) return h("span", { class: "state" }, building ? "Box waiting to be built" : "No box yet: refresh to build it");
@@ -531,6 +546,8 @@ function testsRow(p) {
   // What the last scan found (v5): plain code read the project's files; nothing was run.
   // Boxes are built one after another: while one is building, the others are waiting their turn.
   const building = Boolean(p.boxesBuilding || p.found?.suites.some((s) => s.box?.state === "building" && !s.box.interrupted));
+  // A setup the person typed wins; otherwise the suites found are used, each in its box (v5, E3).
+  const auto = !p.tests && (p.found?.suites.length ?? 0) > 0;
   const found = () => !p.found
     ? h("p", { class: "small muted" }, "Not looked for yet: refresh the project to find its tests.")
     : h("div", { class: "found-box" },
@@ -546,10 +563,12 @@ function testsRow(p) {
     h("div", { class: "row" },
       h("span", { class: "strong" }, "Tests"),
       p.tests
-        ? h("span", { class: "small" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image))
-        : h("span", { class: "small muted" }, "Not set up: proposals for this project are not tested."),
+        ? h("span", { class: "small" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image), " (your setup: it is used instead of the boxes)")
+        : auto
+          ? h("span", { class: "small muted" }, "Found by DevCrew: every change is tested with each suite below, in its own box.")
+          : h("span", { class: "small muted" }, "Not set up: proposals for this project are not tested."),
       h("div", { class: "spacer" }),
-      h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change" : "Set up tests")),
+      h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change" : auto ? "Use my own setup instead" : "Set up tests")),
     found());
   function edit() {
     const id = `t-${p.name}`;
@@ -1384,15 +1403,16 @@ async function proposalView(id) {
             h("span", { class: "small muted" }, `${c.file}${c.line ? `:${c.line}` : ""} must ${c.must} `, h("code", { class: "inline" }, c.pattern))),
           h("span", { class: `state ${c.passed ? "good" : "bad"}` }, c.passed ? "Passed" : "Failed"))))),
     p.tests && section("The project's tests",
-      h("div", { class: "row" },
-        h("span", { class: `state ${p.tests.verdict === "not run" ? "" : p.tests.ok ? "good" : "bad"}` }, TEST_VERDICT[p.tests.verdict] ?? p.tests.verdict),
-        p.tests.command && h("span", { class: "small muted" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image))),
-      h("p", { class: "body" }, p.tests.summary),
-      p.tests.base && p.tests.proposal && h("div", { class: "facts" },
-        h("div", {}, h("div", { class: "k" }, "Before the change"), h("div", { class: "v" }, testLine(p.tests.base))),
-        h("div", {}, h("div", { class: "k" }, "With the change"), h("div", { class: "v" }, testLine(p.tests.proposal)))),
-      (p.tests.newFailures ?? []).length > 0 && h("div", { class: "rows" }, p.tests.newFailures.map((t) => h("div", {}, h("span", { class: "strong break" }, t), h("span", { class: "state bad" }, "Fails only with the change")))),
-      p.tests.proposal && !p.tests.ok && h("details", {}, h("summary", { class: "linkbtn" }, "The test output (its end)"), h("pre", { class: "code" }, p.tests.proposal.outputTail))),
+      // Several suites (v5, E3): the combined verdict, then each suite on its own; one suite reads as before.
+      p.tests.suites && p.tests.suites.length > 1
+        ? [
+            h("div", { class: "row" }, h("span", { class: `state ${p.tests.ok ? "good" : "bad"}` }, TEST_VERDICT[p.tests.verdict] ?? p.tests.verdict)),
+            h("p", { class: "body" }, p.tests.ok
+              ? `All ${p.tests.suites.length} test suites pass with the change, or fail only where they already failed.`
+              : `${p.tests.suites.filter((s) => !s.ok).length} of ${p.tests.suites.length} test suites are not passing.`),
+            p.tests.suites.map((s) => h("div", { class: "suite" }, h("h3", { class: "card-title" }, s.suite), testBlock(s))),
+          ]
+        : testBlock(p.tests)),
     p.handoff && section("What the implementer says",
       p.handoff.split(/\n\s*\n/).map((para) => h("p", { class: "body" }, withCode(para.replace(/^- /gm, "• "))))),
     p.review && section("What the reviewers found",

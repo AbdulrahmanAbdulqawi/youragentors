@@ -68,7 +68,9 @@ export function suiteKey(suite: FoundSuite): string {
   return `${suite.kind}-${place === "." ? "root" : dockerName(place.replaceAll("/", "-"))}`;
 }
 
-const DOTNET_FILE = /(^|\/)([^/]+\.(sln|slnx|csproj|fsproj|vbproj|props|targets)|nuget\.config|global\.json|packages\.lock\.json)$/i;
+// Every MSBuild project kind, not only C#: a test project's references can reach an .esproj (an Angular client,
+// as in ReelHub) or a shared project, whose MSBuild SDK must be downloaded while the internet is on.
+const DOTNET_FILE = /(^|\/)([^/]+\.(sln|slnx|csproj|fsproj|vbproj|esproj|njsproj|sqlproj|dcproj|proj|shproj|projitems|props|targets)|nuget\.config|global\.json|packages\.lock\.json)$/i;
 const NODE_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"];
 
 /**
@@ -103,6 +105,9 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
       runScript: [
         "#!/bin/sh",
         "set -e",
+        // NuGet's one-time "migration" on a new home folder needs a named lock that a user without
+        // privileges cannot take in the test box; its marker file tells NuGet it was already done.
+        'mkdir -p "$HOME/.local/share/NuGet/Migrations" && touch "$HOME/.local/share/NuGet/Migrations/1"',
         "cd /work",
         `exec dotnet test "${suite.path}" --logger "trx;LogFileName=r.trx" --results-directory ${results}`,
         "",
@@ -124,9 +129,10 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
           : "npm install --ignore-scripts --no-audit --no-fund";
     const angular = suite.runner === "karma" && tracked.includes(at(dir, "angular.json"));
     const test = {
-      karma: angular ? "npx ng test --watch=false --browsers=ChromeHeadless" : "npx karma start --single-run --browsers ChromeHeadless",
-      jest: "npx jest --ci",
-      vitest: `npx vitest run --reporter=default --reporter=junit --outputFile.junit=${results}/junit.xml`,
+      // The tools are called from the packages the box holds; npx could try to download a missing one.
+      karma: angular ? "/node_modules/.bin/ng test --watch=false --browsers=ChromeHeadless" : "/node_modules/.bin/karma start --single-run --browsers ChromeHeadless",
+      jest: "/node_modules/.bin/jest --ci",
+      vitest: `/node_modules/.bin/vitest run --reporter=default --reporter=junit --outputFile.junit=${results}/junit.xml`,
       "node-test": `node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=${results}/junit.xml`,
     }[suite.runner as "karma" | "jest" | "vitest" | "node-test"];
     if (!test) return { why: `DevCrew has no Node recipe for ${suite.runner}.` };
@@ -147,7 +153,10 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
           : []),
         "ENV NG_CLI_ANALYTICS=false NEXT_TELEMETRY_DISABLED=1",
         "COPY deps/ /devcrew/deps/",
-        `RUN cd "/devcrew/deps/${dir}" && ${install} && chmod -R a+rX /devcrew/deps`,
+        // The packages go to /node_modules, above any folder: Node and the test tools look for packages in every
+        // parent folder, so the copy of the code finds them with no link inside it (a link a Linux container makes
+        // in the copy cannot be removed from Windows afterwards).
+        `RUN cd "/devcrew/deps/${dir}" && ${install} && mv node_modules /node_modules && chmod -R a+rX /node_modules && rm -rf /devcrew/deps`,
         "COPY run-tests /devcrew/run-tests",
         "RUN chmod 555 /devcrew/run-tests",
         "",
@@ -156,8 +165,6 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         "#!/bin/sh",
         "set -e",
         `cd "/work/${dir}"`,
-        // The packages were installed when the box was built; the copy of the code gets a link to them.
-        `[ -e node_modules ] || ln -s "/devcrew/deps/${dir}/node_modules" node_modules`,
         `exec ${test}`,
         "",
       ].join("\n"),
@@ -179,6 +186,9 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         // Flutter's own stable channel, from its official repository.
         `RUN git clone --depth 1 --branch ${release} https://github.com/flutter/flutter.git /opt/flutter`,
         "ENV PATH=/opt/flutter/bin:$PATH PUB_CACHE=/opt/pub-cache FLUTTER_SUPPRESS_ANALYTICS=true",
+        // The test box runs as another user than the one who owns /opt/flutter; git must still read it, or Flutter
+        // thinks its tools are stale and tries to rebuild them in a read-only box.
+        "ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/opt/flutter",
         // One throwaway test run while the internet is on, so every file a test run needs is downloaded now.
         "RUN flutter config --no-analytics && dart --disable-analytics && flutter create --template=package /tmp/warm && cd /tmp/warm && flutter test && rm -rf /tmp/warm",
         "COPY deps/ /devcrew/deps/",
@@ -193,7 +203,8 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         `cd "/work/${dir}"`,
         "export FLUTTER_ALREADY_LOCKED=true",
         "flutter pub get --offline",
-        `exec flutter test --no-pub --reporter expanded`,
+        // The JSON file lets DevCrew tell failures already there from new ones (Dart's own reporter format).
+        `exec flutter test --no-pub --reporter expanded --file-reporter json:${results}/flutter.json`,
         "",
       ].join("\n"),
     };

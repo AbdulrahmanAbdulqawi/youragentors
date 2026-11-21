@@ -327,17 +327,22 @@ async function pythonVersion(dir: string, files: readonly string[], read: ReadFi
   return requires;
 }
 
-/** One line per suite, in plain words, for the command line and the run log. */
-export function describeSuite(suite: FoundSuite): string {
+/** A suite's short name for results: ".NET 8.0 (xunit) in ReelHub.Tests/ReelHub.Tests.csproj". */
+export function suiteName(suite: FoundSuite): string {
   const what = {
     dotnet: `.NET ${suite.version}`,
     node: `Node${suite.version ? ` ${suite.version}` : ""}`,
     flutter: `Flutter${suite.version ? ` ${suite.version}` : ""}`,
     python: `Python${suite.version ? ` ${suite.version}` : ""}`,
   }[suite.kind];
+  return `${what} (${suite.runner}) in ${suite.path}`;
+}
+
+/** One line per suite, in plain words, for the command line and the run log. */
+export function describeSuite(suite: FoundSuite): string {
   const extras = [
     suite.needsBrowser ? "needs a browser" : "",
     ...suite.services.map((s) => `needs ${s === "postgres" ? "Postgres" : "Redis"}`),
   ].filter(Boolean);
-  return `${what} (${suite.runner}) in ${suite.path}: ${suite.testFiles} test file${suite.testFiles === 1 ? "" : "s"}${extras.length ? `, ${extras.join(", ")}` : ""}`;
+  return `${suiteName(suite)}: ${suite.testFiles} test file${suite.testFiles === 1 ? "" : "s"}${extras.length ? `, ${extras.join(", ")}` : ""}`;
 }

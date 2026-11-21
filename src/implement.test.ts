@@ -353,7 +353,7 @@ test("with a test setup, ready also needs the project's tests; the outcome is in
       const { callModel } = fakeModel({ edits: goodEdits, handoff: "Done." });
       const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
       const fake = sandbox(proposalExit);
-      const outcome = await runImplement({ db, config, callModel, tests: { setup, run: fake.run as never }, extraRounds: 0 }, spec, planned);
+      const outcome = await runImplement({ db, config, callModel, tests: { suites: [{ name: "your test setup", ...setup }], run: fake.run as never }, extraRounds: 0 }, spec, planned);
       assert.equal(outcome.status, status);
       assert.equal(fake.requests.filter((r) => r.patch === outcome.patch).length, proposalExit ? 2 : 1, "the proposal's own patch is tested");
       assert.equal(fake.requests.filter((r) => r.patch === undefined).length, 1, "and the base once");
@@ -568,10 +568,48 @@ test("no round for what code cannot fix: a refused edit, an empty proposal, a fa
       exitCode: request.patch ? null : 0, passed: !request.patch, timedOut: Boolean(request.patch), outputTooLarge: false, killed: false,
       outputTail: "", outputBytes: 0, durationMs: 1, reports: {},
     });
-    const outcome = await runImplement({ db, config, callModel: model.callModel, tests: { setup: { image: "devcrew-test/shop", command: ["node", "--test"] }, run: run as never } }, spec, planned);
+    const outcome = await runImplement({ db, config, callModel: model.callModel, tests: { suites: [{ name: "your test setup", image: "devcrew-test/shop", command: ["node", "--test"] }], run: run as never } }, spec, planned);
     assert.equal(model.implementerCalls().length, 1, "a timeout is not sent back");
     assert.equal(outcome.rounds[0]!.stopped, "what is left needs a person, not another round");
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("with several suites (v5, E3), ready needs every one; a failing suite is its own reason", async () => {
+  const suites = [
+    { name: ".NET 8.0 (xunit) in Shop.Tests/Shop.Tests.csproj", image: "devcrew-test/shop-dotnet-shop.tests:1", command: ["/devcrew/run-tests"] },
+    { name: "Node (karma) in shop.client", image: "devcrew-test/shop-node-shop.client:1", command: ["/devcrew/run-tests"] },
+  ];
+  for (const nodeBreaks of [false, true]) {
+    const repo = makeTarget();
+    try {
+      const { db, runs } = fakeDb();
+      const { callModel } = fakeModel({ edits: goodEdits, handoff: "Done." });
+      const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+      const images: string[] = [];
+      const run = async (request: { patch?: string; image: string }) => {
+        images.push(request.image);
+        const exit = nodeBreaks && request.patch && request.image.includes("node") ? 1 : 0;
+        return { exitCode: exit, passed: exit === 0, timedOut: false, outputTooLarge: false, killed: false, outputTail: exit ? "FAILED cart" : "ok", outputBytes: 2, durationMs: 300, reports: {} };
+      };
+      const outcome = await runImplement({ db, config, callModel, tests: { suites, run: run as never }, extraRounds: 0 }, spec, planned);
+      assert.deepEqual([...new Set(images)], ["devcrew-test/shop-dotnet-shop.tests:1", "devcrew-test/shop-node-shop.client:1"], "both suites ran");
+      const tests = JSON.parse(runs[0]![7] as string).tests;
+      assert.deepEqual(tests.suites.map((s: { suite: string; verdict: string }) => [s.suite, s.verdict]), [
+        [".NET 8.0 (xunit) in Shop.Tests/Shop.Tests.csproj", "passed"],
+        ["Node (karma) in shop.client", nodeBreaks ? "failed" : "passed"],
+      ]);
+      if (!nodeBreaks) {
+        assert.equal(outcome.status, "ready");
+        assert.equal(tests.verdict, "passed");
+      } else {
+        assert.equal(outcome.status, "not ready");
+        assert.deepEqual(outcome.reasons, ["the tests in Node (karma) in shop.client: the project's tests fail with the proposal and passed on the base (exit 1)"]);
+        assert.match(describeOutcome(outcome), /Tests in Node \(karma\) in shop\.client \(\/devcrew\/run-tests in devcrew-test\/shop-node-shop\.client:1\): failed\./);
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   }
 });

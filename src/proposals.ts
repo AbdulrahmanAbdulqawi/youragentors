@@ -236,7 +236,18 @@ export async function readProposal(proposalsDir: string, id: string) {
     patch: patch ?? null,
     /** The project's own tests (v3): the verdict and both runs, or "not run" with why. Undefined for proposals made before v3. */
     tests: result.tests as
-      | { verdict: string; ok?: boolean; summary: string; image?: string; command?: string[]; newFailures?: string[]; base?: Record<string, unknown>; proposal?: Record<string, unknown> }
+      | {
+          verdict: string;
+          ok?: boolean;
+          summary: string;
+          image?: string;
+          command?: string[];
+          newFailures?: string[];
+          base?: Record<string, unknown>;
+          proposal?: Record<string, unknown>;
+          /** Every suite's own outcome, when the project has several (v5, E3). */
+          suites?: Record<string, unknown>[];
+        }
       | undefined,
     pullRequest: pr === undefined ? null : (JSON.parse(pr) as PullRequestRecord),
     // A fix for a devcrew/* pull request (item 4.3) was built in DevCrew's own copy of that branch, so it applies to a

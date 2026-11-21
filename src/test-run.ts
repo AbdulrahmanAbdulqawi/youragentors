@@ -9,7 +9,7 @@
 // - timed out, flaky (failed, then passed when run again), or could not run.
 // Only "passed" and "already failing" let a proposal be ready.
 
-import type { ProjectTests } from "./project-tests.ts";
+import type { ProjectTests, TestSuiteSetup } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
 
 export type TestVerdict = "passed" | "already failing" | "new failures" | "failed" | "cannot judge" | "timed out" | "flaky" | "could not run";
@@ -37,12 +37,59 @@ export interface TestOutcome {
   proposal?: TestRunSummary;
   /** Tests failing with the proposal that did not fail on the base. */
   newFailures: string[];
+  /** Every suite's own outcome, when the project has several (v5, E3). The fields above are the combination. */
+  suites?: SuiteOutcome[];
+}
+
+export interface SuiteOutcome extends Omit<TestOutcome, "suites"> {
+  /** The suite's name for a person. */
+  suite: string;
 }
 
 const xmlText = (s: string) => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
-/** The tests a JUnit or TRX report names, and which of them failed. Undefined when the text is neither. */
+/**
+ * Dart's JSON reporter (flutter test --file-reporter json:…): one event per line. A test is named by its file and
+ * its name; a file that cannot even load counts as one failing test. Undefined when the text is not that format.
+ */
+function parseDartJson(text: string): { total: number; failing: string[] } | undefined {
+  if (!/"type"\s*:\s*"testStart"/.test(text)) return undefined;
+  const files = new Map<number, string>();
+  const tests = new Map<number, { name: string; hidden: boolean }>();
+  const failing = new Set<string>();
+  let total = 0;
+  for (const line of text.split("\n")) {
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (event.type === "suite") {
+      const suite = event.suite as { id?: number; path?: string } | undefined;
+      if (typeof suite?.id === "number") files.set(suite.id, String(suite.path ?? "?").replace(/^\/work\//, ""));
+    } else if (event.type === "testStart") {
+      const test = event.test as { id?: number; name?: string; suiteID?: number } | undefined;
+      if (typeof test?.id !== "number") continue;
+      const file = files.get(test.suiteID ?? -1) ?? "?";
+      tests.set(test.id, { name: `${file}: ${String(test.name ?? "?")}`, hidden: /^loading /.test(String(test.name ?? "")) });
+    } else if (event.type === "testDone") {
+      const test = tests.get(Number(event.testID));
+      if (!test || event.skipped === true) continue;
+      const failed = event.result !== "success";
+      // Loading a file is a hidden step of its own: counted only when the file could not load.
+      if (test.hidden && !failed) continue;
+      total++;
+      if (failed) failing.add(test.name);
+    }
+  }
+  return { total, failing: [...failing] };
+}
+
+/** The tests a JUnit, TRX or Dart JSON report names, and which of them failed. Undefined when the text is none of them. */
 export function parseTestReport(xml: string): { total: number; failing: string[] } | undefined {
+  const dart = parseDartJson(xml);
+  if (dart) return dart;
   if (/<UnitTestResult\b/.test(xml)) {
     const results = [...xml.matchAll(/<UnitTestResult\b([^>]*)>/g)].map((m) => m[1]!);
     const failing = results
@@ -136,4 +183,108 @@ export async function runProjectTests(
       newFailures: [],
     };
   }
+}
+
+/**
+ * How a verdict ranks when suites are combined: what the implementer can fix first (so a fix round gets
+ * the failing tests), then what needs a person; "already failing" and "passed" last.
+ */
+const RANK: TestVerdict[] = ["new failures", "failed", "timed out", "flaky", "cannot judge", "could not run", "already failing", "passed"];
+
+/** One outcome from every suite's (v5, E3): ready only when every suite is. Pure. */
+export function combineSuites(outcomes: readonly SuiteOutcome[]): TestOutcome {
+  if (outcomes.length === 0) throw new Error("combineSuites needs at least one suite");
+  if (outcomes.length === 1) {
+    const { suite: _name, ...only } = outcomes[0]!;
+    return { ...only, suites: [...outcomes] };
+  }
+  const worst = [...outcomes].sort((a, b) => RANK.indexOf(a.verdict) - RANK.indexOf(b.verdict))[0]!;
+  const ok = outcomes.every((o) => o.ok);
+  const passed = outcomes.filter((o) => o.ok).length;
+  const summary = ok
+    ? `The project's tests pass with the proposal in all ${outcomes.length} suites, or fail only where they already failed.`
+    : `${outcomes.length - passed} of ${outcomes.length} test suites are not passing: ${outcomes
+        .filter((o) => !o.ok)
+        .map((o) => `${o.suite}: ${o.summary}`)
+        .join(" ")}`;
+  return {
+    verdict: worst.verdict,
+    ok,
+    summary,
+    image: worst.image,
+    command: worst.command,
+    ...(worst.base ? { base: worst.base } : {}),
+    ...(worst.proposal ? { proposal: worst.proposal } : {}),
+    // Named with their suite, so the implementer knows where each one is.
+    newFailures: outcomes.flatMap((o) => o.newFailures.map((t) => `${o.suite}: ${t}`)),
+    suites: [...outcomes],
+  };
+}
+
+/**
+ * Runs every suite on the base and the proposal, one suite after another (each one's base and
+ * proposal side by side, as before), and combines them. A suite that cannot be run (its test box
+ * is not ready) is "could not run": the change is not called tested when it was not.
+ */
+export async function runTestSuites(
+  suites: readonly TestSuiteSetup[],
+  where: { repoRoot: string; baseCommit: string; patch: string },
+  run: (request: SandboxRequest) => Promise<SandboxResult> = runInSandbox,
+  onSuite?: (name: string, outcome: TestOutcome) => void,
+): Promise<TestOutcome> {
+  const outcomes: SuiteOutcome[] = [];
+  for (const suite of suites) {
+    const outcome: TestOutcome = suite.unavailable
+      ? {
+          verdict: "could not run",
+          ok: false,
+          summary: `The tests could not be run: ${suite.unavailable}.`,
+          image: suite.image,
+          command: suite.command,
+          newFailures: [],
+        }
+      : await runProjectTests(suite, where, run);
+    onSuite?.(suite.name, outcome);
+    outcomes.push({ suite: suite.name, ...outcome });
+  }
+  return combineSuites(outcomes);
+}
+
+/** One suite's run on a commit alone, with no proposal: for checking the boxes (v5). */
+export interface BaseRun {
+  suite: string;
+  /** "passed", "failing", "timed out" or "could not run". */
+  state: "passed" | "failing" | "timed out" | "could not run";
+  summary: TestRunSummary | undefined;
+  /** Why it could not run. */
+  why?: string;
+}
+
+/** Runs every suite once on `commit`, one after another, and says how each did. $0: no model. */
+export async function runSuitesOnCommit(
+  suites: readonly TestSuiteSetup[],
+  where: { repoRoot: string; commit: string },
+  run: (request: SandboxRequest) => Promise<SandboxResult> = runInSandbox,
+  /** Told each suite's run as soon as it is done, so a later suite's trouble does not hide it. */
+  onRun?: (done: BaseRun) => void,
+): Promise<BaseRun[]> {
+  const runs: BaseRun[] = [];
+  const add = (done: BaseRun) => {
+    runs.push(done);
+    onRun?.(done);
+  };
+  for (const suite of suites) {
+    if (suite.unavailable) {
+      add({ suite: suite.name, state: "could not run", summary: undefined, why: suite.unavailable });
+      continue;
+    }
+    try {
+      const summary = summarise(await run({ repoRoot: where.repoRoot, commit: where.commit, image: suite.image, command: suite.command }));
+      add({ suite: suite.name, state: summary.timedOut ? "timed out" : summary.exitCode === 0 ? "passed" : "failing", summary });
+    } catch (error) {
+      if (!(error instanceof SandboxError)) throw error;
+      add({ suite: suite.name, state: "could not run", summary: undefined, why: error.message });
+    }
+  }
+  return runs;
 }

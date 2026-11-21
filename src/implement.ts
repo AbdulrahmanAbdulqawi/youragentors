@@ -32,10 +32,10 @@ import {
   runImplementer,
 } from "./implementer.ts";
 import { priceFor } from "./pricing.ts";
-import type { ProjectTests } from "./project-tests.ts";
+import type { TestSuiteSetup } from "./project-tests.ts";
 import { ProposalError, withProposal } from "./proposal.ts";
 import type { SandboxRequest, SandboxResult } from "./sandbox.ts";
-import { runProjectTests, type TestOutcome } from "./test-run.ts";
+import { runTestSuites, type TestOutcome } from "./test-run.ts";
 import { indexSearchTool, type ReviewResult, reviewAsJson, runReview } from "./review.ts";
 import type { Spec } from "./spec.ts";
 
@@ -48,8 +48,11 @@ export interface ImplementDeps {
   callModel: CallModel;
   /** Gives the implementer and the reviewers `search`; absent when the repository is not indexed. */
   index?: { repo: string; embed: Embedder };
-  /** The project's test setup (v3): the tests then run on the base and the proposal, and "ready" needs them. */
-  tests?: { setup: ProjectTests; run?: (request: SandboxRequest) => Promise<SandboxResult> };
+  /**
+   * The project's test suites (v3; several since v5, E3): a person's setup, or the test boxes DevCrew built.
+   * Each runs on the base and the proposal, and "ready" needs every one to pass or fail only where the base did.
+   */
+  tests?: { suites: TestSuiteSetup[]; run?: (request: SandboxRequest) => Promise<SandboxResult> };
   /** Fix rounds after the first; EXTRA_ROUNDS when absent, 0 for one round only. */
   extraRounds?: number;
   /** Told each stage and tool call in plain words, for the person watching (src/activity.ts). */
@@ -340,10 +343,23 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
       if (!(error instanceof ProposalError)) throw error;
       reasons.push({ text: error.message.replace(/\.$/, ""), fixable: false });
     }
-    if (patch !== undefined && deps.tests) {
-      note("Running the project's own tests on the change.", true);
-      tests = await runProjectTests(deps.tests.setup, { repoRoot: planned.repoRoot, baseCommit: planned.baseCommit, patch }, deps.tests.run);
-      if (!tests.ok) reasons.push({ text: tests.summary.replace(/^The /, "the ").replace(/\.$/, ""), fixable: FIXABLE_TESTS.has(tests.verdict) });
+    if (patch !== undefined && deps.tests && deps.tests.suites.length > 0) {
+      const many = deps.tests.suites.length > 1;
+      note(many ? `Running the project's own tests on the change: ${deps.tests.suites.length} suites, one after another.` : "Running the project's own tests on the change.", true);
+      tests = await runTestSuites(
+        deps.tests.suites,
+        { repoRoot: planned.repoRoot, baseCommit: planned.baseCommit, patch },
+        deps.tests.run,
+        many ? (name, outcome) => note(`Tests in ${name}: ${outcome.verdict}.`) : undefined,
+      );
+      // One reason per suite that is not passing, each fixable or not on its own.
+      if (many) {
+        for (const s of tests.suites!.filter((s) => !s.ok)) {
+          reasons.push({ text: `the tests in ${s.suite}: ${s.summary.replace(/^The /, "the ").replace(/\.$/, "")}`, fixable: FIXABLE_TESTS.has(s.verdict) });
+        }
+      } else if (!tests.ok) {
+        reasons.push({ text: tests.summary.replace(/^The /, "the ").replace(/\.$/, ""), fixable: FIXABLE_TESTS.has(tests.verdict) });
+      }
     }
     if (contract && !contract.passed) {
       const failed = contract.checks.filter((c) => !c.passed).length;
@@ -634,9 +650,12 @@ export function describeOutcome(outcome: ImplementOutcome): string {
   if (outcome.contract) lines.push("", describeContract(outcome.contract));
   if (outcome.tests) {
     const t = outcome.tests;
-    lines.push("", `Tests (${t.command.join(" ")} in ${t.image}): ${t.verdict}. ${t.summary}`);
-    if (t.base && t.proposal) {
-      lines.push(`  base: exit ${t.base.exitCode} in ${(t.base.durationMs / 1000).toFixed(1)}s · proposal: exit ${t.proposal.exitCode} in ${(t.proposal.durationMs / 1000).toFixed(1)}s`);
+    // Several suites (v5, E3): one block each; one suite reads as before.
+    for (const s of t.suites && t.suites.length > 1 ? t.suites : [{ ...t, suite: "" }]) {
+      lines.push("", `Tests${s.suite ? ` in ${s.suite}` : ""} (${s.command.join(" ")} in ${s.image}): ${s.verdict}. ${s.summary}`);
+      if (s.base && s.proposal) {
+        lines.push(`  base: exit ${s.base.exitCode} in ${(s.base.durationMs / 1000).toFixed(1)}s · proposal: exit ${s.proposal.exitCode} in ${(s.proposal.durationMs / 1000).toFixed(1)}s`);
+      }
     }
   }
   if (outcome.rounds.length > 1) {

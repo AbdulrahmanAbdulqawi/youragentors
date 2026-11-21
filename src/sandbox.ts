@@ -122,10 +122,17 @@ async function capture(spawner: Spawner, program: string, args: string[]): Promi
   return text;
 }
 
+/**
+ * The run script a test box DevCrew built holds (v5, decision D14): DevCrew's own text, from its
+ * recipe for the suite. It is a command on its own, and only in a devcrew-test/ image.
+ */
+export const BOX_RUN_SCRIPT = "/devcrew/run-tests";
+
 /** Refusals that need no Docker: the command and the image. */
 export function checkRequest(request: Pick<SandboxRequest, "image" | "command">): void {
   const [program] = request.command;
-  if (!program || !ALLOWED_PROGRAMS.includes(program)) {
+  const boxScript = request.command.length === 1 && program === BOX_RUN_SCRIPT && request.image.startsWith("devcrew-test/");
+  if (!boxScript && (!program || !ALLOWED_PROGRAMS.includes(program))) {
     throw new SandboxError(
       `The test command must start with one of ${ALLOWED_PROGRAMS.join(", ")}; got "${program ?? ""}". It is set per project by a person, never read from the repository.`,
     );

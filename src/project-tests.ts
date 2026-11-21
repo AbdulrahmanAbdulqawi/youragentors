@@ -4,7 +4,9 @@
 // choose what DevCrew runs.
 
 import type { Db } from "./db.ts";
-import { checkRequest, SandboxError } from "./sandbox.ts";
+import { type FoundSuite, suiteName } from "./detect-tests.ts";
+import { BOX_RUN_SCRIPT, checkRequest, SandboxError } from "./sandbox.ts";
+import { suiteKey } from "./test-boxes.ts";
 
 export interface ProjectTests {
   image: string;
@@ -54,6 +56,41 @@ export async function getProjectTests(db: Db, project: string): Promise<ProjectT
   if (found.rowCount === 0) throw new SandboxError(`There is no project called "${project}".`);
   const row = found.rows[0] as { test_image: string | null; test_command: string[] | null };
   return row.test_image && row.test_command ? { image: row.test_image, command: row.test_command } : undefined;
+}
+
+/** One suite to run on a change: a person's setup, or a test box DevCrew built (v5, decision D14). */
+export interface TestSuiteSetup extends ProjectTests {
+  /** Its name for a person: "your test setup" or the suite's short name. */
+  name: string;
+  /** Set when the suite cannot be run: why (its box failed, is building, or was never built). */
+  unavailable?: string;
+}
+
+/**
+ * The suites a change is tested with (v5, E3). A setup a person typed wins over the boxes. Otherwise
+ * every suite the last scan found, each in its test box with the box's own run script; a suite whose
+ * box is not ready is still listed, with why, so the change is not called tested when it was not.
+ * Empty: the project has neither, and its tests are not run.
+ */
+export async function getTestSuites(db: Db, project: string): Promise<TestSuiteSetup[]> {
+  const manual = await getProjectTests(db, project);
+  if (manual) return [{ name: "your test setup", ...manual }];
+  const found = await db.query("SELECT detected_tests FROM repos WHERE name = $1", [project]);
+  const suites = ((found.rows[0] as { detected_tests: { suites?: FoundSuite[] } | null } | undefined)?.detected_tests?.suites ?? []) as FoundSuite[];
+  if (suites.length === 0) return [];
+  const rows = await db.query("SELECT suite, image, state FROM test_boxes WHERE repo = $1", [project]);
+  const boxes = new Map((rows.rows as { suite: string; image: string; state: string }[]).map((b) => [b.suite, b]));
+  return suites.map((suite) => {
+    const box = boxes.get(suiteKey(suite));
+    const base = { name: suiteName(suite), image: box?.image ?? "", command: [BOX_RUN_SCRIPT] };
+    if (box?.state === "ready" && box.image) return base;
+    const why = !box
+      ? "its test box was never built (refresh the project)"
+      : box.state === "building"
+        ? "its test box is still being built"
+        : "its test box failed to build (see the Projects page)";
+    return { ...base, unavailable: why };
+  });
 }
 
 /** Sets (or, with null, clears) the project's test setup after checking it. */

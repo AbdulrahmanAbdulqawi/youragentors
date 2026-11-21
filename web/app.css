@@ -608,6 +608,9 @@ code.inline {
 /* ---------------------------------------------------------------- projects and proposals */
 
 .tests { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line-2); }
+/* One suite's tests on a proposal page, when a project has several (v5). */
+.suite { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line-2); }
+.suite > .card-title { margin: 0; font-size: 13px; font-weight: 500; color: var(--muted); overflow-wrap: anywhere; }
 /* The suites found on the last scan: one mono line each, then what was left out. */
 .found-box { display: flex; flex-direction: column; gap: 8px; }
 .found { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }

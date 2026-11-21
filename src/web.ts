@@ -32,7 +32,7 @@ import { gitRead } from "./repo.ts";
 import { planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { gitHubPullRequests, OpenPrError, openPr, planOpenPr, type PullRequestApi, type Runner } from "./open-pr.ts";
-import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
+import { getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
 import { acceptOutsideFiles, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
@@ -875,7 +875,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           const label = typeof named.name === "string" && /^spec-\d+$/.test(named.name) ? named.name : `spec-${i + 1}`;
           return { name: label, spec: parseSpec(named.spec, `The ${label}`) };
         });
-        const testSetup = await getProjectTests(db, name);
+        const testSuites = await getTestSuites(db, name);
         return start("plan-run", name, `Implementing ${items.length} approved spec${items.length === 1 ? "" : "s"}, two at a time.`, async (job) => {
           job.results = [];
           const result = await runPlanSpecs(
@@ -884,7 +884,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               config,
               callModel: deps.callModel,
               index: { repo: name, embed: await embed() },
-              tests: testSetup && { setup: testSetup, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) },
+              tests: testSuites.length > 0 ? { suites: testSuites, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
               repoPath: root,
               base,
               ...watching(job),
@@ -938,7 +938,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       pattern: /^\/api\/implement$/,
       run: async (_match, request) => {
         const { spec, name, planned } = await implementPlan(await readJson(request));
-        const testSetup = await getProjectTests(db, name);
+        const testSuites = await getTestSuites(db, name);
         return start("implement", name, "The implementer is writing the change; then the checks and the reviewers run.", async (job) => {
           const outcome = await runImplement(
             {
@@ -946,7 +946,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               config,
               callModel: deps.callModel,
               index: { repo: name, embed: await embed() },
-              tests: testSetup && { setup: testSetup, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) },
+              tests: testSuites.length > 0 ? { suites: testSuites, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
               ...watching(job),
             },
             spec,

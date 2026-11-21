@@ -10,7 +10,7 @@ import { callClaude, ModelError } from "./agent.ts";
 import { ask, BudgetError } from "./ask.ts";
 import { spentThisMonth } from "./budget.ts";
 import { ConfigError, loadConfig, redactConfig } from "./config.ts";
-import { connect, migrate } from "./db.ts";
+import { connect, logRun, migrate } from "./db.ts";
 import { decisionReport, loadDecisions, renderDecisionReport } from "./decisions.ts";
 import { DiffError, readChange, resolveCommit, resolveRepo } from "./diff.ts";
 import { createEmbedder } from "./embed.ts";
@@ -20,12 +20,13 @@ import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golde
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { describeSuite } from "./detect-tests.ts";
 import { buildBoxes } from "./test-boxes.ts";
+import { runSuitesOnCommit } from "./test-run.ts";
 import { indexRepo } from "./indexer.ts";
 import { retrieve } from "./retrieve.ts";
 import { describePlan as describePrPlan, gitHubPullRequests, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { recordPullRequest, saveProposal } from "./proposals.ts";
-import { getProjectTests, parseTestCommand, setProjectTests } from "./project-tests.ts";
+import { getProjectTests, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, SandboxError } from "./sandbox.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
@@ -99,7 +100,7 @@ Commands:
                                   Implement a plan's approved specs (draft line deleted, waiting for no other
                                   spec), two at a time, under DEVCREW_MAX_USD_PER_PLAN in all. Each writes its own
                                   proposals/ folder, as implement does. A spec that fails does not stop the others.
-  project-tests <name> [--image <image> --command "<words>" | --clear]
+  project-tests <name> [--image <image> --command "<words>" | --clear] [--run]
                                   Show, set or clear the test setup of an indexed project: the Docker
                                   image and the command the sandbox runs (no network, no secrets).
                                   The command's first word must be dotnet, npm, node, pytest and so on;
@@ -141,6 +142,7 @@ async function main(argv: string[]): Promise<number> {
       image: { type: "string" },
       command: { type: "string" },
       clear: { type: "boolean", default: false },
+      run: { type: "boolean", default: false },
       limit: { type: "string", default: "8" },
       help: { type: "boolean", short: "h" },
     },
@@ -367,7 +369,7 @@ async function main(argv: string[]): Promise<number> {
       await migrate(db);
       const repo = values.name ?? path.basename(path.resolve(repoPath)).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
-      const testSetup = indexed ? await getProjectTests(db, repo) : undefined;
+      const testSuites = indexed ? await getTestSuites(db, repo) : [];
       const started = Date.now();
       const result = await runPlanSpecs(
         {
@@ -375,7 +377,7 @@ async function main(argv: string[]): Promise<number> {
           config,
           callModel: callClaude,
           index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
-          tests: testSetup && { setup: testSetup, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) },
+          tests: testSuites.length > 0 ? { suites: testSuites, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) } : undefined,
           // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
           repoPath: await repoForBase(repoPath, values.base),
           base: values.base,
@@ -598,7 +600,7 @@ async function main(argv: string[]): Promise<number> {
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
       const planned = await planImplement({ db, config, searchAvailable: indexed }, await repoForBase(repoPath, values.base), values.base, spec);
-      const testSetup = indexed ? await getProjectTests(db, repo) : undefined;
+      const testSuites = indexed ? await getTestSuites(db, repo) : [];
       console.log(describePlan(config, planned));
       console.log(
         indexed
@@ -606,9 +608,12 @@ async function main(argv: string[]): Promise<number> {
           : `Index: none for "${repo}", so the implementer and reviewers have read_file only.`,
       );
       console.log(
-        testSetup
-          ? `Tests: ${testSetup.command.join(" ")} in ${testSetup.image}, on the base and the proposal, in the sandbox (no network, ${config.sandbox.timeoutS}s each).`
-          : `Tests: none set for "${repo}" (project-tests), so the project's tests are not run.`,
+        testSuites.length === 0
+          ? `Tests: none set or found for "${repo}" (project-tests, or refresh the project), so the project's tests are not run.`
+          : `Tests: ${testSuites.length === 1 ? "1 suite" : `${testSuites.length} suites, one after another`}, on the base and the proposal, in the sandbox (no network, ${config.sandbox.timeoutS}s each run):\n` +
+              testSuites
+                .map((s) => `  ${s.name}: ${s.unavailable ? `not run, ${s.unavailable}` : `${s.command.join(" ")} in ${s.image}`}`)
+                .join("\n"),
       );
       if (values["plan-only"]) {
         console.log("\nIMPLEMENT_PLANNED --plan-only: nothing was sent to a model.");
@@ -621,7 +626,7 @@ async function main(argv: string[]): Promise<number> {
           config,
           callModel: callClaude,
           index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
-          tests: testSetup && { setup: testSetup, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) },
+          tests: testSuites.length > 0 ? { suites: testSuites, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) } : undefined,
         },
         spec,
         planned,
@@ -665,11 +670,30 @@ async function main(argv: string[]): Promise<number> {
         await setProjectTests(db, name, { image: values.image.trim(), command: parseTestCommand(values.command) });
       }
       const setup = await getProjectTests(db, name);
+      const suites = await getTestSuites(db, name);
       console.log(
         setup
-          ? `${name}: tests run in ${setup.image} with ${JSON.stringify(setup.command)}`
-          : `${name}: no test setup; proposals are not tested.`,
+          ? `${name}: tests run in ${setup.image} with ${JSON.stringify(setup.command)} (your setup; it wins over any box)`
+          : suites.length > 0
+            ? `${name}: ${suites.length} suite${suites.length === 1 ? "" : "s"} found, each run in its own test box:\n${suites.map((s) => `  ${s.name}: ${s.unavailable ?? s.image}`).join("\n")}`
+            : `${name}: no test setup and no tests found; proposals are not tested.`,
       );
+      // --run: every suite once on the commit the project was scanned at, to check the boxes. No model, $0.
+      if (values.run && suites.length > 0) {
+        const row = (await db.query("SELECT root, commit_sha FROM repos WHERE name = $1", [name])).rows[0] as { root: string; commit_sha: string | null };
+        if (!row.commit_sha) throw new UsageError(`${name} has no scanned commit; refresh it first.`);
+        const started = Date.now();
+        const commit = row.commit_sha;
+        // Each suite is printed as soon as it is done.
+        const runs = await runSuitesOnCommit(suites, { repoRoot: row.root, commit }, (request) => runInSandbox({ ...request, limits: config.sandbox }), (r) => {
+          const s = r.summary;
+          const counts = s?.total !== undefined ? ` passed=${s.total - (s.failing?.length ?? 0)}/${s.total}` : "";
+          console.log(`SUITE_RUN repo=${name} commit=${commit.slice(0, 7)} suite="${r.suite}" state=${r.state}${counts}${s ? ` exit=${s.exitCode} duration=${(s.durationMs / 1000).toFixed(1)}s` : ""} cost=$0.00`);
+          if (r.why) console.log(`  ${r.why}`);
+          else if (r.state !== "passed" && s) console.log(s.outputTail.trim().split("\n").slice(-12).map((l) => `  | ${l}`).join("\n"));
+        });
+        await logRun(db, { kind: "test-suites", repo: name, durationMs: Date.now() - started, ok: runs.every((r) => r.state === "passed"), detail: { commit: row.commit_sha, runs: runs.map((r) => ({ suite: r.suite, state: r.state, total: r.summary?.total, failing: r.summary?.failing?.length, durationMs: r.summary?.durationMs, why: r.why })) } });
+      }
       return 0;
     } finally {
       await db.end();
