@@ -34,6 +34,22 @@ export interface Spec {
   checks: CodeCheck[];
   /** Checks only a person can make, one sentence each. */
   forYou: string[];
+  /**
+   * Questions the spec writer or planner could not settle from the code, each answered by a person before the spec
+   * can run. A spec with an unanswered one is refused (parseSpec), so nothing is built on a guess.
+   */
+  decisions?: Decision[];
+}
+
+/** One open question and, once a person has decided, its answer. */
+export interface Decision {
+  question: string;
+  /** What the choice changes, in one sentence. */
+  why?: string;
+  /** The choices the spec writer saw; a person may also write their own answer. */
+  options?: string[];
+  /** The person's answer; empty while the question is still open. */
+  answer: string;
 }
 
 export class SpecError extends Error {
@@ -95,6 +111,15 @@ const checkSchema = z
   })
   .strict();
 
+const decisionSchema = z
+  .object({
+    question: text("a question"),
+    why: z.string().trim().optional(),
+    options: z.array(text("an option")).max(5, "a question has at most five options").optional(),
+    answer: z.string().trim().max(2000, "an answer is longer than 2,000 characters").default(""),
+  })
+  .strict();
+
 const specSchema = z
   .object({
     ticket: text("the ticket"),
@@ -112,6 +137,7 @@ const specSchema = z
         }
       }),
     forYou: z.array(text("a check for you")).default([]),
+    decisions: z.array(decisionSchema).max(6, "at most six questions").default([]),
   })
   .strict();
 
@@ -153,8 +179,11 @@ export const DRAFT_KEY = "draft";
 export const DRAFT_NOTE =
   "This spec was drafted by implement-spec. Read it, fix the goal, files and checks, then delete this line.";
 
-/** Checks a parsed JSON value. Throws SpecError listing every problem. */
-export function parseSpec(json: unknown, source: string): Spec {
+/**
+ * Checks a parsed JSON value. Throws SpecError listing every problem. A question still unanswered is a problem,
+ * unless `open` allows it: only a draft, which a person has not approved yet, may have one.
+ */
+export function parseSpec(json: unknown, source: string, options: { open?: boolean } = {}): Spec {
   const problems: string[] = [];
   let body = json;
   if (typeof json === "object" && json !== null && DRAFT_KEY in json) {
@@ -169,6 +198,11 @@ export function parseSpec(json: unknown, source: string): Spec {
     problems.push(
       ...result.error.issues.map((issue) => (issue.path.length > 0 ? `${where(issue.path)}: ${issue.message}` : issue.message)),
     );
+  }
+  if (result.success && !options.open) {
+    result.data.decisions.forEach((d, i) => {
+      if (d.answer === "") problems.push(`decisions[${i}]: answer this question before the spec can run: ${d.question}`);
+    });
   }
   if (problems.length > 0 || !result.success) throw new SpecError(source, problems);
   return result.data;

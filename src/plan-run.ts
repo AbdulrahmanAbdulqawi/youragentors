@@ -1,7 +1,10 @@
 // Running a plan's approved specs side by side (v3, item 3.2, decision D4).
 //
-// Every spec is an ordinary `implement` run on the same base, writing its own
-// proposal. They run two at a time under one total: the smaller of
+// Every spec is an ordinary `implement` run, its own agent, writing its own
+// proposal. A spec that builds on others (decision D11, approved 2026-11-22)
+// waits until they are done and ready, then starts from their proposals,
+// stacked in DevCrew's own copy; the rest start from the base. They run two
+// at a time under one total: the smaller of
 // DEVCREW_MAX_USD_PER_PLAN and what is left of the month when the plan starts.
 // Before a spec starts, its whole allowance (its worst case) is reserved from
 // that total; when it ends, what it did not spend is given back. So however
@@ -15,13 +18,13 @@ import { BudgetError, spentThisMonth } from "./budget.ts";
 import type { Config } from "./config.ts";
 import { type ImplementDeps, type ImplementOutcome, planImplement, type PlannedImplement, runImplement } from "./implement.ts";
 import type { PlanIndex } from "./planner.ts";
+import type { StackedPatch } from "./pr-branch.ts";
 import { loadSpec, type Spec, SpecError } from "./spec.ts";
 
 /**
  * Reads a plan folder written by implement-plan. A spec is run only when a
- * person approved it (its "draft" line is deleted and it is a valid spec) and
- * it waits for no other spec: every proposal is built on the same base, so a
- * spec that needs another merged first is left for after that merge.
+ * person approved it (its "draft" line is deleted and it is a valid spec). A
+ * spec that builds on others runs after them, on their proposals (D11).
  */
 export async function readPlanFolder(folder: string): Promise<{ run: PlanItem[]; notRun: { name: string; reason: string }[] }> {
   let index: PlanIndex;
@@ -38,12 +41,10 @@ export async function readPlanFolder(folder: string): Promise<{ run: PlanItem[];
       notRun.push({ name, reason: "not a spec file of this plan" });
       continue;
     }
-    if (Array.isArray(entry.after) && entry.after.length > 0) {
-      notRun.push({ name, reason: `it waits for spec ${entry.after.join(", ")} to be merged; run it after that, on the new base` });
-      continue;
-    }
+    // A spec that builds on others runs after them, on their proposals (decision D11).
+    const after = (Array.isArray(entry.after) ? entry.after : []).map((n) => String(index.specs.find((s) => s.number === n)?.file ?? `spec-${n}.json`));
     try {
-      run.push({ name, spec: await loadSpec(path.join(folder, name)) });
+      run.push({ name, spec: await loadSpec(path.join(folder, name)), ...(after.length > 0 ? { after } : {}) });
     } catch (error) {
       if (!(error instanceof SpecError)) throw error;
       notRun.push({ name, reason: `not approved: ${error.problems.join("; ")}` });
@@ -59,10 +60,15 @@ export interface PlanItem {
   /** How the person knows it: "spec-2.json". */
   name: string;
   spec: Spec;
+  /**
+   * The names of the specs it builds on (decision D11): it starts when they are done and ready, from their proposals
+   * stacked on the base, as its own agent. Empty or absent: it starts from the base, in parallel with the others.
+   */
+  after?: string[];
 }
 
 export type ItemResult =
-  | { name: string; state: "done"; outcome: ImplementOutcome; folder?: string; allowanceUsd: number }
+  | { name: string; state: "done"; outcome: ImplementOutcome; folder?: string; allowanceUsd: number; stackedOn?: string[] }
   | { name: string; state: "skipped"; reason: string }
   | { name: string; state: "error"; error: string; costUsd: number };
 
@@ -83,6 +89,11 @@ export interface PlanRunDeps extends Omit<ImplementDeps, "config"> {
   /** Writes the proposal folder; returns where. A failure here is that spec's failure only. */
   save?: (item: PlanItem, planned: PlannedImplement, outcome: ImplementOutcome) => Promise<string>;
   concurrency?: number;
+  /**
+   * Makes the starting point of a spec that builds on others: the base with their patches applied in order, in
+   * DevCrew's own copy (src/pr-branch.ts stackProposals). Without it, such a spec cannot run.
+   */
+  stack?: (patches: StackedPatch[]) => Promise<{ repoRoot: string; commit: string }>;
   /** Told when a spec starts and ends, for the terminal. */
   log?: (line: string) => void;
   // onActivity: each line comes with its spec's name in front. onSpent: what the whole plan has spent so far.
@@ -163,7 +174,22 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
     // throws, what it spent is not known here, so its whole allowance counts as spent.
     let cost = 0;
     try {
-      const planned = await planImplement({ ...own, searchAvailable: deps.index !== undefined }, deps.repoPath, deps.base, item.spec);
+      // A spec that builds on others starts from their proposals, stacked in DevCrew's own copy (decision D11).
+      const chain = ancestors(i);
+      let repoPath = deps.repoPath;
+      let base = deps.base;
+      if (chain.length > 0) {
+        if (!deps.stack) throw new Error("it builds on other specs, and this run cannot stack proposals");
+        const patches = chain.map((j) => {
+          const r = results[j];
+          return { name: items[j]!.name, patch: r?.state === "done" ? (r.outcome.patch ?? "") : "" };
+        });
+        const stacked = await deps.stack(patches);
+        repoPath = stacked.repoRoot;
+        base = stacked.commit;
+        log(`STACK ${item.name}: on ${chain.map((j) => items[j]!.name).join(", ")}`);
+      }
+      const planned = await planImplement({ ...own, searchAvailable: deps.index !== undefined }, repoPath, base, item.spec);
       cost = allowanceUsd;
       const outcome = await runImplement(own, item.spec, planned);
       cost = outcome.costUsd;
@@ -173,7 +199,8 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
       } catch (error) {
         throw new Error(`its proposal could not be saved: ${(error as Error).message}`);
       }
-      results[i] = { name: item.name, state: "done", outcome, folder, allowanceUsd };
+      const stackedOn = ancestors(i).map((j) => items[j]!.name);
+      results[i] = { name: item.name, state: "done", outcome, folder, allowanceUsd, ...(stackedOn.length > 0 ? { stackedOn } : {}) };
       log(`DONE ${item.name}: ${outcome.headline} ($${outcome.costUsd.toFixed(4)})`);
     } catch (error) {
       if (error instanceof BudgetError && cost === 0) {
@@ -194,9 +221,83 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
     }
   };
 
-  let next = 0;
+  const index = new Map(items.map((item, i) => [item.name, i] as const));
+  /** Every spec this one builds on, directly or through others, in plan order. */
+  const ancestors = (i: number): number[] => {
+    const seen = new Set<number>();
+    const visit = (j: number) => {
+      for (const name of items[j]!.after ?? []) {
+        const k = index.get(name);
+        if (k !== undefined && !seen.has(k)) {
+          seen.add(k);
+          visit(k);
+        }
+      }
+    };
+    visit(i);
+    return [...seen].sort((a, b) => a - b);
+  };
+  const isReady = (j: number) => {
+    const r = results[j];
+    return r?.state === "done" && r.outcome.status === "ready";
+  };
+  const started = new Set<number>();
+  /**
+   * The next spec that can start: one whose specs it builds on are all done and ready. A spec that builds on one
+   * that ended any other way, or on one not in this run, is skipped with why. "wait": something it needs is running.
+   */
+  const pick = (): number | "wait" | "done" => {
+    let waiting = false;
+    for (let i = 0; i < items.length; i++) {
+      if (started.has(i)) continue;
+      const parents = (items[i]!.after ?? []).map((name) => ({ name, at: index.get(name) }));
+      const missing = parents.find((p) => p.at === undefined);
+      const failed = parents.find((p) => p.at !== undefined && results[p.at] !== undefined && !isReady(p.at));
+      if (missing || failed) {
+        started.add(i);
+        const reason = missing
+          ? `it builds on ${missing.name}, which is not approved in this run`
+          : `it builds on ${failed!.name}, which did not end ready, so there is nothing sound to build on`;
+        results[i] = { name: items[i]!.name, state: "skipped", reason };
+        log(`SKIPPED ${items[i]!.name}: ${reason}`);
+        wake();
+        continue;
+      }
+      if (parents.every((p) => isReady(p.at!))) return i;
+      waiting = true;
+    }
+    if (waiting && active === 0) {
+      // Nothing is running that could unblock them: they wait for each other in a circle.
+      for (let i = 0; i < items.length; i++) {
+        if (started.has(i)) continue;
+        started.add(i);
+        results[i] = { name: items[i]!.name, state: "skipped", reason: "the specs it builds on wait for it too, in a circle" };
+        log(`SKIPPED ${items[i]!.name}: ${(results[i] as { reason: string }).reason}`);
+      }
+      wake();
+      return "done";
+    }
+    return waiting ? "wait" : "done";
+  };
+  /** Specs picked and not finished: unlike `running`, counted from the moment a lane picks one. */
+  let active = 0;
   const lane = async () => {
-    while (next < items.length) await runOne(next++);
+    for (;;) {
+      const i = pick();
+      if (i === "done") return;
+      if (i === "wait") {
+        await new Promise<void>((resolve) => waiters.push(resolve));
+        continue;
+      }
+      started.add(i);
+      active++;
+      try {
+        await runOne(i);
+      } finally {
+        active--;
+        wake();
+      }
+    }
   };
   await Promise.all(Array.from({ length: Math.min(deps.concurrency ?? PLAN_CONCURRENCY, items.length) }, lane));
   return { totalUsd, spentUsd: spent, items: results, peakReservedUsd, peakRunning };

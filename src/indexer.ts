@@ -144,7 +144,8 @@ export async function indexRepo(
     rows.map((row) => `${row.path}\n${row.content}`),
     "passage",
     (done, total) => {
-      if (done === total || done % 160 === 0) log(`embedded ${done}/${total}`);
+      // Often enough for the screen's progress bar; each line is a few bytes.
+      if (done === total || done % 32 === 0) log(`embedded ${done}/${total}`);
     },
   );
 

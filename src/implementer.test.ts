@@ -12,6 +12,7 @@ import {
   IMPLEMENTER_OUTPUT_TOKENS,
   IMPLEMENTER_TOOL_BYTES,
   IMPLEMENTER_TOOL_CALLS,
+  implementerPrompt,
   NO_HANDOFF,
   prepareImplementer,
   runImplementer,
@@ -338,4 +339,13 @@ test("when the implementer stops before it finishes, the edits it made are kept 
 test("an edit tool's answer always fits the size its budget check allows for", () => {
   const longest = editAnswer({ ok: false, file: `src/${"a".repeat(2000)}.js`, reason: "its find text occurs 12 times in the file as the earlier edits left it; it must occur exactly once" });
   assert.ok(utf8Bytes(longest) <= EDIT_ANSWER_BYTES, `${utf8Bytes(longest)} bytes`);
+});
+
+test("the person's answers to the spec's questions reach the implementer inside the fenced spec, never the system prompt", () => {
+  const decided: Spec = { ...spec, decisions: [{ question: "Look the account ID up, or ask for it?", answer: "Typed in by the customer" }] };
+  const prompt = implementerPrompt(decided, [], "a.js", "b0und", { names: [], maxCalls: 0 });
+  const fenced = prompt.user.slice(prompt.user.indexOf("<spec-b0und>"), prompt.user.indexOf("</spec-b0und>"));
+  assert.match(fenced, /Decided by the person:\n- Look the account ID up, or ask for it\? Answer: Typed in by the customer/);
+  assert.doesNotMatch(prompt.system, /Typed in by the customer/);
+  assert.doesNotMatch(implementerPrompt(spec, [], "a.js", "b0und", { names: [], maxCalls: 0 }).user, /Decided by the person/, "none asked: nothing added");
 });

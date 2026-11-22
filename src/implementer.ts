@@ -201,7 +201,7 @@ When you propose nothing: {"edits": [], "handoff": "why"}.`;
   const system = `You are the implementer in a small software studio. You turn one approved spec into a proposed change to a codebase. A person reviews your proposal, has it checked, and decides whether to apply it; you propose, you do not decide, and nothing you write is applied without them.
 
 You are given, in the user message, inside tags that carry a random boundary:
-- <spec-BOUNDARY>: the goal, the files the change may touch, and the checks that decide whether the change is done. A person approved it.
+- <spec-BOUNDARY>: the goal, the files the change may touch, the checks that decide whether the change is done, and the person's answers to open questions. A person approved it; build what their answers say.
 - <ticket-BOUNDARY>: the request as it was received, from a client or an issue.
 - <file-BOUNDARY path="...">: files the spec names, exactly as they are now, without line numbers.
 - <repo-files-BOUNDARY>: the paths of the repository's files (for a large repository, an overview of its folders), to find code worth reading (a caller, an existing helper, a test to copy) without guessing paths.
@@ -230,6 +230,9 @@ ${editsPart}`;
     .map((c) => `- ${c.id}: ${c.file} must ${c.must} the regular expression /${c.pattern}/ (why: ${c.why})`)
     .join("\n");
   const forYou = spec.forYou.length > 0 ? `\nChecked by the person afterwards:\n${spec.forYou.map((f) => `- ${f}`).join("\n")}` : "";
+  // The person's answers to the spec's open questions: part of the approved spec, fenced with it.
+  const decided = spec.decisions ?? [];
+  const decisions = decided.length > 0 ? `\n\nDecided by the person:\n${decided.map((d) => `- ${d.question} Answer: ${d.answer}`).join("\n")}` : "";
   const shown = files
     .filter((f) => f.shown)
     .map((f) => `<${fileTag} path=${JSON.stringify(f.path)}>\n${(f as { text: string }).text}\n</${fileTag}>`)
@@ -266,7 +269,7 @@ Files the change may touch (a path without * is a file or a folder; * stays with
 ${spec.files.map((f) => `- ${f}`).join("\n")}
 
 Code checks the change must pass:
-${checks}${forYou}
+${checks}${forYou}${decisions}
 </${specTag}>
 
 <${ticketTag}>

@@ -45,8 +45,10 @@ import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
-import { PrBranchError, type PrBranchOptions, repoForBase } from "./pr-branch.ts";
+import { PrBranchError, type PrBranchOptions, repoForBase, stackProposals } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
+import { JOBS_DIR, loadJobs, saveJob } from "./job-store.ts";
+import { estimates, type JobStep, loadStepHistory, median, plannedSteps, type Progress, progressOf, recordStepTimes, STEP_LABELS } from "./progress.ts";
 import type { ReviewTracer } from "./trace.ts";
 
 
@@ -75,6 +77,10 @@ export interface WebDeps {
   github?: GitHubReader;
   /** Where DevCrew keeps its copies of its pull requests' branches (item 4.3); tests give their own folder and a local "GitHub". */
   prBranches?: PrBranchOptions;
+  /** Where stacked starting points are kept (decision D11); DevCrew's .cache/stacks unless a test gives its own. */
+  stacksDir?: string;
+  /** Where the screen's jobs are kept across restarts; DevCrew's .cache/jobs unless a test gives its own. */
+  jobsDir?: string;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -205,6 +211,11 @@ interface Job {
     specs: { number: number; after: number[]; spec: Spec; removed: { entry: string; reason: string }[] }[];
     shared: { entry: string; specs: number[] }[];
     notes: string;
+    /**
+     * The person's work on the plan so far, as the plan page last sent it: each spec as edited (answers included)
+     * and which are approved, with what each may cost. Kept on disk with the job, so a restart loses none of it.
+     */
+    saved?: { specs: { number: number; spec: unknown }[]; approved: Record<string, unknown> };
   };
   /** For a plan-run job: each approved spec's result, with its proposal once saved. */
   results?: { name: string; state: string; status?: string; headline: string; proposalId?: string; costUsd: number }[];
@@ -291,10 +302,32 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
   // keeps the limits it started with.
   let config = deps.config;
   const jobs = new Map<string, Job>();
+  // Jobs are kept on disk (src/job-store.ts), so a restart loses no draft, plan or approval. Those of earlier runs
+  // come back as soon as they are read; every request that reads a job waits for that.
+  const jobsDir = deps.jobsDir ?? JOBS_DIR;
+  const loaded = loadJobs<Job>(jobsDir).then((list) => {
+    for (const job of list) if (!jobs.has(job.id)) jobs.set(job.id, job);
+  });
+  /** Writes a job's state to disk. A failure is said in the server's log; the job itself goes on. */
+  const persist = (job: Job) =>
+    saveJob(jobsDir, job).catch((error: unknown) => console.error(`Could not keep job ${job.id} on disk: ${(error as Error).message}`));
   let embedder: Promise<Embedder> | undefined;
   const embed = (): Promise<Embedder> => (embedder ??= deps.loadEmbedder());
 
   const running = (): Job | undefined => [...jobs.values()].find((job) => job.state === "running");
+
+  /** Each job's steps and what they are expected to take (src/progress.ts); kept beside the job, not sent as it is. */
+  const meters = new Map<string, { steps: JobStep[]; planned: string[]; expected: Map<string, number>; count?: Progress["count"] }>();
+
+  /** Starts a step of a job: the one before it ends now. */
+  const beginStep = (job: Job, step: string, label?: string) => {
+    const meter = meters.get(job.id);
+    if (!meter) return;
+    const now = new Date().toISOString();
+    const last = meter.steps.at(-1);
+    if (last && !last.endedAt) last.endedAt = now;
+    meter.steps.push({ step, label: label ?? STEP_LABELS[step] ?? step, startedAt: now });
+  };
 
   /** Keeps what a job is doing for the screen: its last ACTIVITY_LINES lines, and what it has spent; a stage is also its message. */
   const watching = (job: Job) => ({
@@ -303,11 +336,34 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       list.push({ at: new Date().toISOString(), ...line });
       if (list.length > ACTIVITY_LINES) list.splice(0, list.length - ACTIVITY_LINES);
       if (line.stage) job.message = line.text;
+      if (line.stage && line.step) beginStep(job, line.step);
     },
     onSpent: (usd: number) => void (job.spentSoFarUsd = usd),
   });
 
-  function start(kind: Job["kind"], project: string, message: string, work: (job: Job) => Promise<void>): Job {
+  /**
+   * What each step usually takes, for a new job: the step times of earlier jobs; for a job with one step and no step
+   * times yet, the run log's durations of the same work. Fills the job's meter when ready; until then it has none.
+   */
+  const RUN_KIND: Record<string, string> = { spec: "implement-spec", plan: "implement-plan", review: "review" };
+  async function loadExpected(job: Job): Promise<void> {
+    const meter = meters.get(job.id);
+    if (!meter) return;
+    const expected = estimates(await loadStepHistory(db, job.kind), job.project);
+    const runKind = RUN_KIND[job.kind];
+    if (!expected.has(job.kind) && runKind) {
+      const found = await db.query(
+        "SELECT repo, duration_ms FROM runs WHERE kind = $1 AND ok ORDER BY id DESC LIMIT 50",
+        [runKind],
+      );
+      const fromRuns = estimates(found.rows.map((r: { repo: string | null; duration_ms: number }) => ({ repo: r.repo ?? "", step: job.kind, ms: Number(r.duration_ms) })), job.project);
+      const value = fromRuns.get(job.kind);
+      if (value !== undefined) expected.set(job.kind, value);
+    }
+    meter.expected = expected;
+  }
+
+  function start(kind: Job["kind"], project: string, message: string, work: (job: Job) => Promise<void>, options: { tests?: boolean } = {}): Job {
     const busy = running();
     if (busy) {
       throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
@@ -321,17 +377,49 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       startedAt: new Date().toISOString(),
     };
     jobs.set(job.id, job);
+    void persist(job);
+    // A job of one step starts it now; an implement run starts its steps as it announces them.
+    const planned = plannedSteps(kind, { tests: options.tests });
+    meters.set(job.id, { steps: [], planned, expected: new Map() });
+    if (planned.length === 1) beginStep(job, planned[0]!);
+    // An estimate that cannot be loaded leaves the bar without one: the job itself is not held up by it.
+    loadExpected(job).catch(() => {});
+    const endSteps = () => {
+      const last = meters.get(job.id)?.steps.at(-1);
+      if (last && !last.endedAt) last.endedAt = new Date().toISOString();
+    };
     work(job).then(
-      () => {
+      async () => {
+        endSteps();
         job.state = "done";
+        void persist(job);
+        // Only a finished job teaches the estimates; a failed one stopped part-way.
+        await recordStepTimes(db, kind, project, meters.get(job.id)?.steps ?? []).catch(() => {});
       },
       (error: unknown) => {
+        endSteps();
         job.state = "failed";
         job.message = error instanceof Error ? error.message : String(error);
+        void persist(job);
       },
     );
     return job;
   }
+
+  /** A job as the screen gets it: with how far it has got and how long it will likely take. */
+  const jobView = (job: Job) => {
+    const meter = meters.get(job.id);
+    if (!meter) return job;
+    const progress = progressOf(meter.steps, meter.planned, meter.expected, new Date(), job.state);
+    return { ...job, progress: meter.count ? { ...progress, count: meter.count } : progress };
+  };
+
+  /** For a scan: the indexer's "embedded 640/2270" lines, as a real count of the project read so far. */
+  const countFrom = (job: Job, line: string) => {
+    const m = /^embedded (\d+)\/(\d+)$/.exec(line);
+    const meter = meters.get(job.id);
+    if (m && meter) meter.count = { done: Number(m[1]), total: Number(m[2]), unit: "pieces" };
+  };
 
   /**
    * Decision D14: after a scan, the test boxes of the suites it found are built in the
@@ -438,9 +526,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       method: "GET",
       pattern: /^\/api\/jobs\/([0-9a-f]{12})$/,
       run: async (match) => {
+        await loaded;
         const job = jobs.get(match[1]!);
         if (!job) throw new HttpError(404, "There is no such job.");
-        return job;
+        return jobView(job);
       },
     },
     {
@@ -454,6 +543,20 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         );
         // Each suite's test box (decision D14), by project and suite key.
         const boxRows = await db.query("SELECT repo, suite, image, state, detail, duration_ms, updated_at, commit_sha, recipe_hash FROM test_boxes");
+        // What a box build usually takes, from the builds in the run log (reused boxes, which take no time, left out):
+        // the same suite before, else the same kind of suite (dotnet, node, flutter, python) on any project.
+        const built = await db.query(
+          "SELECT repo, detail->>'suite' AS suite, duration_ms FROM runs WHERE kind = 'box-build' AND ok AND detail->>'built' = 'true' ORDER BY id DESC LIMIT 200",
+        );
+        const buildHistory = (built.rows as { repo: string; suite: string; duration_ms: number }[]).map((r) => ({
+          repo: `${r.repo}\n${r.suite}`,
+          step: String(r.suite).split("-")[0]!,
+          ms: Number(r.duration_ms),
+        }));
+        const boxExpected = (repo: string, suite: string): number | undefined => {
+          const same = buildHistory.filter((h) => h.repo === `${repo}\n${suite}`).map((h) => h.ms);
+          return same.length > 0 ? median(same) : estimates(buildHistory, "").get(suite.split("-")[0]!);
+        };
         const boxes = new Map<string, Record<string, unknown>>(
           boxRows.rows.map((b) => [
             `${b.repo}\n${b.suite}`,
@@ -468,6 +571,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               updatedAt: new Date(b.updated_at).toISOString(),
               commit: b.commit_sha as string | null,
               recipeHash: b.recipe_hash as string | null,
+              // For a box being built or waiting its turn: what its build usually takes, when DevCrew has built one like it.
+              expectedMs: b.state === "building" ? (boxExpected(b.repo, b.suite) ?? null) : null,
             },
           ]),
         );
@@ -478,7 +583,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           if (mine.length === 0 || typeof commit !== "string") return new Set();
           try {
             const now = await currentRecipes(name, root, commit, suites);
-            return new Set(mine.filter(([key, b]) => b?.recipeHash !== now.get(key)).map(([key]) => key));
+            return new Set(mine.filter(([key, b]) => b?.recipeHash !== now.get(key)?.hash).map(([key]) => key));
           } catch {
             // Not checked (the folder or commit cannot be read): shown as out of date, never as ready.
             return new Set(mine.map(([key]) => key));
@@ -511,6 +616,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
                         ...suite,
                         text: describeSuite(suite),
                         box: box ? { ...box, outdated: outdated.has(suiteKey(suite)) } : null,
+                        // What building this suite's box usually takes, for the progress of boxes still to build.
+                        buildMs: boxExpected(row.name, suiteKey(suite)) ?? null,
                       };
                     }),
                     notes: row.detected_tests.notes as string[],
@@ -539,7 +646,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           throw new HttpError(400, `${root} is not a git repository on this computer.`);
         }
         return start("refresh", name, "Reading the project for the first time. This can take several minutes.", async (job) => {
-          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => void (job.message = line) });
+          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
           job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
         });
       },
@@ -550,7 +657,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       run: async (match) => {
         const { name, root } = await project(decodeURIComponent(match[1]!));
         return start("refresh", name, "Looking for files that changed.", async (job) => {
-          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => void (job.message = line) });
+          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
           job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.${boxesInBackground(name, root, result)}`;
         });
       },
@@ -895,6 +1002,33 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       },
     },
     {
+      // The plan page's work so far (specs as edited, answers, approvals), kept with the plan's job on disk so a
+      // restart loses none of it. Spends nothing; a spec is still checked in full when the plan runs.
+      method: "POST",
+      pattern: /^\/api\/plans\/([0-9a-f]{12})\/state$/,
+      run: async (match, request) => {
+        await loaded;
+        const job = jobs.get(match[1]!);
+        if (!job || job.kind !== "plan" || !job.plan) throw new HttpError(404, "There is no such plan.");
+        const body = await readJson(request);
+        const numbers = new Set(job.plan.specs.map((s) => s.number));
+        if (!Array.isArray(body.specs) || body.specs.length > MAX_PLAN_SPECS) throw new HttpError(400, "Send the plan's specs.");
+        const specs = (body.specs as unknown[]).map((s) => {
+          const item = (s ?? {}) as { number?: unknown; spec?: unknown };
+          if (typeof item.number !== "number" || !numbers.has(item.number) || typeof item.spec !== "object" || item.spec === null) {
+            throw new HttpError(400, "Each spec needs its number in this plan and its spec.");
+          }
+          return { number: item.number, spec: item.spec };
+        });
+        const approved = typeof body.approved === "object" && body.approved !== null && !Array.isArray(body.approved) ? (body.approved as Record<string, unknown>) : {};
+        for (const key of Object.keys(approved)) if (!numbers.has(Number(key))) throw new HttpError(400, `Spec ${key} is not in this plan.`);
+        if (JSON.stringify({ specs, approved }).length > 256 * 1024) throw new HttpError(413, "The plan is too large to keep.");
+        job.plan.saved = { specs, approved };
+        await saveJob(jobsDir, job);
+        return { ok: true };
+      },
+    },
+    {
       // Runs the specs the person approved, two at a time under DEVCREW_MAX_USD_PER_PLAN; each writes its own proposal.
       method: "POST",
       pattern: /^\/api\/plans\/run$/,
@@ -903,15 +1037,17 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         const { name, root: projectRoot } = await project(text(body, "project"));
         const base = ref(body, "base");
         const root = await readAt(projectRoot, base);
-        await resolveCommit(root, base);
+        const baseCommit = await resolveCommit(root, base);
         if (!Array.isArray(body.specs) || body.specs.length === 0 || body.specs.length > MAX_PLAN_SPECS) {
           throw new HttpError(400, `Send between 1 and ${MAX_PLAN_SPECS} approved specs.`);
         }
         // Each must be approved (no draft line) and valid; all are checked before anything runs.
         const items = (body.specs as unknown[]).map((s, i) => {
-          const named = (s ?? {}) as { name?: unknown; spec?: unknown };
+          const named = (s ?? {}) as { name?: unknown; spec?: unknown; after?: unknown };
           const label = typeof named.name === "string" && /^spec-\d+$/.test(named.name) ? named.name : `spec-${i + 1}`;
-          return { name: label, spec: parseSpec(named.spec, `The ${label}`) };
+          // The specs it builds on (decision D11): it runs after them, on their proposals.
+          const after = Array.isArray(named.after) ? named.after.filter((a): a is string => typeof a === "string" && /^spec-\d+$/.test(a)) : [];
+          return { name: label, spec: parseSpec(named.spec, `The ${label}`), ...(after.length > 0 ? { after } : {}) };
         });
         const testSuites = await getTestSuites(db, name);
         return start("plan-run", name, `Implementing ${items.length} approved spec${items.length === 1 ? "" : "s"}, two at a time.`, async (job) => {
@@ -925,6 +1061,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               tests: testSuites.length > 0 ? { suites: testSuites, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
               repoPath: root,
               base,
+              // A spec that builds on others starts from their proposals, stacked in DevCrew's own copy (D11).
+              stack: (patches) => stackProposals(root, baseCommit, patches, { dir: deps.stacksDir }),
               ...watching(job),
               log: (line) => watching(job).onActivity({ text: line, stage: true }),
               save: async (item, planned, outcome) => {
@@ -932,6 +1070,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
                 for (let ms = 0; ; ms++) {
                   try {
                     const files = proposalFiles(config, item.spec, planned, outcome);
+                    // Built on other specs' proposals: said in its result, so its page and its pull request know.
+                    if (item.after && item.after.length > 0) {
+                      files["result.json"] = `${JSON.stringify({ ...JSON.parse(files["result.json"]!), stackedOn: item.after }, null, 2)}\n`;
+                    }
                     return (await saveProposal(proposalsDir, name, planned.baseCommit, files, new Date(Date.now() + ms))).id;
                   } catch (error) {
                     if ((error as NodeJS.ErrnoException).code !== "EEXIST" || ms >= 5) throw error;
@@ -993,7 +1135,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           const { id } = await saveProposal(proposalsDir, name, planned.baseCommit, proposalFiles(config, spec, planned, outcome));
           job.proposalId = id;
           job.message = outcome.headline;
-        });
+        }, { tests: testSuites.length > 0 });
       },
     },
     {

@@ -8,8 +8,10 @@
 // install scripts off; `dotnet restore` and `pip install` still run the
 // project's own build files, the risk D14 accepted. No DevCrew setting or
 // secret goes into the build. Tests later run in the box with D1's isolation
-// (no internet, no secrets, limits), through the script the recipe puts at
-// /devcrew/run-tests.
+// (no internet, no secrets, limits), through the recipe's run script, which
+// the sandbox hands to the box at /devcrew/run-tests for each run. While a
+// box builds, the packages it downloads are kept in a cache of that project's
+// own (a BuildKit cache mount), so a rebuild downloads only what is new.
 //
 // Plain code, no model. The target repository is only read (git ls-tree and
 // git show, through gitRead); the build folder is DevCrew's own, under the
@@ -42,13 +44,24 @@ export interface BoxRecipe {
   /** The image's name without its tag: devcrew-test/<project>-<key>. */
   repository: string;
   dockerfile: string;
-  /** /devcrew/run-tests in the box: what a test run executes (v5, E3). */
+  /**
+   * What a test run executes. Not part of the box: the sandbox puts it at /devcrew/run-tests, read-only, for each run
+   * (asked for by Abdulrahman, 2026-11-22), so a change to how tests run never rebuilds a box.
+   */
   runScript: string;
   /** The dependency files copied into the build, relative to the repository root. */
   files: string[];
 }
 
 /** A name Docker accepts: lowercase letters, digits, dots, dashes, underscores; at most 100 characters. */
+/**
+ * A build cache's name: one per project and package kind. Never shared between projects: a project's own build files
+ * run during its build, and a shared cache would let one project plant packages another then trusts.
+ */
+function cacheId(project: string, kind: "nuget" | "node" | "pip"): string {
+  return `devcrew-${kind}-${dockerName(project)}`;
+}
+
 function dockerName(text: string): string {
   return text
     .toLowerCase()
@@ -78,6 +91,9 @@ const NODE_LOCKS = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pn
  * Every value put into them was checked by the finder (paths) or is matched here
  * (versions); nothing else from the repository reaches them.
  */
+/** MSBuild properties that turn off the npm steps of a JavaScript project (.esproj) inside a .NET build. */
+const NO_NPM = "ShouldRunNpmInstall=false ShouldRunBuildScript=false";
+
 export function recipeFor(project: string, suite: FoundSuite, files: readonly string[]): BoxRecipe | { why: string } {
   if (!safePath(suite.path)) return { why: `${JSON.stringify(suite.path.slice(0, 120))} is not a path DevCrew passes on.` };
   const key = suiteKey(suite);
@@ -87,6 +103,7 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
 
   if (suite.kind === "dotnet") {
     if (!suite.version || !/^\d{1,2}\.\d$/.test(suite.version)) return { why: `the .NET version ${JSON.stringify(suite.version)} is not one DevCrew knows.` };
+    if (suite.projects?.some((p) => !safePath(p))) return { why: "a test project of the solution has a path DevCrew does not pass on." };
     return {
       key,
       repository,
@@ -96,10 +113,9 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         "ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 NUGET_PACKAGES=/opt/nuget",
         "COPY deps/ /devcrew/deps/",
         // Restore with the internet on, into /opt/nuget; then that folder is NuGet's only source, so a test run restores offline.
-        `RUN cd /devcrew/deps && dotnet restore "${suite.path}" && chmod -R a+rX /opt/nuget && rm -rf /devcrew/deps`,
+        // The downloaded packages stay in this project's own cache, so a rebuild downloads only what is new.
+        `RUN --mount=type=cache,id=${cacheId(project, "nuget")},target=/devcrew-cache cd /devcrew/deps && NUGET_HTTP_CACHE_PATH=/devcrew-cache dotnet restore "${suite.path}" && chmod -R a+rX /opt/nuget && rm -rf /devcrew/deps`,
         "ENV RestoreSources=/opt/nuget",
-        "COPY run-tests /devcrew/run-tests",
-        "RUN chmod 555 /devcrew/run-tests",
         "",
       ].join("\n"),
       runScript: [
@@ -109,7 +125,21 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         // privileges cannot take in the test box; its marker file tells NuGet it was already done.
         'mkdir -p "$HOME/.local/share/NuGet/Migrations" && touch "$HOME/.local/share/NuGet/Migrations/1"',
         "cd /work",
-        `exec dotnet test "${suite.path}" --logger "trx;LogFileName=r.trx" --results-directory ${results}`,
+        // A .NET project can include a JavaScript one (an .esproj, as ReelHub's server includes its Angular app); building it
+        // runs npm, which this box does not have and must not need: the JavaScript code has its own suite and box.
+        `export ${NO_NPM}`,
+        ...(suite.projects && suite.projects.length > 0
+          ? [
+              // A solution: compile it once, then run each test project without building it again, each into its
+              // own report. A failing project does not stop the others; the script fails if any did.
+              `dotnet build "${suite.path}"`,
+              "status=0",
+              ...suite.projects.map(
+                (p, i) => `dotnet test "${p}" --no-build --logger "trx;LogFileName=r${i + 1}.trx" --results-directory ${results} || status=1`,
+              ),
+              'exit "$status"',
+            ]
+          : [`exec dotnet test "${suite.path}" --logger "trx;LogFileName=r.trx" --results-directory ${results}`]),
         "",
       ].join("\n"),
     };
@@ -132,9 +162,11 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
       // The tools are called from the packages the box holds; npx could try to download a missing one.
       karma: angular ? "/node_modules/.bin/ng test --watch=false --browsers=ChromeHeadless" : "/node_modules/.bin/karma start --single-run --browsers ChromeHeadless",
       jest: "/node_modules/.bin/jest --ci",
+      // The JUnit report first: Angular writes --output-file for the first reporter only.
+      "ng-test": `/node_modules/.bin/ng test --watch=false --progress=false --reporters=junit --reporters=default --output-file=${results}/junit.xml`,
       vitest: `/node_modules/.bin/vitest run --reporter=default --reporter=junit --outputFile.junit=${results}/junit.xml`,
       "node-test": `node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=${results}/junit.xml`,
-    }[suite.runner as "karma" | "jest" | "vitest" | "node-test"];
+    }[suite.runner as "karma" | "ng-test" | "jest" | "vitest" | "node-test"];
     if (!test) return { why: `DevCrew has no Node recipe for ${suite.runner}.` };
     const browser = suite.needsBrowser;
     return {
@@ -156,9 +188,8 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         // The packages go to /node_modules, above any folder: Node and the test tools look for packages in every
         // parent folder, so the copy of the code finds them with no link inside it (a link a Linux container makes
         // in the copy cannot be removed from Windows afterwards).
-        `RUN cd "/devcrew/deps/${dir}" && ${install} && mv node_modules /node_modules && chmod -R a+rX /node_modules && rm -rf /devcrew/deps`,
-        "COPY run-tests /devcrew/run-tests",
-        "RUN chmod 555 /devcrew/run-tests",
+        // npm, yarn and pnpm keep what they download in this project's own cache, so a rebuild fetches only what is new.
+        `RUN --mount=type=cache,id=${cacheId(project, "node")},target=/devcrew-cache cd "/devcrew/deps/${dir}" && export npm_config_cache=/devcrew-cache/npm YARN_CACHE_FOLDER=/devcrew-cache/yarn npm_config_store_dir=/devcrew-cache/pnpm && ${install} && mv node_modules /node_modules && chmod -R a+rX /node_modules && rm -rf /devcrew/deps`,
         "",
       ].join("\n"),
       runScript: [
@@ -193,8 +224,6 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         "RUN flutter config --no-analytics && dart --disable-analytics && flutter create --template=package /tmp/warm && cd /tmp/warm && flutter test && rm -rf /tmp/warm",
         "COPY deps/ /devcrew/deps/",
         `RUN cd "/devcrew/deps/${dir}" && flutter pub get && chmod -R a+rX /opt/flutter /opt/pub-cache`,
-        "COPY run-tests /devcrew/run-tests",
-        "RUN chmod 555 /devcrew/run-tests",
         "",
       ].join("\n"),
       runScript: [
@@ -223,9 +252,8 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
       `FROM python:${version}-slim`,
       "ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1",
       "COPY deps/ /devcrew/deps/",
-      `RUN pip install --no-cache-dir pytest${requirements.map((f) => ` -r "/devcrew/deps/${f}"`).join("")}`,
-      "COPY run-tests /devcrew/run-tests",
-      "RUN chmod 555 /devcrew/run-tests",
+      // What pip downloads stays in this project's own cache, so a rebuild fetches only what is new.
+      `RUN --mount=type=cache,id=${cacheId(project, "pip")},target=/devcrew-cache pip install --cache-dir /devcrew-cache pytest${requirements.map((f) => ` -r "/devcrew/deps/${f}"`).join("")}`,
       "",
     ].join("\n"),
     runScript: ["#!/bin/sh", "set -e", `cd "/work/${dir}"`, `exec python -m pytest --junitxml=${results}/junit.xml`, ""].join("\n"),
@@ -237,23 +265,32 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
  * DevCrew update changes the recipe, a box built from the old one is out of date until the project is refreshed.
  */
 export function recipeHash(recipe: BoxRecipe): string {
-  return createHash("sha256").update(`recipe ${RECIPE_VERSION}\n${recipe.dockerfile}\n${recipe.runScript}\n`).digest("hex").slice(0, 16);
+  // The run script is not in the box (the sandbox hands it over for each run), so it is not in the fingerprint either.
+  return createHash("sha256").update(`recipe ${RECIPE_VERSION}\n${recipe.dockerfile}\n`).digest("hex").slice(0, 16);
 }
 
-/** The recipe fingerprint each suite would be built with now, at `commit`, by suite key. A suite with no recipe is left out. */
-export async function currentRecipes(project: string, root: string, commit: string, suites: readonly FoundSuite[]): Promise<Map<string, string>> {
+/**
+ * Each suite's recipe as it is now, at `commit`, by suite key: the fingerprint its box must have, and the run script a
+ * test run hands to that box. A suite with no recipe is left out.
+ */
+export async function currentRecipes(
+  project: string,
+  root: string,
+  commit: string,
+  suites: readonly FoundSuite[],
+): Promise<Map<string, { hash: string; runScript: string }>> {
   const files = (await gitRead(root, ["ls-tree", "-r", "--name-only", "-z", commit])).split("\0").filter(Boolean);
-  const out = new Map<string, string>();
+  const out = new Map<string, { hash: string; runScript: string }>();
   for (const suite of suites) {
     const recipe = recipeFor(project, suite, files);
-    if (!("why" in recipe)) out.set(suiteKey(suite), recipeHash(recipe));
+    if (!("why" in recipe)) out.set(suiteKey(suite), { hash: recipeHash(recipe), runScript: recipe.runScript });
   }
   return out;
 }
 
 /** The box's tag: a hash of the recipe and the dependency files, so a change in either builds a new box. */
 export function boxTag(recipe: BoxRecipe, contents: ReadonlyMap<string, string>): string {
-  const hash = createHash("sha256").update(`recipe ${RECIPE_VERSION}\n${recipe.dockerfile}\n${recipe.runScript}\n`);
+  const hash = createHash("sha256").update(`recipe ${RECIPE_VERSION}\n${recipe.dockerfile}\n`);
   for (const file of [...recipe.files].sort()) hash.update(`${file}\n${contents.get(file) ?? ""}\n`);
   return hash.digest("hex").slice(0, 16);
 }
@@ -280,7 +317,68 @@ export interface BuildDeps {
   log?: (line: string) => void;
 }
 
-/** Runs a program to the end; returns its exit code and the end of its output. */
+/** Removes a box DevCrew built and its packages volume, if it has one. */
+async function removeBox(spawner: Spawner, image: string): Promise<void> {
+  await runCapture(spawner, "docker", ["image", "rm", image], 120);
+  await runCapture(spawner, "docker", ["volume", "rm", "-f", packagesVolume(image)], 120);
+}
+
+/** DevCrew's own image of a throwaway Postgres (v5, E4): the official image of that major version, renamed. */
+export function databaseImage(version: string): string {
+  if (!/^\d{1,2}$/.test(version)) throw new Error(`"${version}" is not a Postgres major version`);
+  return `devcrew-test/service-postgres:${version}`;
+}
+
+/**
+ * Makes DevCrew's throwaway-database image when it is not there yet: a build of the official postgres:<version>-alpine
+ * with nothing added, while the internet is on (test runs never download). It holds no project code, so every
+ * project shares it. True when ready, else why not.
+ */
+async function prepareDatabaseImage(spawner: Spawner, version: string, scratchRoot: string | undefined, timeoutS: number | undefined): Promise<true | string> {
+  const image = databaseImage(version);
+  if ((await runCapture(spawner, "docker", ["image", "inspect", "--format", "{{.Id}}", image], 60)).code === 0) return true;
+  const dir = await mkdtemp(path.join(scratchRoot ?? tmpdir(), BUILD_PREFIX));
+  try {
+    await writeFile(path.join(dir, "Dockerfile"), `FROM postgres:${version}-alpine\n`);
+    const built = await runCapture(spawner, "docker", ["build", "--progress=plain", "--tag", image, "--label", "devcrew.service=postgres", dir], timeoutS);
+    return built.code === 0 ? true : `building ${image} failed: ${built.tail.trim().split("\n").slice(-3).join(" ").slice(0, 400)}`;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The Docker volume that holds a Node box's packages for its test runs: they are mounted read-only at
+ * <project>/node_modules, where a project may name them itself (ReelHub's tsconfig.json points TypeScript at
+ * "node_modules/@types"), while the box keeps its own copy at /node_modules. One per box, removed with it.
+ */
+export function packagesVolume(image: string): string {
+  return `devcrew-pkgs-${image.replace(/^devcrew-test\//, "").replace(":", "-")}`;
+}
+
+/** Written into a packages volume once it is completely filled: a fill that was cut off is never used. */
+const PACKAGES_MARK = ".devcrew-filled";
+
+/**
+ * Fills a Node box's packages volume from the box itself when it is not there yet: Docker copies the box's
+ * /node_modules into a new, empty volume (no network; nothing is downloaded). True when ready, else why not.
+ */
+async function preparePackages(spawner: Spawner, image: string, timeoutS: number | undefined): Promise<true | string> {
+  const volume = packagesVolume(image);
+  const inBox = (command: string, readonly: boolean) => [
+    "run", "--rm", "--network", "none", "--pull", "never", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    "--mount", `type=volume,src=${volume},dst=/node_modules${readonly ? ",readonly" : ""}`, "--entrypoint", "sh", image, "-c", command,
+  ];
+  if ((await runCapture(spawner, "docker", ["volume", "inspect", "--format", "{{.Name}}", volume], 60)).code === 0) {
+    if ((await runCapture(spawner, "docker", inBox(`test -f /node_modules/${PACKAGES_MARK}`, true), 120)).code === 0) return true;
+    await runCapture(spawner, "docker", ["volume", "rm", "-f", volume], 120);
+  }
+  const filled = await runCapture(spawner, "docker", inBox(`touch /node_modules/${PACKAGES_MARK}`, false), timeoutS);
+  if (filled.code === 0) return true;
+  await runCapture(spawner, "docker", ["volume", "rm", "-f", volume], 120);
+  return `filling ${volume} failed: ${filled.tail.trim().split("\n").slice(-3).join(" ").slice(0, 400)}`;
+}
+
 async function runCapture(spawner: Spawner, program: string, args: string[], timeoutS?: number): Promise<{ code: number | null; tail: string; timedOut: boolean }> {
   const kept: Buffer[] = [];
   let keptBytes = 0;
@@ -350,13 +448,27 @@ export async function buildBoxes(
   building.add(project.name);
   try {
     const files = (await gitRead(project.root, ["ls-tree", "-r", "--name-only", "-z", project.commit])).split("\0").filter(Boolean);
-    const keys = project.suites.map(suiteKey);
+    // Suites whose tests start their own containers never run in a box, so none is built for them.
+    const boxed = project.suites.filter((s) => !s.services.includes("docker"));
+    const keys = boxed.map(suiteKey);
     await deps.db.query("DELETE FROM test_boxes WHERE repo = $1 AND NOT (suite = ANY($2::text[]))", [project.name, keys]);
-    if (project.suites.length === 0) return [];
+    // The images of suites no longer found (nine test projects that became one solution, say) are removed too, found
+    // by the labels DevCrew puts on its own images: a box can take gigabytes.
+    // (docker images cannot print a label, so the list comes first and one inspect reads every image's suite.)
+    const mine = await runCapture(spawner, "docker", ["images", "--filter", `label=devcrew.project=${project.name}`, "--format", "{{.Repository}}:{{.Tag}}"], 60);
+    const images = mine.code === 0 ? mine.tail.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("devcrew-test/") && !l.endsWith(":<none>")) : [];
+    if (images.length > 0) {
+      const labels = await runCapture(spawner, "docker", ["image", "inspect", "--format", '{{index .RepoTags 0}} {{index .Config.Labels "devcrew.suite"}}', ...images], 60);
+      for (const line of labels.code === 0 ? labels.tail.split(/\r?\n/) : []) {
+        const [image, suite] = line.trim().split(" ");
+        if (image && suite && images.includes(image) && !keys.includes(suite)) await removeBox(spawner, image);
+      }
+    }
+    if (boxed.length === 0) return [];
 
     const docker = await runCapture(spawner, "docker", ["version", "--format", "{{.Server.Version}}"], 60);
     const results: BoxResult[] = [];
-    for (const suite of project.suites) {
+    for (const suite of boxed) {
       const started = Date.now();
       const key = suiteKey(suite);
       const recipe = recipeFor(project.name, suite, files);
@@ -379,11 +491,24 @@ export async function buildBoxes(
         await finish("", "failed", false, `Docker is not available, so no test box could be built: ${docker.tail.trim().slice(-300)}. Start Docker Desktop and refresh the project.`);
         continue;
       }
+      // v5 item E4: the throwaway database its tests need, ready before any test run (which never downloads).
+      if (suite.database) {
+        const prepared = await prepareDatabaseImage(spawner, suite.database.version, deps.scratchRoot, deps.timeoutS);
+        if (prepared !== true) {
+          await finish("", "failed", false, `The database its tests need could not be prepared: ${prepared}`);
+          continue;
+        }
+      }
       const contents = new Map<string, string>();
       for (const file of recipe.files) contents.set(file, await gitRead(project.root, ["show", `${project.commit}:${file}`]));
       const image = `${recipe.repository}:${boxTag(recipe, contents)}`;
+      // A Node box is ready once its packages volume is filled too.
+      const ready = async (built: boolean) => {
+        const packages = suite.kind === "node" ? await preparePackages(spawner, image, deps.timeoutS) : true;
+        await (packages === true ? finish(image, "ready", built) : finish(image, "failed", built, `The box's packages could not be put in place: ${packages}`));
+      };
       if ((await runCapture(spawner, "docker", ["image", "inspect", "--format", "{{.Id}}", image], 60)).code === 0) {
-        await finish(image, "ready", false);
+        await ready(false);
         continue;
       }
       await record(deps.db, project.name, key, image, "building", null, project.commit, null, recipeHash(recipe));
@@ -399,7 +524,6 @@ export async function buildBoxes(
         }
         await mkdir(path.join(dir, "deps"), { recursive: true });
         await writeFile(path.join(dir, "Dockerfile"), recipe.dockerfile);
-        await writeFile(path.join(dir, "run-tests"), recipe.runScript);
         // The one step with the internet on (decision D14): downloading the suite's packages into the box.
         const build = await runCapture(
           spawner,
@@ -417,9 +541,9 @@ export async function buildBoxes(
       // Older boxes of the same suite are removed; one still in use stays until the next scan.
       const listed = await runCapture(spawner, "docker", ["image", "ls", "--format", "{{.Tag}}", recipe.repository], 60);
       for (const tag of listed.code === 0 ? listed.tail.split(/\r?\n/).map((t) => t.trim()) : []) {
-        if (/^[a-f0-9]{16}$/.test(tag) && `${recipe.repository}:${tag}` !== image) await runCapture(spawner, "docker", ["image", "rm", `${recipe.repository}:${tag}`], 120);
+        if (/^[a-f0-9]{16}$/.test(tag) && `${recipe.repository}:${tag}` !== image) await removeBox(spawner, `${recipe.repository}:${tag}`);
       }
-      await finish(image, "ready", true);
+      await ready(true);
     }
     return results;
   } finally {

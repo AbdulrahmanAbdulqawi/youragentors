@@ -10,7 +10,7 @@ import { test } from "node:test";
 import type { Db } from "./db.ts";
 import type { FoundSuite } from "./detect-tests.ts";
 import type { Spawner } from "./sandbox.ts";
-import { BUILD_PREFIX, boxTag, buildBoxes, isBuilding, recipeFor, suiteKey, type BoxRecipe } from "./test-boxes.ts";
+import { BUILD_PREFIX, boxTag, buildBoxes, isBuilding, packagesVolume, recipeFor, suiteKey, type BoxRecipe } from "./test-boxes.ts";
 
 const dotnet: FoundSuite = { kind: "dotnet", runner: "xunit", path: "Shop.Tests/Shop.Tests.csproj", version: "8.0", testFiles: 3, needsBrowser: false, services: ["postgres"] };
 const karma: FoundSuite = { kind: "node", runner: "karma", path: "shop.client", testFiles: 2, needsBrowser: true, services: [] };
@@ -51,7 +51,9 @@ test(".NET: the SDK of the found version, only project files copied, packages ke
   assert.match(r.dockerfile, /ENV RestoreSources=\/opt\/nuget/);
   assert.match(r.runScript, /exec dotnet test "Shop\.Tests\/Shop\.Tests\.csproj" --logger "trx;LogFileName=r\.trx" --results-directory \/work\/\.devcrew-results/);
   // NuGet's one-time migration cannot take its named lock in the test box (found on ReelHub, 2026-11-21): its marker goes first.
-  assert.match(r.runScript, /touch "\$HOME\/\.local\/share\/NuGet\/Migrations\/1"\ncd \/work\nexec dotnet test/);
+  assert.match(r.runScript, /touch "\$HOME\/\.local\/share\/NuGet\/Migrations\/1"\ncd \/work\nexport ShouldRunNpmInstall=false ShouldRunBuildScript=false\nexec dotnet test/);
+  // The .esproj's npm steps are off: building ReelHub's server ran "npm install" and failed in the box (2026-11-22).
+  // MSBuild reads the environment as properties, so the build and every test command see them.
   assert.deepEqual(recipeFor("shop", { ...dotnet, version: "8.0; rm -rf /" }, FILES), { why: 'the .NET version "8.0; rm -rf /" is not one DevCrew knows.' });
   assert.ok("why" in recipeFor("shop", { ...dotnet, path: "../x.csproj" }, FILES));
 });
@@ -63,7 +65,9 @@ test("Node: a browser for Karma, the lock file decides the installer, and instal
   assert.match(r.dockerfile, /^FROM node:22-bookworm-slim\n/);
   assert.match(r.dockerfile, /apt-get install -y --no-install-recommends chromium/);
   assert.match(r.dockerfile, /ENV CHROME_BIN=\/devcrew-chromium/);
-  assert.match(r.dockerfile, /cd "\/devcrew\/deps\/shop\.client" && npm ci --ignore-scripts/);
+  assert.match(r.dockerfile, /cd "\/devcrew\/deps\/shop\.client" && export npm_config_cache=\/devcrew-cache\/npm .* && npm ci --ignore-scripts/);
+  // What npm downloads stays in this project's own cache between builds, never one shared with other projects.
+  assert.match(r.dockerfile, /RUN --mount=type=cache,id=devcrew-node-shop,target=\/devcrew-cache /);
   assert.match(r.dockerfile, /npm ci --ignore-scripts --no-audit --no-fund && mv node_modules \/node_modules && chmod -R a\+rX \/node_modules/);
   assert.match(r.runScript, /cd "\/work\/shop\.client"\nexec \/node_modules\/\.bin\/ng test --watch=false --browsers=ChromeHeadless/);
 
@@ -77,8 +81,13 @@ test("Node: a browser for Karma, the lock file decides the installer, and instal
   assert.match(pnpm.runScript, /--reporter=junit --outputFile\.junit=\/work\/\.devcrew-results\/junit\.xml/);
   const bare = recipe("shop", { ...karma, path: ".", runner: "node-test", needsBrowser: false }, ["package.json"]);
   assert.equal(bare.key, "node-root");
-  assert.match(bare.dockerfile, /cd "\/devcrew\/deps\/\." && npm install --ignore-scripts/);
+  assert.match(bare.dockerfile, /cd "\/devcrew\/deps\/\." && export npm_config_cache=\/devcrew-cache\/npm .* && npm install --ignore-scripts/);
   assert.match(bare.runScript, /--test-reporter=junit --test-reporter-destination=\/work\/\.devcrew-results\/junit\.xml/);
+  // Angular's own runner (ng test, Vitest inside): the JUnit report must be the first reporter, as Angular writes
+  // --output-file only for the first. Calling Vitest by itself failed every zzpDesk file ("describe is not defined").
+  const ng = recipe("shop", { ...karma, runner: "ng-test", needsBrowser: false }, ["shop.client/package.json", "shop.client/package-lock.json"]);
+  assert.match(ng.runScript, /exec \/node_modules\/\.bin\/ng test --watch=false --progress=false --reporters=junit --reporters=default --output-file=\/work\/\.devcrew-results\/junit\.xml/);
+  assert.doesNotMatch(ng.dockerfile, /chromium/, "jsdom: no browser");
   const plainKarma = recipe("shop", karma, ["shop.client/package.json"]);
   assert.match(plainKarma.runScript, /exec \/node_modules\/\.bin\/karma start --single-run --browsers ChromeHeadless/);
   assert.ok("why" in recipeFor("shop", { ...karma, version: "latest" }, FILES));
@@ -98,7 +107,7 @@ test("Flutter and Python boxes, from their official sources", () => {
   const python = recipe("api", { kind: "python", runner: "pytest", path: "svc", testFiles: 2, needsBrowser: false, services: [] }, ["svc/requirements.txt", "svc/requirements-dev.txt", "svc/app.py", "requirements.txt"]);
   assert.deepEqual(python.files, ["svc/requirements.txt", "svc/requirements-dev.txt"]);
   assert.match(python.dockerfile, /^FROM python:3\.12-slim\n/);
-  assert.match(python.dockerfile, /pip install --no-cache-dir pytest -r "\/devcrew\/deps\/svc\/requirements\.txt" -r "\/devcrew\/deps\/svc\/requirements-dev\.txt"/);
+  assert.match(python.dockerfile, /RUN --mount=type=cache,id=devcrew-pip-api,target=\/devcrew-cache pip install --cache-dir \/devcrew-cache pytest -r "\/devcrew\/deps\/svc\/requirements\.txt" -r "\/devcrew\/deps\/svc\/requirements-dev\.txt"/);
   assert.match(python.runScript, /exec python -m pytest --junitxml=\/work\/\.devcrew-results\/junit\.xml/);
 });
 
@@ -145,6 +154,7 @@ function makeProject() {
     "NuGet.config": "<configuration/>",
     "Shop.Tests/Shop.Tests.csproj": "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
     "Shop.Tests/OrderTests.cs": "secret code [Fact]",
+    "shop.client/package.json": "{}",
     ".env": "SECRET=1",
   };
   for (const [file, text] of Object.entries(files)) {
@@ -165,7 +175,7 @@ function fakeDb() {
 }
 
 /** A docker that answers by the first words of its arguments; build looks at its folder while it exists. */
-function fakeDocker(answers: { version?: number; inspect?: number; build?: { code: number; output?: string; hang?: boolean }; tags?: string } = {}) {
+function fakeDocker(answers: { version?: number; inspect?: number; build?: { code: number; output?: string; hang?: boolean }; tags?: string; images?: string; labels?: string; volume?: number; filled?: number; fill?: number } = {}) {
   const calls: string[][] = [];
   const seen: { files: string[]; dockerfile: string; runScript: string }[] = [];
   const spawner: Spawner = (program, args, options) => {
@@ -174,13 +184,20 @@ function fakeDocker(answers: { version?: number; inspect?: number; build?: { cod
     let code = 0;
     let hang = false;
     if (args[0] === "version") code = answers.version ?? 0;
+    // Reading the suite labels of a project's images (the clean-up), as "image suite" lines.
+    else if (args[0] === "image" && args[1] === "inspect" && args[3]!.includes("devcrew.suite")) say(answers.labels ?? "");
     else if (args[0] === "image" && args[1] === "inspect") code = answers.inspect ?? 1;
     else if (args[0] === "image" && args[1] === "ls") say(answers.tags ?? "");
+    else if (args[0] === "images") say(answers.images ?? "");
+    // A Node box's packages volume: there or not, completely filled or not, and filling it.
+    else if (args[0] === "volume" && args[1] === "inspect") code = answers.volume ?? 1;
+    else if (args[0] === "run" && args.at(-1)!.startsWith("test -f")) code = answers.filled ?? 0;
+    else if (args[0] === "run") code = answers.fill ?? 0;
     else if (args[0] === "build") {
       const dir = args.at(-1)!;
       const list = (d: string, prefix = ""): string[] =>
         readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? list(path.join(d, e.name), `${prefix}${e.name}/`) : [`${prefix}${e.name}`]));
-      seen.push({ files: list(dir).sort(), dockerfile: readFileSync(path.join(dir, "Dockerfile"), "utf8"), runScript: readFileSync(path.join(dir, "run-tests"), "utf8") });
+      seen.push({ files: list(dir).sort(), dockerfile: readFileSync(path.join(dir, "Dockerfile"), "utf8"), runScript: "" });
       say(answers.build?.output ?? "#1 building\n");
       code = answers.build?.code ?? 0;
       hang = answers.build?.hang ?? false;
@@ -213,7 +230,7 @@ test("a box is built from the dependency files only, recorded, and old boxes of 
     assert.equal(box!.built, true);
     assert.match(box!.image, /^devcrew-test\/shop-dotnet-shop\.tests:[a-f0-9]{16}$/);
     // Only the dependency files went into the build: no code, no .env.
-    assert.deepEqual(docker.seen[0]!.files, ["Dockerfile", "deps/NuGet.config", "deps/Shop.Tests/Shop.Tests.csproj", "deps/Shop.sln", "run-tests"]);
+    assert.deepEqual(docker.seen[0]!.files, ["Dockerfile", "deps/NuGet.config", "deps/Shop.Tests/Shop.Tests.csproj", "deps/Shop.sln"]);
     assert.match(docker.seen[0]!.dockerfile, /dotnet restore "Shop\.Tests\/Shop\.Tests\.csproj"/);
     const build = docker.calls.find((c) => c[1] === "build")!;
     assert.deepEqual(build.slice(0, 5), ["docker", "build", "--progress=plain", "--tag", box!.image]);
@@ -309,8 +326,120 @@ test("a project already building is not built twice at once, and no suites means
 
     const quiet = fakeDocker();
     assert.deepEqual(await buildBoxes({ db, spawner: quiet.spawner, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [] }), []);
-    assert.deepEqual(quiet.calls, []);
+    // Only a look for this project's own images, to remove those of suites no longer found; nothing is built.
+    assert.deepEqual(quiet.calls.map((c) => c.slice(0, 2)), [["docker", "images"]]);
     assert.deepEqual(queries.at(-1)!.params, ["shop", []], "every box of the project is forgotten");
+  } finally {
+    rmSync(p.root, { recursive: true, force: true });
+  }
+});
+
+test("images of suites no longer found are removed, found by DevCrew's own labels; a suite that never runs gets no box", async () => {
+  // zzpDesk, 2026-11-22: nine test projects became one solution suite; their nine boxes (gigabytes each) must go.
+  const p = makeProject();
+  try {
+    const { db } = fakeDb();
+    const docker = fakeDocker({
+      // Docker's list cannot print labels: the list names the images, one inspect reads their suites.
+      images: ["devcrew-test/shop-dotnet-shop.tests:aaaa", "devcrew-test/shop-dotnet-old.tests:bbbb", "someone/else:1"].join(String.fromCharCode(10)),
+      labels: [
+        "devcrew-test/shop-dotnet-shop.tests:aaaa dotnet-shop.tests",
+        "devcrew-test/shop-dotnet-old.tests:bbbb dotnet-old.tests",
+        "someone/else:1 dotnet-old.tests",
+      ].join(String.fromCharCode(10)),
+    });
+    const containers: FoundSuite = { ...dotnet, path: "Api.Tests/Api.Tests.csproj", services: ["docker"] };
+    const results = await buildBoxes({ db, spawner: docker.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [suiteOf(), containers] });
+    const removed = docker.calls.filter((c) => c[1] === "image" && c[2] === "rm").map((c) => c[3]);
+    assert.deepEqual(removed.filter((i) => !i!.startsWith("devcrew-test/shop-dotnet-shop.tests")), ["devcrew-test/shop-dotnet-old.tests:bbbb"], "only DevCrew's own image of a vanished suite");
+    assert.deepEqual(results.map((r) => r.suite), ["dotnet-shop.tests"], "no box for tests that start their own containers");
+  } finally {
+    rmSync(p.root, { recursive: true, force: true });
+  }
+});
+
+test("a .NET solution suite is built once, then each test project runs without building again, each into its own report", () => {
+  const solution = recipe("shop", { ...dotnet, path: "backend/Shop.slnx", projects: ["backend/tests/A.Tests/A.Tests.csproj", "backend/tests/B.Tests/B.Tests.csproj"] }, ["backend/Shop.slnx"]);
+  assert.equal(solution.key, "dotnet-backend");
+  assert.ok(solution.dockerfile.includes('dotnet restore "backend/Shop.slnx"'));
+  assert.ok(
+    solution.runScript.includes(
+      'dotnet build "backend/Shop.slnx"\nstatus=0\ndotnet test "backend/tests/A.Tests/A.Tests.csproj" --no-build --logger "trx;LogFileName=r1.trx"',
+    ),
+    solution.runScript,
+  );
+  assert.ok(
+    solution.runScript.includes('B.Tests.csproj" --no-build --logger "trx;LogFileName=r2.trx" --results-directory /work/.devcrew-results || status=1\nexit "$status"'),
+    solution.runScript,
+  );
+  assert.ok("why" in recipeFor("shop", { ...dotnet, path: "backend/Shop.slnx", projects: ["../evil.csproj"] }, FILES));
+});
+
+test("a suite that needs Postgres gets DevCrew's own database image first, built once from the official image (v5, E4)", async () => {
+  const p = makeProject();
+  try {
+    const database = { kind: "postgres" as const, version: "16", user: "postgres", password: "postgres", database: "shop_test" };
+    const { db } = fakeDb();
+    const docker = fakeDocker();
+    const [box] = await buildBoxes({ db, spawner: docker.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [{ ...suiteOf(), database }] });
+    assert.equal(box!.state, "ready");
+    assert.equal(docker.seen[0]!.dockerfile, "FROM postgres:16-alpine\n", "nothing added to the official image");
+    assert.deepEqual(docker.seen[0]!.files, ["Dockerfile"], "no project file goes into it");
+    const builds = docker.calls.filter((c) => c[1] === "build");
+    assert.deepEqual(builds[0]!.slice(0, 7), ["docker", "build", "--progress=plain", "--tag", "devcrew-test/service-postgres:16", "--label", "devcrew.service=postgres"]);
+    assert.equal(builds.length, 2, "then the box itself");
+
+    // Already there: not built again.
+    const again = fakeDocker({ inspect: 0 });
+    await buildBoxes({ db, spawner: again.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [{ ...suiteOf(), database }] });
+    assert.ok(!again.calls.some((c) => c[1] === "build"));
+
+    // It cannot be made: the box is not ready, and says why.
+    const broken = fakeDocker({ build: { code: 1, output: "pull access denied\n" } });
+    const [failed] = await buildBoxes({ db, spawner: broken.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [{ ...suiteOf(), database }] });
+    assert.equal(failed!.state, "failed");
+    assert.match(failed!.detail ?? "", /database its tests need could not be prepared.*pull access denied/);
+    assert.deepEqual(readdirSync(p.scratch).filter((n) => n.startsWith(BUILD_PREFIX)), []);
+  } finally {
+    rmSync(p.root, { recursive: true, force: true });
+  }
+});
+
+test("a Node box is ready once its packages volume is filled from the box itself, with no network; it goes with the box", async () => {
+  const p = makeProject();
+  try {
+    const { db } = fakeDb();
+    const node: FoundSuite = { ...karma, path: "shop.client" };
+    const docker = fakeDocker({ inspect: 0 });
+    const [box] = await buildBoxes({ db, spawner: docker.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [node] });
+    assert.equal(box!.state, "ready");
+    const volume = packagesVolume(box!.image);
+    assert.match(volume, /^devcrew-pkgs-shop-node-shop\.client-[a-f0-9]{16}$/);
+    const fill = docker.calls.find((c) => c[1] === "run")!;
+    assert.equal(fill[fill.indexOf("--network") + 1], "none");
+    assert.equal(fill[fill.indexOf("--mount") + 1], `type=volume,src=${volume},dst=/node_modules`, "Docker fills a new volume from the box's own packages");
+    assert.equal(fill.at(-1), "touch /node_modules/.devcrew-filled", "marked complete only after it is filled");
+
+    // Already there and complete: nothing is filled again. Cut off before its mark: emptied and filled again.
+    const there = fakeDocker({ inspect: 0, volume: 0 });
+    await buildBoxes({ db, spawner: there.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [node] });
+    assert.deepEqual(there.calls.filter((c) => c[1] === "run").map((c) => c.at(-1)), ["test -f /node_modules/.devcrew-filled"]);
+    const half = fakeDocker({ inspect: 0, volume: 0, filled: 1 });
+    await buildBoxes({ db, spawner: half.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [node] });
+    assert.ok(half.calls.some((c) => c[1] === "volume" && c[2] === "rm"));
+    assert.equal(half.calls.filter((c) => c[1] === "run").at(-1)!.at(-1), "touch /node_modules/.devcrew-filled");
+
+    // It cannot be filled: the box is not ready, and the half-filled volume is removed.
+    const broken = fakeDocker({ inspect: 0, fill: 1 });
+    const [failed] = await buildBoxes({ db, spawner: broken.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [node] });
+    assert.equal(failed!.state, "failed");
+    assert.match(failed!.detail ?? "", /packages could not be put in place/);
+    assert.deepEqual(broken.calls.at(-1), ["docker", "volume", "rm", "-f", volume]);
+
+    // A .NET box has no packages volume.
+    const dotnetOnly = fakeDocker({ inspect: 0 });
+    await buildBoxes({ db, spawner: dotnetOnly.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [suiteOf()] });
+    assert.ok(!dotnetOnly.calls.some((c) => c[1] === "volume" || c[1] === "run"));
   } finally {
     rmSync(p.root, { recursive: true, force: true });
   }

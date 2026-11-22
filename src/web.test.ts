@@ -270,6 +270,10 @@ before(async () => {
       },
       // DevCrew's copies of its pull requests' branches, in this test's own folder; "GitHub" is the local bare repository.
       prBranches: { dir: path.join(envDir, "pr-branches"), fetchUrl: (url) => (url === GITHUB_URL ? bare : url) },
+      // Stacked starting points (D11), in this test's own folder.
+      stacksDir: path.join(envDir, "stacks"),
+      // The screen's jobs, kept across restarts, in this test's own folder.
+      jobsDir: path.join(envDir, "jobs"),
     },
     [`127.0.0.1:${port}`],
   );
@@ -654,7 +658,9 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     if (/You are the implementer/.test(request.system)) {
       const n = /Goal: a is (\d)\./.exec(request.user)![1];
       calls.push(`implementer ${n}`);
-      return { ...usage, text: JSON.stringify({ edits: [{ file: "a.js", find: "= 1;", replace: `= ${n};` }], handoff: `Set a to ${n}.` }) };
+      // "a is 4" is built on spec-1's proposal (a = 2), so it only works when it really starts from it (D11).
+      const find = n === "4" ? "= 2;" : "= 1;";
+      return { ...usage, text: JSON.stringify({ edits: [{ file: "a.js", find, replace: `= ${n};` }], handoff: `Set a to ${n}.` }) };
     }
     calls.push("reviewer");
     return { ...usage, text: '{"findings": []}' };
@@ -669,6 +675,17 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     assert.equal(planned.plan.specs[0].spec.ticket, "Set a to 2, then to 3.", "the request as received");
     assert.deepEqual(calls, ["planner"]);
     assert.deepEqual(planned.activity.map((a: { text: string }) => a.text), ["Looked inside the top folder"], "the planner's looks, for the job page");
+
+    // 1b. The plan page's work (an edit, an answer, an approval) is kept with the plan, on disk, across restarts.
+    const planId = JSON.parse(started.text).id;
+    const keep = (body: unknown) => call("POST", `/api/plans/${planId}/state`, { origin, body });
+    const edited = { ...planned.plan.specs[0].spec, goal: "a is 2, said my way." };
+    assert.equal((await keep({ specs: [{ number: 1, spec: edited }], approved: { 1: { allowanceUsd: 3 } } })).status, 200);
+    const kept = JSON.parse(readFileSync(path.join(envDir, "jobs", `${planId}.json`), "utf8"));
+    assert.deepEqual([kept.plan.saved.specs[0].spec.goal, kept.plan.saved.approved], ["a is 2, said my way.", { 1: { allowanceUsd: 3 } }]);
+    assert.equal(JSON.parse((await call("GET", `/api/jobs/${planId}`)).text).plan.saved.specs[0].spec.goal, "a is 2, said my way.");
+    assert.equal((await keep({ specs: [{ number: 7, spec: edited }], approved: {} })).status, 400, "only this plan's specs");
+    assert.equal((await call("POST", `/api/plans/${planId}/state`, { body: { specs: [], approved: {} } })).status, 403, "only from its own page");
 
     // 2. A draft is refused; nothing runs until every spec sent is approved and valid.
     const run = (specs: unknown) => call("POST", "/api/plans/run", { origin, body: { project: "shop", base: "main", specs } });
@@ -703,6 +720,20 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     assert.ok(texts.includes("spec-9: The review is done: 0 must fix, 0 worth fixing, 0 minor."), texts.join(" | "));
     assert.ok(done.activity.find((a: { text: string; stage?: boolean }) => a.text === "spec-1: Putting the change in a copy of the project and running the code checks.").stage);
     assert.ok(Math.abs(done.spentSoFarUsd - done.spentUsd) < 1e-9, `${done.spentSoFarUsd} vs ${done.spentUsd}`);
+
+    // 4. A spec that builds on another runs as its own agent on that spec's proposal (D11), and says so; on its own
+    // its patch would not apply, so it cannot become a pull request until the one it builds on is merged.
+    const onTop = { name: "spec-2", spec: { ...other.spec, goal: "a is 4.", checks: [{ id: "is-4", file: "a.js", pattern: "= 4;", must: "match", why: "x" }] }, after: ["spec-1"] };
+    const chained = await waitForJob(JSON.parse((await run([approved, onTop])).text).id);
+    assert.equal(chained.state, "done", chained.message);
+    assert.deepEqual(chained.results.map((r: { name: string; status: string }) => [r.name, r.status]), [["spec-1", "ready"], ["spec-2", "ready"]]);
+    const second = JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(chained.results[1].proposalId)}`)).text);
+    assert.match(second.patch, /^-const a = 2;\n\+const a = 4;$/m, "built on spec-1's change, not on the base");
+    assert.deepEqual([second.stackedOn, second.applyCommand], [["spec-1"], null]);
+    assert.ok(chained.activity.some((a: { text: string }) => a.text === "STACK spec-2: on spec-1"));
+    const pr = await call("GET", `/api/proposals/${encodeURIComponent(chained.results[1].proposalId)}/pr`);
+    assert.equal(pr.status, 400);
+    assert.match(JSON.parse(pr.text).error, /built on the proposal of spec-1/);
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");

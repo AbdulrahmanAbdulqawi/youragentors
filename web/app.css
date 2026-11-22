@@ -516,6 +516,13 @@ code.inline {
 .bar { height: 4px; border-radius: 4px; background: var(--track); overflow: hidden; }
 .bar i { display: block; height: 4px; width: 35%; border-radius: 4px; background: var(--strong); animation: slide 1.4s ease-in-out infinite alternate; }
 @keyframes slide { from { margin-left: 0; } to { margin-left: 65%; } }
+/* A bar that knows how far it is: filled to its share, moving smoothly between polls. */
+.bar.known i { animation: none; width: 0; margin-left: 0; background: var(--strong); transition: width 1.2s linear; }
+.progress-block { display: flex; flex-direction: column; gap: 8px; }
+.progress-line { margin: 0; }
+.box-progress { display: inline-flex; flex-direction: column; gap: 4px; min-width: 200px; vertical-align: middle; }
+.boxes-progress { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; max-width: 420px; }
+.boxes-progress p { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .bar i { animation: none; width: 100%; opacity: 0.5; } }
 
 /* ---------------------------------------------------------------- settings and lists */
@@ -707,3 +714,34 @@ code.inline.cmd { display: block; padding: 10px 12px; border: 1px solid var(--li
 .activity .at { flex: 0 0 auto; font-family: var(--mono); font-size: 12px; color: var(--faint); min-width: 40px; }
 .activity .what { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 .activity li.stage .what { color: var(--text); font-weight: 600; }
+
+/* Where a job is in the whole journey: a vertical timeline beside the progress bar. */
+.timeline { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; }
+.tl { position: relative; display: grid; grid-template-columns: 18px 1fr; gap: 10px; padding: 0 0 14px; }
+.tl:last-child { padding-bottom: 0; }
+.tl::before { content: ""; position: absolute; left: 8px; top: 16px; bottom: -2px; width: 2px; background: var(--line-2); }
+.tl:last-child::before { display: none; }
+.tl.done::before { background: var(--strong); }
+.tl-dot { width: 14px; height: 14px; margin-top: 3px; border-radius: 50%; border: 2px solid var(--line-3); background: var(--surface, transparent); box-sizing: border-box; }
+.tl.done .tl-dot { background: var(--strong); border-color: var(--strong); }
+.tl.running .tl-dot { border-color: var(--strong); box-shadow: 0 0 0 4px var(--track); }
+.tl.next .tl-dot { border-color: var(--strong); }
+.tl-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tl-label { font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.tl.done .tl-label { color: var(--text-2); }
+.tl.running .tl-label, .tl.next .tl-label { color: var(--text); font-weight: 600; }
+.tl-time { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+/* Questions only the person can answer, before a spec runs. */
+.decisions { gap: 14px; }
+.decision { border: 1px solid var(--line-2); border-radius: 12px; padding: 14px 16px; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.decision legend { padding: 0 6px; margin-left: -6px; }
+.decision .options { display: flex; flex-direction: column; gap: 6px; }
+.decision .option { display: flex; align-items: center; gap: 10px; cursor: pointer; min-height: 32px; }
+.decision .option input[type="radio"] { flex: 0 0 auto; width: 18px; height: 18px; accent-color: var(--strong); }
+.decision .option.own .own-answer { flex: 1 1 auto; min-width: 0; }
+.decide-note { margin: 0; }
+/* A plan run's agents: one row per spec, each its own agent (decision D11). */
+.agents { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.agent { border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 4px; }
+.agent p { margin: 0; }
+.agent-last { overflow-wrap: anywhere; }

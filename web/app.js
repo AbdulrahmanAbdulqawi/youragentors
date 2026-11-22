@@ -339,6 +339,137 @@ async function startView() {
 
 // ---------------------------------------------------------------- waiting
 
+/** A length of time for a person: "40 seconds", "3 min", "1 h 5 min". */
+function duration(ms) {
+  // Under 5 seconds is said as such: the code checks take one second, not "5 seconds".
+  if (ms < 5000) return "under 5 seconds";
+  if (ms < 60000) return `${Math.round(ms / 5000) * 5} seconds`;
+  const min = Math.round(ms / 60000);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+/**
+ * A progress bar: filled to `fraction` when it is known, else the moving bar that only says "working". Its width is
+ * set through the style object: the page's policy blocks style attributes.
+ */
+function progressBar(fraction, label) {
+  const fill = h("i", {});
+  const known = typeof fraction === "number";
+  if (known) fill.style.width = `${Math.round(Math.max(0.02, Math.min(1, fraction)) * 100)}%`;
+  return h("div", known
+    ? { class: "bar known", role: "progressbar", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(fraction * 100) }
+    : { class: "bar", role: "img", "aria-label": label }, fill);
+}
+
+/**
+ * How far a job has got (src/progress.ts): a bar, one line on the step it is on and the time left, and its steps.
+ * Estimates come from how long the same steps took before; with no history the bar says so instead of guessing.
+ */
+function progressBlock(job) {
+  const p = job.progress;
+  if (!p) return [progressBar(null, "In progress")];
+  const elapsed = Date.now() - Date.parse(job.startedAt);
+  // A scan counts what it has read: a real count, and the time left from how fast it has gone so far.
+  if (p.count && p.count.total > 0) {
+    const share = p.count.done / p.count.total;
+    const left = p.count.done > 0 ? (elapsed / p.count.done) * (p.count.total - p.count.done) : null;
+    return [
+      progressBar(share, "Reading the project"),
+      h("p", { class: "small muted progress-line" },
+        `Read ${p.count.done.toLocaleString()} of ${p.count.total.toLocaleString()} pieces of the project`,
+        left !== null && p.count.done < p.count.total ? ` · ${timeLeft(left)}` : ""),
+    ];
+  }
+  const current = p.steps.findIndex((s) => s.state === "running");
+  const at = current === -1 ? p.steps.filter((s) => s.state === "done").length : current + 1;
+  const step = p.steps[current];
+  const line = [
+    p.steps.length > 1 ? `Step ${Math.min(at, p.steps.length)} of ${p.steps.length}` : "",
+    step ? step.label : "",
+    p.slow ? "taking longer than usual" : p.leftMs !== null ? timeLeft(p.leftMs) : "no estimate yet: DevCrew has not timed this before",
+  ].filter(Boolean).join(" · ");
+  return [progressBar(p.fraction, line), h("p", { class: "small muted progress-line" }, line)];
+}
+
+/**
+ * The whole journey a job is part of, as a timeline: what came before (done), the steps of this job with their
+ * times, and what comes after it (you, or the next job). So the page always says where things are: planning,
+ * writing, review or tests.
+ */
+const JOURNEY = {
+  spec: { before: ["You wrote the ticket"], after: ["You check and approve the spec", "The implementer writes the change", "Code checks and review", "The proposal is ready for you"] },
+  plan: { before: ["You wrote the request"], after: ["You check and approve each spec", "Each approved spec is implemented and reviewed", "The proposals are ready for you"] },
+  implement: { before: ["You wrote the ticket", "The spec was drafted", "You approved the spec"], after: ["The proposal is ready for you"] },
+  "plan-run": { before: ["You approved the specs"], after: ["The proposals are ready for you"] },
+  review: { before: ["You picked the change"], after: ["You decide on each problem"] },
+  refresh: { before: [], after: ["Test boxes are built, one per suite (see Projects)"] },
+  pr: { before: ["You typed yes"], after: ["You review it on GitHub and merge it yourself"] },
+};
+
+function timeline(job) {
+  const journey = JOURNEY[job.kind] ?? { before: [], after: [] };
+  const steps = job.progress?.steps ?? [];
+  const ended = job.state !== "running";
+  const item = (state, label, time) =>
+    h("li", { class: `tl ${state}` },
+      h("span", { class: "tl-dot", "aria-hidden": "true" }),
+      h("span", { class: "tl-text" },
+        h("span", { class: "tl-label" }, label),
+        time && h("span", { class: "tl-time" }, time)),
+      h("span", { class: "sr-only" }, state === "done" ? " (done)" : state === "running" ? " (now)" : " (to come)"));
+  return h("ol", { class: "timeline", "aria-label": "Where this is" },
+    journey.before.map((label) => item("done", label)),
+    steps.map((s) => item(s.state,
+      s.label,
+      s.state === "done" ? duration(s.ms)
+        : s.state === "running" ? `now · ${duration(s.ms)}${s.expectedMs ? ` of ${about(s.expectedMs)}` : ""}`
+          : s.expectedMs ? about(s.expectedMs) : "not timed yet")),
+    journey.after.map((label, i) => item(ended && i === 0 && job.state === "done" ? "next" : "waiting", label)));
+}
+
+/**
+ * A plan run's agents, one row each: every approved spec is its own agent (decision D11). From the activity lines,
+ * which carry their spec's name: what each is on now, and its last look or edit. Waiting ones say what they wait for.
+ */
+function agentsBlock(job) {
+  const agents = new Map();
+  for (const line of job.activity ?? []) {
+    const m = /^(spec-\d+(?:\.json)?): (.*)$/.exec(line.text);
+    if (m) {
+      const a = agents.get(m[1]) ?? { stage: "", last: "", at: line.at };
+      if (line.stage) a.stage = m[2];
+      a.last = m[2];
+      a.at = line.at;
+      agents.set(m[1], a);
+    }
+    // The runner's own lines: a spec stacked on others, done, or skipped.
+    const r = /^(START|STACK|DONE|SKIPPED|ERROR) (spec-\d+(?:\.json)?): (.*)$/.exec(line.text);
+    if (r) {
+      const a = agents.get(r[2]) ?? { stage: "", last: "", at: line.at };
+      a.state = r[1];
+      if (r[1] === "STACK") a.stacked = r[3];
+      if (r[1] !== "START" && r[1] !== "STACK") a.last = r[3];
+      agents.set(r[2], a);
+    }
+  }
+  if (agents.size === 0) return false;
+  const label = { START: "Working", STACK: "Working", DONE: "Done", SKIPPED: "Skipped", ERROR: "Did not finish" };
+  return h("div", { class: "agents" },
+    h("div", { class: "caps" }, "Agents"),
+    [...agents].map(([name, a]) =>
+      h("div", { class: "agent" },
+        h("div", { class: "row between" },
+          h("strong", {}, name.replace(/\.json$/, "")),
+          h("span", { class: `tag ${a.state === "DONE" ? "ok" : a.state === "SKIPPED" || a.state === "ERROR" ? "warn" : ""}` }, label[a.state] ?? "Working")),
+        a.stacked && h("p", { class: "small muted" }, a.stacked.replace(/^on /, "Built on ")),
+        a.stage && a.state !== "DONE" && h("p", { class: "small" }, a.stage),
+        h("p", { class: "small muted agent-last" }, a.last))));
+}
+
+/** The time left, said naturally: "almost done" under 5 seconds, else "about 3 min left". */
+const about = (ms) => (ms < 5000 ? "under 5 seconds" : `about ${duration(ms)}`);
+const timeLeft = (ms) => (ms < 5000 ? "almost done" : `about ${duration(ms)} left`);
+
 /** Minutes and seconds since the job started: "2:05". */
 const sinceStart = (startedAt, at) => {
   const s = Math.max(0, Math.round((Date.parse(at) - Date.parse(startedAt)) / 1000));
@@ -349,6 +480,7 @@ async function jobView(id) {
   const message = h("p", { class: "body" }, "");
   const title = h("h2", { class: "title" }, "Working…");
   const extra = h("div", {});
+  const progress = h("div", { class: "progress-block" }, progressBar(null, "In progress"));
   // What it is doing, as it goes: each stage and each look or edit, newest last.
   const spentLine = h("span", { class: "mono" }, "");
   const activity = h("ol", { class: "activity", "aria-live": "polite", "aria-label": "What it is doing" });
@@ -361,7 +493,8 @@ async function jobView(id) {
     if (typeof job.spentSoFarUsd === "number") spentLine.textContent = `${money(job.spentSoFarUsd)} so far`;
     if (lines.length === 0) {
       // Before the first look or edit the model is thinking, which can take half a minute: show a clock, not a still page.
-      if (job.state !== "running") return;
+      // Only for a model's work: a scan has no steps to show, and nothing is "thinking".
+      if (job.state !== "running" || !["spec", "plan", "implement", "plan-run"].includes(job.kind)) return;
       activityCard.hidden = false;
       fill(activity, h("li", {},
         h("span", { class: "at" }, sinceStart(job.startedAt, new Date().toISOString())),
@@ -385,10 +518,13 @@ async function jobView(id) {
     shown = lines.length;
     if (atBottom) activity.scrollTop = activity.scrollHeight;
   };
+  // Beside the bar: where this job is in the whole journey, from the ticket to the proposal.
+  const journeyCard = h("div", { class: "card", hidden: true });
   const side = h("section", { class: "side stack" },
-    h("div", { class: "card" }, h("h1", { class: "display" }, "One moment."), h("p", { class: "lede" }, "You can leave this page; the work carries on.")));
+    h("div", { class: "card" }, h("h1", { class: "display" }, "One moment."), h("p", { class: "lede" }, "You can leave this page; the work carries on.")),
+    journeyCard);
   const main = h("section", { class: "main" },
-    h("div", { class: "card big" }, title, message, h("div", { class: "bar", role: "img", "aria-label": "In progress" }, h("i", {})), extra),
+    h("div", { class: "card big" }, title, message, progress, extra),
     activityCard);
 
   async function poll() {
@@ -410,9 +546,13 @@ async function jobView(id) {
                 : `Reading ${job.project}.`;
     message.textContent = job.message;
     showActivity(job);
+    // The bar, the step it is on and the time left; drawn again on every poll.
+    fill(progress, job.state === "running" ? [progressBlock(job), job.kind === "plan-run" && agentsBlock(job)] : []);
+    journeyCard.hidden = false;
+    fill(journeyCard, h("div", { class: "caps" }, "Where this is"), timeline(job));
     if (job.state === "running") return void setTimeout(poll, 1500);
     if (job.kind === "pr") {
-      main.querySelector(".bar")?.remove();
+      fill(progress);
       const back = h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(job.proposalId ?? "")}` }, "Back to the proposal");
       if (job.state === "done") {
         title.textContent = "The draft pull request is open.";
@@ -432,7 +572,7 @@ async function jobView(id) {
     if (job.state === "done" && job.kind === "implement" && job.proposalId) return void (location.hash = `#/proposal/${encodeURIComponent(job.proposalId)}`);
     if (job.state === "done") return void (location.hash = "#/projects");
     title.textContent = "That did not work.";
-    main.querySelector(".bar")?.remove();
+    fill(progress);
     fill(extra, h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back"));
   }
   poll();
@@ -452,7 +592,7 @@ async function decideView(id, wanted) {
   const main = h("section", { class: "main" });
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
-      h("div", { class: "kicker" }, `${review.project} · ${review.head}`),
+      h("div", { class: "kicker" }, `${review.project} · ${reviewName(review)}`),
       h("h1", { class: "display" }, headline(review)),
       h("p", { class: "lede" }, `The review took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`)),
     h("div", { class: "card" }, reviewerRows(review)),
@@ -553,7 +693,7 @@ async function doneView(id, loaded) {
       h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(review.durationMs)))),
     !review.ok && h("div", { class: "notice bad" }, "A reviewer did not finish, so this review is incomplete."));
   const main = h("section", { class: "main" },
-    h("div", { class: "kicker" }, `${review.project} · ${review.head}`),
+    h("div", { class: "kicker" }, `${review.project} · ${reviewName(review)}`),
     h("div", { class: "card big" },
       h("div", {},
         h("h1", { class: "display" }, all.length === 0 ? headline(review) : open === 0 ? "All decided." : `${open} still to decide.`),
@@ -589,8 +729,8 @@ async function doneView(id, loaded) {
 function testBlock(t) {
   return [
     h("div", { class: "row" },
-      h("span", { class: `state ${t.verdict === "not run" ? "" : t.ok ? "good" : "bad"}` }, TEST_VERDICT[t.verdict] ?? t.verdict),
-      t.command && h("span", { class: "small muted" }, h("code", { class: "inline" }, t.command.join(" ")), " in ", h("code", { class: "inline" }, t.image))),
+      h("span", { class: `state ${t.verdict === "not run" ? "" : t.verdict === "run yourself" ? "warn" : t.ok ? "good" : t.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[t.verdict] ?? t.verdict),
+      t.command && t.image && h("span", { class: "small muted" }, h("code", { class: "inline" }, t.command.join(" ")), " in ", h("code", { class: "inline" }, t.image))),
     h("p", { class: "body" }, t.summary),
     t.base && t.proposal && h("div", { class: "facts" },
       h("div", {}, h("div", { class: "k" }, "Before the change"), h("div", { class: "v" }, testLine(t.base))),
@@ -604,10 +744,37 @@ function testBlock(t) {
 function boxState(box, building) {
   if (!box) return h("span", { class: "state" }, building ? "Box waiting to be built" : "No box yet: refresh to build it");
   // Built from an older DevCrew recipe: not used for tests until a refresh rebuilds it.
-  if (box.state === "ready" && box.outdated) return h("span", { class: "state warn" }, "Box out of date: DevCrew's recipe changed, refresh to rebuild it");
+  if (box.state === "ready" && box.outdated) {
+    return h("span", { class: "state warn" }, building ? "Box out of date: waiting its turn to be rebuilt" : "Box out of date: DevCrew's recipe changed, refresh to rebuild it");
+  }
   if (box.state === "ready") return h("span", { class: "state good" }, `Box ready${box.durationMs ? ` · built in ${seconds(box.durationMs)}` : ""}`);
-  if (box.state === "building") return h("span", { class: "state warn" }, box.interrupted ? "Box build was cut off: refresh to build it" : "Building its box…");
+  if (box.state === "building" && !box.interrupted && box.expectedMs) {
+    // How long this build has run, against what a build like it took before.
+    const ran = Date.now() - Date.parse(box.updatedAt);
+    const label = ran > box.expectedMs ? "Building its box: taking longer than usual" : `Building its box · ${timeLeft(box.expectedMs - ran)}`;
+    return h("span", { class: "box-progress" }, h("span", { class: "state warn" }, label), progressBar(Math.min(0.95, ran / box.expectedMs), label));
+  }
+  if (box.state === "building") return h("span", { class: "state warn" }, box.interrupted ? "Box build was cut off: refresh to build it" : "Building its box… (no estimate yet: no box like it was built before)");
   return h("span", { class: "state bad" }, "Box failed");
+}
+
+/**
+ * The boxes of a project being built one after another: how many are done, and about how long the rest will take,
+ * from how long boxes like them took before. Without that history for one of them, no time is given.
+ */
+function boxesProgress(found) {
+  // Suites whose tests start their own containers get no box, so they are not counted.
+  const suites = found.filter((s) => !s.services?.includes("docker"));
+  const done = suites.filter((s) => s.box && s.box.state !== "building" && !s.box.outdated).length;
+  let left = 0;
+  let known = true;
+  for (const s of suites) {
+    if (s.box && s.box.state !== "building" && !s.box.outdated) continue;
+    if (!s.buildMs) known = false;
+    else left += s.box?.state === "building" ? Math.max(0, s.buildMs - (Date.now() - Date.parse(s.box.updatedAt))) : s.buildMs;
+  }
+  const label = done === suites.length ? `Test boxes: all ${suites.length} built` : `Test boxes: ${done} of ${suites.length} built${known ? ` · ${timeLeft(left)}` : ""}`;
+  return h("div", { class: "boxes-progress" }, progressBar(done / suites.length, label), h("p", { class: "small muted" }, label));
 }
 
 /** A project's test setup: shown, set or cleared. The command is typed by the person, never read from the project. */
@@ -622,11 +789,14 @@ function testsRow(p) {
     ? h("p", { class: "small muted" }, "Not looked for yet: refresh the project to find its tests.")
     : h("div", { class: "found-box" },
       h("p", { class: "small muted" }, p.found.suites.length === 0 ? "No tests found when last scanned." : "Found when last scanned:"),
+      building && boxesProgress(p.found.suites),
       (p.found.suites.length > 0 || p.found.notes.length > 0) && h("ul", { class: "found" },
         p.found.suites.map((s) => h("li", {},
           h("span", {}, s.text),
           " ",
-          boxState(s.box, building),
+          s.services?.includes("docker")
+            ? h("span", { class: "state warn" }, "Not run in the box: its tests start their own containers")
+            : boxState(s.box, building),
           s.box?.state === "failed" && s.box.detail && h("details", {}, h("summary", { class: "linkbtn" }, "Why the box failed (the end of its log)"), h("pre", { class: "code" }, s.box.detail)))),
         p.found.notes.map((n) => h("li", { class: "note" }, `Left out: ${n}`))));
   const show = () => fill(box,
@@ -714,6 +884,13 @@ async function projectsView() {
       h("div", { class: "kicker" }, p.root));
   });
 
+  // While boxes are building, the page draws itself again every 15 seconds so their bars move; not while the person
+  // is typing a folder in, which a redraw would wipe.
+  if (projects.some((p) => p.boxesBuilding || p.found?.suites.some((s) => s.box?.state === "building" && !s.box.interrupted))) {
+    setTimeout(() => {
+      if (location.hash === "#/projects" && !document.getElementById("p-path")?.value) route();
+    }, 15000);
+  }
   return [side, h("section", { class: "main" },
     busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, `DevCrew is busy with ${busy.project}. See progress.`)),
     error,
@@ -1216,7 +1393,7 @@ function showEditor(state) {
   editorView(state).then((content) => fill(view, ...content));
 }
 
-async function editorView({ project, base, spec, notes, removed, onApprove, backTo }) {
+async function editorView({ project, base, spec, notes, removed, onApprove, onDraft, backTo }) {
   const title = h("input", { id: "e-title", type: "text", maxlength: 72, value: spec.title ?? "", placeholder: "Reject a blank team member name" });
   const goal = h("textarea", { id: "e-goal", rows: 3 }, spec.goal);
   const files = h("textarea", { id: "e-files", rows: 3, spellcheck: "false", class: "mono" }, spec.files.join("\n"));
@@ -1244,6 +1421,50 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
     checks.append(card);
     return n;
   }
+  // Questions the spec writer or planner could not settle: each needs the person's answer before the spec can run.
+  // An option, or their own words. The server refuses a spec with an open one too (spec.ts), not only this button.
+  const answers = (spec.decisions ?? []).map((d) => ({ ...d, answer: d.answer ?? "" }));
+  const decisionsCard = h("div", { class: "card big decisions" });
+  const open = () => answers.filter((d) => !d.answer.trim()).length;
+  function drawDecisions() {
+    if (answers.length === 0) return void (decisionsCard.hidden = true);
+    fill(decisionsCard,
+      h("h2", { class: "title" }, "Decide first"),
+      h("p", { class: "body" }, `The ${answers.length === 1 ? "draft has a question" : `draft has ${answers.length} questions`} only you can answer. Pick an answer or write your own; the implementer builds what you decide.`),
+      answers.map((d, i) => {
+        const name = `dq-${i}`;
+        const own = h("input", { type: "text", class: "own-answer", maxlength: 2000, placeholder: "Your own answer", "aria-label": `Your own answer to: ${d.question}` });
+        const listed = (d.options ?? []).includes(d.answer);
+        if (d.answer && !listed) own.value = d.answer;
+        const choose = (value) => {
+          d.answer = value;
+          changed();
+          markOpen();
+        };
+        own.addEventListener("input", () => {
+          const radio = decisionsCard.querySelector(`#${name}-own`);
+          if (radio) radio.checked = true;
+          choose(own.value.trim());
+        });
+        return h("fieldset", { class: "decision" },
+          h("legend", {}, h("span", { class: "strong" }, `${i + 1}. ${d.question}`)),
+          d.why && h("p", { class: "small muted" }, d.why),
+          h("div", { class: "options" },
+            (d.options ?? []).map((option, j) =>
+              h("label", { class: "option" },
+                h("input", { type: "radio", name, value: option, checked: d.answer === option, onchange: () => choose(option) }),
+                h("span", {}, option))),
+            h("label", { class: "option own" },
+              h("input", { type: "radio", name, id: `${name}-own`, checked: Boolean(d.answer) && !listed, onchange: () => { own.focus(); choose(own.value.trim()); } }),
+              own)));
+      }));
+  }
+  const openNote = h("span", { class: "small muted", role: "status" });
+  function markOpen() {
+    const left = open();
+    approve.disabled = left > 0;
+    openNote.textContent = left > 0 ? `Answer ${left === 1 ? "the open question" : `the ${left} open questions`} above first.` : "";
+  }
   const current = () => ({
     ticket: spec.ticket,
     ...(title.value.trim() ? { title: title.value.trim() } : {}),
@@ -1251,9 +1472,18 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
     files: lines(files),
     checks: [...checks.children].map((card) => Object.fromEntries([...card.querySelectorAll("[data-k]")].map((el) => [el.dataset.k, el.value.trim()]))),
     forYou: lines(forYou),
+    ...(answers.length > 0
+      ? { decisions: answers.map((d) => ({ question: d.question, ...(d.why ? { why: d.why } : {}), ...(d.options ? { options: d.options } : {}), answer: d.answer.trim() })) }
+      : {}),
   });
+  // In a plan, each edit or answer is handed on a moment after the typing stops, to be kept on the server.
+  let draftTimer;
   function changed() {
     fill(plan);
+    if (onDraft) {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(() => onDraft(current()), 800);
+    }
   }
   for (const c of spec.checks) checkCard(c);
   for (const el of [title, goal, files, forYou]) el.addEventListener("input", changed);
@@ -1291,8 +1521,10 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
     } catch (error) {
       fill(plan, h("div", { class: "notice bad", role: "alert" }, error.message.split("\n").map((l) => h("div", {}, l))));
     }
-    approve.disabled = false;
+    markOpen();
   });
+  drawDecisions();
+  markOpen();
 
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
@@ -1304,7 +1536,9 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
     h("p", { class: "note small muted" }, "Approving takes the draft mark off. Nothing runs until you press Run."));
 
   return [side, h("section", { class: "main" },
-    backTo && h("div", {}, h("a", { class: "linkbtn", href: backTo }, "Back to the plan")),
+    // The spec is drawn over the plan's own address, so the link must draw the plan again: following it changes nothing.
+    backTo && h("div", {}, h("a", { class: "linkbtn", href: backTo, onclick: (event) => { if (location.hash === backTo) { event.preventDefault(); route(); } } }, "Back to the plan")),
+    decisionsCard,
     h("div", { class: "card big" },
       h("h2", { class: "title" }, "The spec"),
       h("div", { class: "form wide" },
@@ -1316,7 +1550,7 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
           h("div", {}, h("button", { class: "btn add", type: "button", onclick: () => { checkCard(); changed(); } }, "Add a check"))),
         h("div", { class: "field" }, h("label", { for: "e-foryou" }, "For you to check by hand afterwards, one per line"), forYou))),
     plan,
-    h("div", { class: "row" }, approve))];
+    h("div", { class: "row" }, approve, openNote))];
 }
 
 /** Plans being edited on this page: the specs as edited so far and which are approved, by plan job. */
@@ -1327,10 +1561,25 @@ async function planView(jobId) {
   const job = await api(`/api/jobs/${jobId}`);
   if (job.kind !== "plan" || !job.plan) throw new Error("This plan is no longer here. Split the request again from Implement.");
   const { project, base, notes, shared } = job.plan;
-  if (!plans.has(jobId)) plans.set(jobId, { specs: job.plan.specs.map((s) => ({ ...s })), approved: new Map() });
+  // The person's work so far comes back from the server, where the plan page keeps it: a reload or a restart of
+  // DevCrew loses no edit, answer or approval.
+  if (!plans.has(jobId)) {
+    const saved = job.plan.saved;
+    const edited = new Map((saved?.specs ?? []).map((s) => [s.number, s.spec]));
+    plans.set(jobId, {
+      specs: job.plan.specs.map((s) => ({ ...s, spec: edited.get(s.number) ?? s.spec })),
+      approved: new Map(Object.entries(saved?.approved ?? {}).map(([n, cost]) => [Number(n), cost])),
+    });
+  }
   const state = plans.get(jobId);
   const here = `#/implement/plan/${jobId}`;
   const status = h("div", { role: "status" });
+  /** Sends the plan page's state to the server, which keeps it with the plan on disk. A failure is said. */
+  const keep = () =>
+    api(`/api/plans/${jobId}/state`, {
+      specs: state.specs.map((s) => ({ number: s.number, spec: s.spec })),
+      approved: Object.fromEntries(state.approved),
+    }).catch((error) => fill(status, h("div", { class: "notice bad", role: "alert" }, `Your changes to the plan could not be kept: ${error.message}`)));
 
   const card = (s) => {
     const approved = state.approved.get(s.number);
@@ -1339,23 +1588,34 @@ async function planView(jobId) {
     edit.addEventListener("click", () =>
       showEditor({
         project, base, spec: s.spec, notes: "", removed: s.removed, backTo: here,
-        onApprove: (spec, cost) => {
+        // Every edit and answer is kept as it is made, approved or not.
+        onDraft: (spec) => {
+          s.spec = spec;
+          keep();
+        },
+        onApprove: async (spec, cost) => {
           s.spec = spec;
           state.approved.set(s.number, cost);
+          await keep();
           location.hash === here ? route() : (location.hash = here);
         },
       }));
-    const unapprove = approved && h("button", { class: "linkbtn", type: "button", onclick: () => { state.approved.delete(s.number); route(); } }, "Take the approval back");
+    const unapprove = approved && h("button", { class: "linkbtn", type: "button", onclick: async () => { state.approved.delete(s.number); await keep(); route(); } }, "Take the approval back");
     return h("div", { class: waits ? "card spec-card waits" : "card spec-card" },
       h("div", { class: "row between" },
         h("strong", {}, `${s.number}. ${s.spec.title ?? s.spec.goal}`),
-        h("span", { class: `tag ${approved ? "ok" : waits ? "warn" : ""}` }, approved ? "Approved" : waits ? `Waits for spec ${s.after.join(", ")}` : "Draft")),
+        h("span", { class: `tag ${approved ? "ok" : ""}` }, approved ? "Approved" : waits ? `Builds on spec ${s.after.join(", ")}` : "Draft")),
       h("p", { class: "body" }, s.spec.goal),
+      // Questions only the person can answer: shown on the card, so none is missed before approving.
+      (s.spec.decisions ?? []).some((d) => !d.answer) &&
+        h("p", { class: "notice decide-note" },
+          `${plural((s.spec.decisions ?? []).filter((d) => !d.answer).length, "question")} for you to decide: `,
+          (s.spec.decisions ?? []).filter((d) => !d.answer).map((d) => d.question).join(" · ")),
       h("p", { class: "small mono muted" }, s.spec.files.join(" · ")),
       s.removed.length > 0 && h("p", { class: "small muted" }, "DevCrew removed: ", s.removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
-      waits
-        ? h("p", { class: "small muted" }, `Every proposal starts from ${base}, so this one runs after spec ${s.after.join(", ")} is merged: split the request again then, or write it as its own change.`)
-        : h("div", { class: "row" }, edit, unapprove),
+      // Its own agent, started when the specs it builds on are done and ready, from their proposals (decision D11).
+      waits && h("p", { class: "small muted" }, `Runs after spec ${s.after.join(", ")}, as its own agent, starting from ${s.after.length === 1 ? "that spec's proposal" : "their proposals"}. If ${s.after.length === 1 ? "it does" : "one does"} not end ready, this one is skipped.`),
+      h("div", { class: "row" }, edit, unapprove),
       approved && h("p", { class: "small muted" }, `Costs at most ${money(approved.allowanceUsd)} on its own.`));
   };
 
@@ -1365,7 +1625,12 @@ async function planView(jobId) {
   run.addEventListener("click", async () => {
     run.disabled = true;
     try {
-      const started = await api("/api/plans/run", { project, base, specs: ready.map((s) => ({ name: `spec-${s.number}`, spec: s.spec })) });
+      const started = await api("/api/plans/run", {
+        project,
+        base,
+        // Each spec with the specs it builds on: the server runs them in waves, each on its parents' proposals.
+        specs: ready.map((s) => ({ name: `spec-${s.number}`, spec: s.spec, after: s.after.map((n) => `spec-${n}`) })),
+      });
       location.hash = `#/job/${started.id}`;
     } catch (error) {
       fill(status, h("div", { class: "notice bad", role: "alert" }, error.message.split("\n").map((l) => h("div", {}, l))));
@@ -1381,12 +1646,17 @@ async function planView(jobId) {
     notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the planner"), h("div", { class: "v notes" }, withCode(notes))),
     shared.length > 0 && h("div", { class: "notice" }, "Specs that allow the same file cannot both be merged cleanly: ",
       shared.map((x) => `${x.entry} (specs ${x.specs.join(", ")})`).join("; ")),
-    h("p", { class: "note small muted" }, "Approved specs run two at a time, under your per-plan limit. Nothing is applied to your project."));
+    h("p", { class: "note small muted" }, "Each approved spec runs as its own agent, two at a time, under your per-plan limit. A spec that builds on others waits for them and starts from their proposals. Nothing is applied to your project."));
   return [side, h("section", { class: "main" },
     h("h2", { class: "title" }, plural(state.specs.length, "spec")),
     h("div", { class: "field" }, h("span", { class: "label" }, "The request, as received"), h("p", { class: "quote" }, state.specs[0]?.spec.ticket ?? "")),
     ...state.specs.map(card),
     status,
+    // A spec whose parent is not approved would only be skipped: said before anything is spent.
+    (() => {
+      const orphans = ready.filter((s) => s.after.some((n) => !state.approved.has(n)));
+      return orphans.length > 0 && h("div", { class: "notice" }, orphans.map((s) => `Spec ${s.number} builds on spec ${s.after.filter((n) => !state.approved.has(n)).join(", ")}, which is not approved: it will be skipped.`).join(" "));
+    })(),
     h("div", { class: "row" }, run))];
 }
 
@@ -1429,6 +1699,7 @@ const TEST_VERDICT = {
   "timed out": "Timed out",
   flaky: "Flaky",
   "could not run": "Could not run",
+  "run yourself": "Run these yourself",
   "not run": "Not run",
 };
 const testLine = (run) => run.timedOut ? "timed out"
@@ -1519,10 +1790,14 @@ async function proposalView(id) {
       // Several suites (v5, E3): the combined verdict, then each suite on its own; one suite reads as before.
       p.tests.suites && p.tests.suites.length > 1
         ? [
-            h("div", { class: "row" }, h("span", { class: `state ${p.tests.ok ? "good" : "bad"}` }, TEST_VERDICT[p.tests.verdict] ?? p.tests.verdict)),
-            h("p", { class: "body" }, p.tests.ok
+            h("div", { class: "row" }, h("span", { class: `state ${p.tests.verdict === "run yourself" ? "warn" : p.tests.ok ? "good" : p.tests.suites.every((s) => s.ok || s.verdict === "could not run") ? "warn" : "bad"}` }, TEST_VERDICT[p.tests.verdict] ?? p.tests.verdict)),
+            h("p", { class: "body" }, p.tests.verdict === "run yourself"
+              ? `${p.tests.suites.filter((s) => s.verdict !== "run yourself").length} of ${p.tests.suites.length} test suites pass with the change. DevCrew cannot run the others: run them yourself before merging.`
+              : p.tests.ok
               ? `All ${p.tests.suites.length} test suites pass with the change, or fail only where they already failed.`
-              : `${p.tests.suites.filter((s) => !s.ok).length} of ${p.tests.suites.length} test suites are not passing.`),
+              : p.tests.suites.every((s) => s.ok || s.verdict === "could not run")
+                ? `${p.tests.suites.filter((s) => s.ok).length} of ${p.tests.suites.length} test suites pass with the change; ${p.tests.suites.filter((s) => !s.ok).length} could not run in the test box. Nothing failed.`
+                : `${p.tests.suites.filter((s) => !s.ok).length} of ${p.tests.suites.length} test suites are not passing.`),
             p.tests.suites.map((s) => h("div", { class: "suite" }, h("h3", { class: "card-title" }, s.suite), testBlock(s))),
           ]
         : testBlock(p.tests)),

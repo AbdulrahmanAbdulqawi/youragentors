@@ -264,3 +264,18 @@ test("the spec writer gets tools up to its ceiling when the money covers one rou
   assert.equal(prepared.plan.toolCalls, SPEC_WRITER_TOOL_CALLS);
   assert.ok(prepared.plan.firstTurnUsd <= prepared.plan.allowanceUsd);
 });
+
+test("a drafted question is always left open for the person, whatever answer the model wrote", () => {
+  const reply = JSON.stringify({
+    spec: {
+      goal: "Connect a number.",
+      files: ["src/a.js"],
+      checks: [{ id: "c", file: "src/a.js", pattern: "x", must: "match", why: "w" }],
+      decisions: [{ question: "Look the ID up, or ask for it?", options: ["Look it up", "Ask"], answer: "Look it up" }],
+    },
+    notes: "",
+  });
+  const draft = parseDraft(reply, "Connect WhatsApp.");
+  assert.deepEqual(draft.spec.decisions, [{ question: "Look the ID up, or ask for it?", options: ["Look it up", "Ask"], answer: "" }]);
+  assert.throws(() => parseSpec(draft.spec, "approved"), /answer this question before the spec can run/, "not runnable until a person answers");
+});

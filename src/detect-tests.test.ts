@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeSuite, detectTests, MAX_FILES_READ, safePath } from "./detect-tests.ts";
+import { describeSuite, detectTests, MAX_FILES_READ, safePath, solutionProjects } from "./detect-tests.ts";
 
 /** An in-memory repository: tracked paths and their text. */
 function repo(files: Record<string, string>) {
@@ -43,7 +43,8 @@ test("a repository like ReelHub: .NET with Postgres, Angular with Karma and Flut
   });
   const found = await detectTests(r.paths, r.reader);
   assert.deepEqual(found.suites, [
-    { kind: "dotnet", runner: "xunit", path: "ReelHub.Tests/ReelHub.Tests.csproj", version: "8.0", testFiles: 3, needsBrowser: false, services: ["postgres"] },
+    // E4: the throwaway database its tests need, set up as their own connection string says.
+    { kind: "dotnet", runner: "xunit", path: "ReelHub.Tests/ReelHub.Tests.csproj", version: "8.0", testFiles: 3, needsBrowser: false, services: ["postgres"], database: { kind: "postgres", version: "16", user: "postgres", password: "postgres", database: "reelhub_test" } },
     { kind: "node", runner: "karma", path: "reelhub.client", testFiles: 2, needsBrowser: true, services: [] },
     { kind: "flutter", runner: "flutter", path: "mobile", testFiles: 1, needsBrowser: false, services: [] },
   ]);
@@ -197,4 +198,101 @@ test("a huge repository is read only up to the limit, and says so", async () => 
   assert.equal(r.read.length, MAX_FILES_READ);
   assert.equal(found.suites[0]!.testFiles, MAX_FILES_READ - 1);
   assert.deepEqual(found.notes, [`Only the first ${MAX_FILES_READ} files were read, so some counts may be low.`]);
+});
+
+test("tests that start their own containers (Testcontainers) are marked, so they are never run in the sealed box", async () => {
+  // zzpDesk, 2026-11-22: its API tests start Postgres through Testcontainers, and 127 of 128 failed in the box.
+  const project = XUNIT_PROJECT.replace("</ItemGroup>", '<PackageReference Include="Testcontainers.PostgreSql" Version="4.0.0" /></ItemGroup>');
+  const r = repo({
+    "Api.Tests/Api.Tests.csproj": project,
+    "Api.Tests/ApiTests.cs": "public class ApiTests { [Fact] public void Works() {} }",
+    "Plain.Tests/Plain.Tests.csproj": XUNIT_PROJECT,
+    "Plain.Tests/PlainTests.cs": "public class PlainTests { [Fact] public void Works() {} }",
+    "web/package.json": JSON.stringify({ devDependencies: { vitest: "2", "@testcontainers/postgresql": "10" } }),
+    "web/a.test.ts": "",
+  });
+  const found = await detectTests(r.paths, r.reader);
+  assert.deepEqual(found.suites.map((s) => [s.path, s.services]), [
+    ["Api.Tests/Api.Tests.csproj", ["docker"]],
+    ["Plain.Tests/Plain.Tests.csproj", []],
+    ["web", ["docker"]],
+  ]);
+  assert.match(describeSuite(found.suites[0]!), /starts its own containers \(Testcontainers\)/);
+});
+
+test("an Angular package with the unit-test builder is run through ng test, not Vitest by itself", async () => {
+  // zzpDesk, 2026-11-22: Vitest by itself failed all 21 files with "describe is not defined"; ng test passed 127 tests.
+  const angular = (testOptions: string) =>
+    JSON.stringify({ projects: { app: { architect: { test: JSON.parse(`{ "builder": "@angular/build:unit-test"${testOptions} }`) } } } });
+  const r = repo({
+    "frontend/package.json": JSON.stringify({ devDependencies: { "@angular/build": "21", vitest: "4", jsdom: "28" } }),
+    "frontend/angular.json": angular(""),
+    "frontend/src/a.spec.ts": "",
+    "browser/package.json": JSON.stringify({ devDependencies: { "@angular/build": "21", vitest: "4" } }),
+    "browser/angular.json": angular(', "options": { "browsers": ["chromium"] }'),
+    "browser/src/b.spec.ts": "",
+    "plain/package.json": JSON.stringify({ devDependencies: { vitest: "4" } }),
+    "plain/c.test.ts": "",
+  });
+  const found = await detectTests(r.paths, r.reader);
+  assert.deepEqual(found.suites.map((s) => [s.path, s.runner, s.needsBrowser]), [
+    ["browser", "ng-test", true],
+    ["frontend", "ng-test", false],
+    ["plain", "vitest", false],
+  ]);
+});
+
+test("a solution's .NET test projects become one suite; one that starts its own containers stays apart", async () => {
+  // zzpDesk, 2026-11-22: nine test projects in one .slnx were nine boxes, each compiling the same backend again.
+  const test = (name: string, extra = "") => ({
+    [`backend/tests/${name}/${name}.csproj`]: XUNIT_PROJECT.replace("net8.0", "net10.0").replace("</ItemGroup>", `${extra}</ItemGroup>`),
+    [`backend/tests/${name}/${name}Tests.cs`]: `public class ${name}Tests { [Fact] public void Works() {} }`,
+  });
+  const r = repo({
+    "backend/Shop.slnx": `<Solution>
+  <Folder Name="/tests/">
+    <Project Path="tests/Api.Tests/Api.Tests.csproj" />
+    <Project Path="tests/A.Tests/A.Tests.csproj" />
+    <Project Path="tests/B.Tests/B.Tests.csproj" />
+  </Folder>
+</Solution>`,
+    ...test("Api.Tests", '<PackageReference Include="Testcontainers.PostgreSql" Version="4.0.0" />'),
+    ...test("A.Tests"),
+    ...test("B.Tests"),
+    // Not in any solution: a suite of its own, as before.
+    ...test("Loose.Tests"),
+  });
+  const found = await detectTests(r.paths, r.reader);
+  assert.deepEqual(found.suites.map((s) => [s.path, s.projects ?? null, s.testFiles, s.services]), [
+    ["backend/Shop.slnx", ["backend/tests/A.Tests/A.Tests.csproj", "backend/tests/B.Tests/B.Tests.csproj"], 2, []],
+    ["backend/tests/Api.Tests/Api.Tests.csproj", null, 1, ["docker"]],
+    ["backend/tests/Loose.Tests/Loose.Tests.csproj", null, 1, []],
+  ]);
+  assert.match(describeSuite(found.suites[0]!), /^\.NET 10\.0 \(xunit\) in backend\/Shop\.slnx: 2 test files, 2 test projects, built once$/);
+});
+
+test("a classic .sln is read too, with its backslashes; projects of different .NET versions are not put together", async () => {
+  assert.deepEqual(
+    solutionProjects(
+      "src/App.sln",
+      String.raw`Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "A.Tests", "..\tests\A.Tests\A.Tests.csproj", "{1}"` +
+        "\n" +
+        String.raw`Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{2}"`,
+    ),
+    ["tests/A.Tests/A.Tests.csproj", "src/tests"],
+  );
+  assert.deepEqual(solutionProjects("x.slnx", '<Project Path="../../outside.csproj" />'), [], "nothing outside the repository");
+  assert.equal(solutionProjects("readme.md", ""), undefined);
+  const r = repo({
+    "App.sln":
+      String.raw`Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "A", "A\A.csproj", "{1}"` +
+      "\n" +
+      String.raw`Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "B", "B\B.csproj", "{2}"`,
+    "A/A.csproj": XUNIT_PROJECT,
+    "A/ATests.cs": "public class ATests { [Fact] public void Works() {} }",
+    "B/B.csproj": XUNIT_PROJECT.replace("net8.0", "net10.0"),
+    "B/BTests.cs": "public class BTests { [Fact] public void Works() {} }",
+  });
+  const found = await detectTests(r.paths, r.reader);
+  assert.deepEqual(found.suites.map((s) => [s.path, s.version]), [["A/A.csproj", "8.0"], ["B/B.csproj", "10.0"]]);
 });

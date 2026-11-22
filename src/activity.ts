@@ -11,6 +11,8 @@ import type { ModelTool } from "./agent.ts";
 export interface ActivityLine {
   text: string;
   stage?: boolean;
+  /** For a stage: the step it starts, by key (src/progress.ts), so its time can be measured and estimated. */
+  step?: string;
 }
 
 export type OnActivity = (line: ActivityLine) => void;

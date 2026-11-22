@@ -82,8 +82,10 @@ test("the suites a change is tested with (v5, E3): a person's setup wins; else e
     { suite: "flutter-mobile", image: "devcrew-test/shop-flutter-mobile:cccc", state: "building" },
   ];
   assert.deepEqual(await getTestSuites(db, "shop"), [
-    { name: ".NET 8.0 (xunit) in Shop.Tests/Shop.Tests.csproj", image: "devcrew-test/shop-dotnet-shop.tests:aaaa", command: ["/devcrew/run-tests"] },
-    { name: "Node (karma) in shop.client", image: "devcrew-test/shop-node-shop.client:bbbb", command: ["/devcrew/run-tests"], unavailable: "its test box failed to build (see the Projects page)" },
+    // Ready, but its recipe (and with it the run script handed to the box) could not be read here: not run on a guess.
+    { name: ".NET 8.0 (xunit) in Shop.Tests/Shop.Tests.csproj", image: "devcrew-test/shop-dotnet-shop.tests:aaaa", command: ["/devcrew/run-tests"], unavailable: "DevCrew has no run script for its test box (refresh the project)" },
+    // A Node box's packages volume goes with it (mounted at shop.client/node_modules when it runs).
+    { name: "Node (karma) in shop.client", image: "devcrew-test/shop-node-shop.client:bbbb", command: ["/devcrew/run-tests"], packages: { volume: "devcrew-pkgs-shop-node-shop.client-bbbb", dir: "shop.client" }, unavailable: "its test box failed to build (see the Projects page)" },
     { name: "Flutter (flutter) in mobile", image: "devcrew-test/shop-flutter-mobile:cccc", command: ["/devcrew/run-tests"], unavailable: "its test box is still being built" },
     { name: "Python (xunit) in .", image: "", command: ["/devcrew/run-tests"], unavailable: "its test box was never built (refresh the project)" },
   ]);
@@ -111,7 +113,7 @@ test("a ready box built from an older DevCrew recipe is not used: the change is 
     const now = await currentRecipes("shop", root, commit, suites);
     assert.equal(now.size, 2, "both suites have a recipe");
     const boxes = [
-      { suite: "dotnet-shop.tests", image: "devcrew-test/shop-dotnet-shop.tests:aaaa", state: "ready", commit_sha: commit, recipe_hash: now.get("dotnet-shop.tests") },
+      { suite: "dotnet-shop.tests", image: "devcrew-test/shop-dotnet-shop.tests:aaaa", state: "ready", commit_sha: commit, recipe_hash: now.get("dotnet-shop.tests")!.hash },
       { suite: "node-web", image: "devcrew-test/shop-node-web:bbbb", state: "ready", commit_sha: commit, recipe_hash: "0123456789abcdef" },
     ];
     const db = {
@@ -124,8 +126,26 @@ test("a ready box built from an older DevCrew recipe is not used: the change is 
     } as unknown as Db;
     const got = await getTestSuites(db, "shop");
     assert.equal(got[0]!.unavailable, undefined, "built from today's recipe: used");
+    assert.match(got[0]!.script ?? "", /dotnet test/, "with today's run script, handed to the box for the run");
     assert.match(got[1]!.unavailable ?? "", /older DevCrew recipe .*refresh the project/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a suite whose tests start their own containers is listed as unable to run, never run in the sealed box", async () => {
+  const suites: FoundSuite[] = [
+    { kind: "dotnet", runner: "xunit", path: "Api.Tests/Api.Tests.csproj", version: "10.0", testFiles: 3, needsBrowser: false, services: ["docker"] },
+  ];
+  const db = {
+    query: async (sql: string) => {
+      if (sql.startsWith("SELECT test_image")) return { rowCount: 1, rows: [{ test_image: null, test_command: null }] };
+      if (sql.startsWith("SELECT root, detected_tests")) return { rowCount: 1, rows: [{ root: "/not/read", detected_tests: { suites } }] };
+      if (sql.includes("FROM test_boxes")) return { rowCount: 1, rows: [{ suite: "dotnet-api.tests", image: "devcrew-test/x:1", state: "ready", commit_sha: null, recipe_hash: null }] };
+      throw new Error(`unexpected ${sql}`);
+    },
+  } as unknown as Db;
+  const [only] = await getTestSuites(db, "shop");
+  assert.match(only!.unavailable ?? "", /start their own database or services in Docker \(Testcontainers\)/);
+  assert.equal(only!.runYourself, true, "a person runs it; it does not keep the change from being ready");
 });

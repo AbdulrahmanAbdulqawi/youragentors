@@ -356,6 +356,15 @@ export const ADJUSTABLE = [
     read: (c: Config) => c.budget.maxUsdPerImplement,
   },
   {
+    key: "DEVCREW_MAX_USD_PER_PLAN",
+    label: "Limit per plan",
+    help: "The most one plan run may cost, all its specs together. Each spec still stops at the limit per change; a spec that does not fit in what is left is skipped.",
+    unit: "usd",
+    min: 1,
+    max: 100,
+    read: (c: Config) => c.budget.maxUsdPerPlan,
+  },
+  {
     key: "DEVCREW_MAX_USD_PER_RUN",
     label: "Limit per question",
     help: "The most one question to the Librarian (ask), one spec draft or one plan may cost. Planning a big feature reads more of the project, so it needs more than a question.",

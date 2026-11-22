@@ -5,8 +5,8 @@
 
 import type { Db } from "./db.ts";
 import { type FoundSuite, suiteName } from "./detect-tests.ts";
-import { BOX_RUN_SCRIPT, checkRequest, SandboxError } from "./sandbox.ts";
-import { currentRecipes, suiteKey } from "./test-boxes.ts";
+import { BOX_RUN_SCRIPT, checkRequest, type DatabaseRequest, type PackagesMount, SandboxError } from "./sandbox.ts";
+import { currentRecipes, databaseImage, packagesVolume, suiteKey } from "./test-boxes.ts";
 
 export interface ProjectTests {
   image: string;
@@ -64,6 +64,17 @@ export interface TestSuiteSetup extends ProjectTests {
   name: string;
   /** Set when the suite cannot be run: why (its box failed, is building, or was never built). */
   unavailable?: string;
+  /** For a test box: DevCrew's run script, handed to the box for each run (src/sandbox.ts). */
+  script?: string;
+  /** The throwaway Postgres its tests expect on localhost (v5, E4): started beside each run, removed after it. */
+  database?: DatabaseRequest;
+  /** A Node box's packages volume and the project's folder: mounted at its node_modules for each run. */
+  packages?: PackagesMount;
+  /**
+   * The suite can never run in a test box (its tests start their own containers): a person runs it. It does not stop
+   * a proposal from being ready, but the proposal always says so (decided by Abdulrahman, 2026-11-22).
+   */
+  runYourself?: boolean;
 }
 
 /**
@@ -85,7 +96,7 @@ export async function getTestSuites(db: Db, project: string): Promise<TestSuiteS
   );
   // What DevCrew's recipes are now, at the commit the boxes were built from: a box from an older recipe is not used.
   const commit = [...boxes.values()].find((b) => b.commit_sha)?.commit_sha;
-  let current: Map<string, string> | undefined;
+  let current: Map<string, { hash: string; runScript: string }> | undefined;
   let unchecked: string | undefined;
   if (row && commit) {
     try {
@@ -98,13 +109,37 @@ export async function getTestSuites(db: Db, project: string): Promise<TestSuiteS
   return suites.map((suite) => {
     const key = suiteKey(suite);
     const box = boxes.get(key);
-    const base = { name: suiteName(suite), image: box?.image ?? "", command: [BOX_RUN_SCRIPT] };
-    const outdated = box?.state === "ready" && current !== undefined && box.recipe_hash !== current.get(key);
-    if (box?.state === "ready" && box.image && !outdated && !unchecked) return base;
+    // The run script from the recipe as it is now: handed to the box for each run, never baked into it.
+    const script = current?.get(key)?.runScript;
+    // Its tests' database (E4): DevCrew's own image of the version the project uses, set up as their connection string says.
+    const database = suite.database
+      ? { image: databaseImage(suite.database.version), user: suite.database.user, password: suite.database.password, database: suite.database.database }
+      : undefined;
+    // A Node box's packages also sit at the project's own node_modules for the run, read-only.
+    const packages = suite.kind === "node" && box?.image ? { volume: packagesVolume(box.image), dir: suite.path } : undefined;
+    const base = {
+      name: suiteName(suite), image: box?.image ?? "", command: [BOX_RUN_SCRIPT],
+      ...(script ? { script } : {}), ...(database ? { database } : {}), ...(packages ? { packages } : {}),
+    };
+    const outdated = box?.state === "ready" && current !== undefined && box.recipe_hash !== current.get(key)?.hash;
+    // Tests that start their own containers cannot run in a box with no Docker and no network: said, not run, so
+    // their failures are never blamed on a change (zzpDesk, 2026-11-22).
+    if (suite.services.includes("docker")) {
+      return {
+        ...base,
+        runYourself: true,
+        unavailable:
+          "its tests start their own database or services in Docker (Testcontainers), which the sealed test box does not allow; check them yourself or in CI",
+      };
+    }
+    // A box holds no run script of its own any more: without one from the recipe, it cannot be run.
+    if (box?.state === "ready" && box.image && !outdated && !unchecked && script) return base;
     const why = !box
       ? "its test box was never built (refresh the project)"
       : box.state === "ready" && unchecked
         ? unchecked
+        : box.state === "ready" && !outdated && !script
+        ? "DevCrew has no run script for its test box (refresh the project)"
         : outdated
         ? "its test box was built from an older DevCrew recipe (refresh the project to rebuild it)"
         : box.state === "building"

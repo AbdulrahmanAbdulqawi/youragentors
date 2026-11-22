@@ -150,3 +150,18 @@ test("a title is optional, at most 72 characters, and never empty", () => {
   assert.match(problemsOf({ ...valid(), title: "   " }).join(" "), /title is empty/);
   assert.match(problemsOf({ ...valid(), title: "x".repeat(73) }).join(" "), /longer than 72/);
 });
+
+test("a question only the person can answer keeps the spec from running until it is answered", () => {
+  // Asked for by Abdulrahman, 2026-11-22: a decision DevCrew cannot make opens a box for him, and nothing is built on a guess.
+  const asked = {
+    ...valid(),
+    decisions: [{ question: "Where does the account ID come from?", why: "Webhooks are keyed by it.", options: ["Looked up from the token", "Typed in by the customer"] }],
+  };
+  assert.deepEqual(problemsOf(asked), ["decisions[0]: answer this question before the spec can run: Where does the account ID come from?"]);
+  assert.deepEqual(problemsOf({ ...asked, decisions: [{ ...asked.decisions[0], answer: "   " }] }).length, 1, "blank is not an answer");
+  // A draft may hold it open; the person's answer, an option or their own words, lets it run.
+  assert.equal(parseSpec(asked, "draft", { open: true }).decisions![0]!.answer, "");
+  const answered = parseSpec({ ...asked, decisions: [{ ...asked.decisions[0], answer: "Typed in by the customer" }] }, "spec.json");
+  assert.equal(answered.decisions![0]!.answer, "Typed in by the customer");
+  assert.deepEqual(parseSpec(valid(), "spec.json").decisions, [], "no questions: nothing to answer");
+});

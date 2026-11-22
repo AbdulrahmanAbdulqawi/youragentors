@@ -10,9 +10,19 @@
 // Only "passed" and "already failing" let a proposal be ready.
 
 import type { ProjectTests, TestSuiteSetup } from "./project-tests.ts";
-import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
+import { type DatabaseRequest, type PackagesMount, runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
 
-export type TestVerdict = "passed" | "already failing" | "new failures" | "failed" | "cannot judge" | "timed out" | "flaky" | "could not run";
+export type TestVerdict =
+  | "passed"
+  | "already failing"
+  | "new failures"
+  | "failed"
+  | "cannot judge"
+  | "timed out"
+  | "flaky"
+  | "could not run"
+  /** A suite that can never run in a test box: a person must run it. Lets a proposal be ready, with a warning. */
+  | "run yourself";
 
 export interface TestRunSummary {
   exitCode: number | null;
@@ -123,6 +133,9 @@ function summarise(result: SandboxResult): TestRunSummary {
   };
 }
 
+/** More than this share of tests failing on the base means the suite does not really run: nothing can be judged. */
+export const BROKEN_SHARE = 0.5;
+
 const counts = (s: TestRunSummary) => (s.total !== undefined ? `${s.total - (s.failing?.length ?? 0)}/${s.total} passed` : `exit ${s.exitCode}`);
 
 /** Judges a proposal from its run and the base's run. Pure. */
@@ -139,6 +152,16 @@ export function judge(base: TestRunSummary, proposal: TestRunSummary, rerunPasse
   if (proposal.exitCode === 0) return make("passed", `The project's tests pass with the proposal (${counts(proposal)}).`);
   if (rerunPassed) return make("flaky", "The project's tests failed with the proposal, then passed when run again: a flaky test needs a person.");
   const baseFailed = base.exitCode !== 0;
+  // When most tests already fail on the base, the tests are not really running (a database they start themselves,
+  // a service the box does not have): which test a broken setup is blamed on changes from run to run, so names that
+  // differ say nothing about the change. Not the implementer's to fix: a person must look at the test setup.
+  if (baseFailed && base.failing && base.total && base.failing.length / base.total > BROKEN_SHARE) {
+    return make(
+      "cannot judge",
+      `${base.failing.length} of ${base.total} tests already fail without the change, so the tests do not really run in the test box ` +
+        "(often a database or service they start themselves). Old failures cannot be told from new ones; a person must look at the test setup.",
+    );
+  }
   if (baseFailed && base.failing && proposal.failing) {
     const before = new Set(base.failing);
     const added = proposal.failing.filter((t) => !before.has(t));
@@ -164,7 +187,19 @@ export async function runProjectTests(
   where: { repoRoot: string; baseCommit: string; patch: string },
   run: (request: SandboxRequest) => Promise<SandboxResult> = runInSandbox,
 ): Promise<TestOutcome> {
-  const request = { repoRoot: where.repoRoot, commit: where.baseCommit, image: setup.image, command: setup.command };
+  // A test box gets its run script with each run; a person's own setup has none.
+  const { script, database, packages } = setup as { script?: string; database?: DatabaseRequest; packages?: PackagesMount };
+  const request = {
+    repoRoot: where.repoRoot,
+    commit: where.baseCommit,
+    image: setup.image,
+    command: setup.command,
+    ...(script !== undefined ? { script } : {}),
+    // Its tests' throwaway database (v5, E4): each run, base and proposal, gets its own.
+    ...(database ? { database } : {}),
+    // A Node box's packages where the project expects them (its own node_modules), read-only.
+    ...(packages ? { packages } : {}),
+  };
   try {
     const [baseResult, proposalResult] = await Promise.all([run(request), run({ ...request, patch: where.patch })]);
     let rerunPassed: boolean | undefined;
@@ -189,7 +224,7 @@ export async function runProjectTests(
  * How a verdict ranks when suites are combined: what the implementer can fix first (so a fix round gets
  * the failing tests), then what needs a person; "already failing" and "passed" last.
  */
-const RANK: TestVerdict[] = ["new failures", "failed", "timed out", "flaky", "cannot judge", "could not run", "already failing", "passed"];
+const RANK: TestVerdict[] = ["new failures", "failed", "timed out", "flaky", "cannot judge", "could not run", "run yourself", "already failing", "passed"];
 
 /** One outcome from every suite's (v5, E3): ready only when every suite is. Pure. */
 export function combineSuites(outcomes: readonly SuiteOutcome[]): TestOutcome {
@@ -201,9 +236,18 @@ export function combineSuites(outcomes: readonly SuiteOutcome[]): TestOutcome {
   const worst = [...outcomes].sort((a, b) => RANK.indexOf(a.verdict) - RANK.indexOf(b.verdict))[0]!;
   const ok = outcomes.every((o) => o.ok);
   const passed = outcomes.filter((o) => o.ok).length;
-  const summary = ok
+  // Suites that could not run did not fail: said apart, so "not passing" never sounds like a test broke.
+  const notRun = outcomes.filter((o) => o.verdict === "could not run");
+  const yours = outcomes.filter((o) => o.verdict === "run yourself");
+  const summary = ok && yours.length === outcomes.length
+    ? `None of the project's tests can run in the test box. Run them yourself before merging: ${yours.map((o) => o.suite).join(", ")}.`
+    : ok && yours.length > 0
+    ? `The project's tests pass with the proposal in ${outcomes.length - yours.length} of ${outcomes.length} suites. Run these yourself, DevCrew cannot: ${yours.map((o) => o.suite).join(", ")}.`
+    : ok
     ? `The project's tests pass with the proposal in all ${outcomes.length} suites, or fail only where they already failed.`
-    : `${outcomes.length - passed} of ${outcomes.length} test suites are not passing: ${outcomes
+    : notRun.length === outcomes.length - passed
+      ? `${passed} of ${outcomes.length} test suites pass with the proposal; ${notRun.length} could not run: ${notRun.map((o) => `${o.suite}: ${o.summary}`).join(" ")}`
+      : `${outcomes.length - passed} of ${outcomes.length} test suites are not passing: ${outcomes
         .filter((o) => !o.ok)
         .map((o) => `${o.suite}: ${o.summary}`)
         .join(" ")}`;
@@ -236,9 +280,9 @@ export async function runTestSuites(
   for (const suite of suites) {
     const outcome: TestOutcome = suite.unavailable
       ? {
-          verdict: "could not run",
-          ok: false,
-          summary: `The tests could not be run: ${suite.unavailable}.`,
+          verdict: suite.runYourself ? "run yourself" : "could not run",
+          ok: Boolean(suite.runYourself),
+          summary: `Not run in the test box: ${suite.unavailable}.`,
           image: suite.image,
           command: suite.command,
           newFailures: [],
@@ -279,7 +323,17 @@ export async function runSuitesOnCommit(
       continue;
     }
     try {
-      const summary = summarise(await run({ repoRoot: where.repoRoot, commit: where.commit, image: suite.image, command: suite.command }));
+      const summary = summarise(
+        await run({
+          repoRoot: where.repoRoot,
+          commit: where.commit,
+          image: suite.image,
+          command: suite.command,
+          ...(suite.script !== undefined ? { script: suite.script } : {}),
+          ...(suite.database ? { database: suite.database } : {}),
+          ...(suite.packages ? { packages: suite.packages } : {}),
+        }),
+      );
       add({ suite: suite.name, state: summary.timedOut ? "timed out" : summary.exitCode === 0 ? "passed" : "failing", summary });
     } catch (error) {
       if (!(error instanceof SandboxError)) throw error;

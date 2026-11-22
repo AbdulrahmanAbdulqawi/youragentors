@@ -151,14 +151,15 @@ test("a run says what it is doing as it goes, and what it has spent so far (the 
   );
   assert.equal(outcome.status, "ready");
   assert.deepEqual(lines, [
-    { text: "The implementer is reading the project and writing the change.", stage: true },
+    // Each stage names its step, so the screen can time it and estimate the next run's (src/progress.ts).
+    { text: "The implementer is reading the project and writing the change.", stage: true, step: "write" },
     { text: "Searched the code for “findCoupon”: 4 matching lines" },
     { text: "Changed src/checkout.js" },
     { text: "Created test/checkout.test.js" },
     { text: "The implementer is done: it changed 2 files." },
-    { text: "Putting the change in a copy of the project and running the code checks.", stage: true },
+    { text: "Putting the change in a copy of the project and running the code checks.", stage: true, step: "check" },
     { text: "Code checks: 2 of 2 passed." },
-    { text: "The three reviewers are reading the change.", stage: true },
+    { text: "The three reviewers are reading the change.", stage: true, step: "review" },
     { text: "The review is done: 0 must fix, 0 worth fixing, 0 minor." },
   ]);
   assert.ok(spentSeen.every((usd, i) => i === 0 || usd >= spentSeen[i - 1]!), `never goes down: ${spentSeen.join(", ")}`);

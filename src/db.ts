@@ -68,6 +68,17 @@ export async function migrate(db: Db): Promise<void> {
     -- DevCrew's recipe the box was built from (a fingerprint): a box from an older recipe is out of date.
     ALTER TABLE test_boxes ADD COLUMN IF NOT EXISTS recipe_hash text;
 
+    -- How long each step of a finished job took (src/progress.ts): the next job's progress bar is estimated from it.
+    CREATE TABLE IF NOT EXISTS step_times (
+      id      bigserial PRIMARY KEY,
+      kind    text NOT NULL,
+      repo    text NOT NULL,
+      step    text NOT NULL,
+      ms      integer NOT NULL,
+      at      timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS step_times_kind ON step_times (kind, id DESC);
+
     -- One row per command run: the audit log and the basis of the monthly cap.
     CREATE TABLE IF NOT EXISTS runs (
       id            bigserial PRIMARY KEY,

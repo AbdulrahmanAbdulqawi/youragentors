@@ -234,13 +234,15 @@ async function readProposalFile(dir: string, name: string): Promise<string> {
 /** The pull request's description: the result, what the implementer did, the review, and what a person still checks. */
 function prBody(
   result: SavedResult,
-  spec: { goal: string; forYou?: string[] },
+  spec: { goal: string; forYou?: string[]; decisions?: { question: string; answer: string }[] },
   handoff: string,
   review: string,
   folder: string,
   fixOf?: string,
 ): string {
   const forYou = (spec.forYou ?? []).map((item) => `- [ ] ${item}`).join("\n");
+  // What the person decided before anything was built: the pull request's reviewer sees it too.
+  const decided = (spec.decisions ?? []).map((d) => `- **${d.question}** ${d.answer}`).join("\n");
   return [
     "> Draft opened by DevCrew from a proposal a person read and approved. Nothing here is merged: review it, let CI run, and merge it yourself.",
     ...(fixOf
@@ -254,6 +256,7 @@ function prBody(
     handoff.replace(/^# Handoff from the implementer/m, "## Handoff from the implementer").trim(),
     "",
     review.replace(/^# Review:/m, "## Review:").trim(),
+    ...(decided ? ["", "## Decided before building", "", decided] : []),
     ...(forYou ? ["", "## For you to check", "", forYou] : []),
     "",
     `<sub>Proposal folder: \`${path.basename(folder)}\`</sub>`,
@@ -268,10 +271,19 @@ export async function planOpenPr(proposalDir: string, deps: { github: PullReques
   const runner = deps.run ?? runProgram;
   const dir = path.resolve(proposalDir);
   const result = JSON.parse(await readProposalFile(dir, "result.json")) as SavedResult;
-  const spec = JSON.parse(await readProposalFile(dir, "spec.json")) as { title?: string; goal: string; forYou?: string[] };
+  const spec = JSON.parse(await readProposalFile(dir, "spec.json")) as { title?: string; goal: string; forYou?: string[]; decisions?: { question: string; answer: string }[] };
   if (result.status !== "ready") {
     throw new OpenPrError(
       `This proposal is "${String(result.status)}", not ready: ${String(result.headline)} Only a ready proposal is opened as a pull request.`,
+    );
+  }
+  // Built on other specs' proposals (decision D11): its patch only applies on top of theirs, so a pull request of it
+  // alone would not build. Theirs go first.
+  const stackedOn = (result as { stackedOn?: unknown }).stackedOn;
+  if (Array.isArray(stackedOn) && stackedOn.length > 0) {
+    throw new OpenPrError(
+      `This proposal is built on the proposal of ${stackedOn.join(" and ")}, so on its own it would not apply. ` +
+        "Open and merge that pull request first, then run this spec again on the new base to open its own.",
     );
   }
   // Files outside the spec (decision D10) go to GitHub only after a person accepted exactly these files.

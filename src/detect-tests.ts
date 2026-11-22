@@ -7,9 +7,13 @@
 
 export type SuiteKind = "dotnet" | "node" | "flutter" | "python";
 
-export type Runner = "xunit" | "nunit" | "mstest" | "dotnet" | "karma" | "jest" | "vitest" | "node-test" | "flutter" | "pytest";
+export type Runner = "xunit" | "nunit" | "mstest" | "dotnet" | "karma" | "ng-test" | "jest" | "vitest" | "node-test" | "flutter" | "pytest";
 
-export type Service = "postgres" | "redis";
+/**
+ * "docker": the tests start their own containers (Testcontainers), for a database or other service. The sealed test
+ * box has no Docker and no network, so such a suite cannot run there; it is listed, never run as if it could.
+ */
+export type Service = "postgres" | "redis" | "docker";
 
 export interface FoundSuite {
   kind: SuiteKind;
@@ -24,6 +28,124 @@ export interface FoundSuite {
   needsBrowser: boolean;
   /** Services the tests expect on localhost. */
   services: Service[];
+  /**
+   * For a .NET solution (path is the .sln or .slnx): the test projects run after one build of it, in order. A test
+   * project that starts its own containers is not among them; it stays a suite of its own, listed and not run.
+   */
+  projects?: string[];
+  /**
+   * v5 item E4: the database its tests expect on localhost, so a throwaway one can be started beside them: the
+   * Postgres version and the user, password and database their own connection string names. Only values that pass a
+   * strict pattern are kept; anything else falls back to Postgres' own defaults.
+   */
+  database?: DatabaseSetup;
+}
+
+/** A throwaway Postgres for a test run (v5, E4). */
+export interface DatabaseSetup {
+  kind: "postgres";
+  /** The major version, "16": from the project's CI or compose file, else DEFAULT_POSTGRES. */
+  version: string;
+  user: string;
+  password: string;
+  database: string;
+}
+
+/** The Postgres major version used when the project names none. */
+export const DEFAULT_POSTGRES = "16";
+
+/** A user, password or database name DevCrew passes on to the throwaway database: plain characters only. */
+const DB_VALUE = /^[A-Za-z0-9_.@-]{1,63}$/;
+
+/**
+ * The user, password and database of the first connection string to localhost in the tests' own code, as a
+ * throwaway Postgres must be set up for them. A value that is built at run time, or has other characters, is left
+ * to Postgres' default ("postgres"). Pure.
+ */
+export function postgresSetup(texts: readonly string[]): Pick<DatabaseSetup, "user" | "password" | "database"> {
+  // The first user and password given as plain text, and the first database named as plain text (one built at run
+  // time, like {TestDatabaseName}, is skipped): the tests that name one may expect it to exist already.
+  let login: { user: string; password: string } | undefined;
+  let database: string | undefined;
+  for (const text of texts) {
+    for (const m of text.matchAll(/Host\s*=\s*(?:localhost|127\.0\.0\.1)[^"'`\n]*/gi)) {
+      const pairs = new Map(
+        m[0].split(";").map((p) => p.split("=").map((x) => x.trim()) as [string, string?]).filter((p) => p[1] !== undefined).map(([k, v]) => [k.toLowerCase(), v!]),
+      );
+      const user = pairs.get("username") ?? pairs.get("user id") ?? pairs.get("user");
+      const password = pairs.get("password");
+      if (!login && user && password && DB_VALUE.test(user) && DB_VALUE.test(password)) login = { user, password };
+      const named = pairs.get("database");
+      if (!database && named && DB_VALUE.test(named)) database = named;
+      if (login && database) return { ...login, database };
+    }
+  }
+  return { ...(login ?? { user: "postgres", password: "postgres" }), database: database ?? "postgres" };
+}
+
+/** The project paths a solution lists, relative to the repository root; undefined when it is not a solution DevCrew reads. */
+export function solutionProjects(solution: string, text: string): string[] | undefined {
+  const dir = dirOf(solution);
+  const paths = solution.toLowerCase().endsWith(".slnx")
+    ? [...text.matchAll(/<Project\s+Path\s*=\s*"([^"]+)"/gi)].map((m) => m[1]!)
+    : solution.toLowerCase().endsWith(".sln")
+      ? [...text.matchAll(/^Project\("\{[^}]+\}"\)\s*=\s*"[^"]*",\s*"([^"]+)"/gim)].map((m) => m[1]!)
+      : undefined;
+  if (!paths) return undefined;
+  const out: string[] = [];
+  for (const raw of paths) {
+    const parts = (dir === "." ? [] : dir.split("/")).concat(raw.replaceAll("\\", "/").split("/"));
+    const resolved: string[] = [];
+    let outside = false;
+    for (const part of parts) {
+      if (part === "" || part === ".") continue;
+      if (part === "..") {
+        if (resolved.length === 0) outside = true;
+        resolved.pop();
+      } else resolved.push(part);
+    }
+    if (!outside) out.push(resolved.join("/"));
+  }
+  return out;
+}
+
+/**
+ * Puts the .NET test projects of a solution into one suite, when at least two of them can run in the box and need
+ * the same .NET version. Each project goes to the solution that lists the most test projects. Projects that start
+ * their own containers keep a suite of their own, so they are still listed as not run. Pure but for reading files.
+ */
+async function groupBySolution(dotnet: FoundSuite[], files: readonly string[], read: ReadFile): Promise<FoundSuite[]> {
+  const runnable = dotnet.filter((s) => !s.services.includes("docker"));
+  const solutions: { path: string; members: FoundSuite[] }[] = [];
+  for (const solution of files.filter((f) => /\.slnx?$/i.test(f) && safePath(f))) {
+    const text = await read(solution);
+    const listed = text === undefined ? undefined : solutionProjects(solution, text);
+    if (!listed) continue;
+    const members = runnable.filter((s) => listed.includes(s.path));
+    if (members.length >= 2 && new Set(members.map((m) => m.version)).size === 1) solutions.push({ path: solution, members });
+  }
+  solutions.sort((a, b) => b.members.length - a.members.length || a.path.localeCompare(b.path));
+  const taken = new Set<string>();
+  const out: FoundSuite[] = [];
+  for (const { path, members } of solutions) {
+    const free = members.filter((m) => !taken.has(m.path));
+    if (free.length < 2) continue;
+    for (const m of free) taken.add(m.path);
+    const runners = new Set(free.map((m) => m.runner));
+    out.push({
+      kind: "dotnet",
+      runner: runners.size === 1 ? free[0]!.runner : "dotnet",
+      path,
+      version: free[0]!.version,
+      testFiles: free.reduce((n, m) => n + m.testFiles, 0),
+      needsBrowser: false,
+      services: [...new Set(free.flatMap((m) => m.services))],
+      // One throwaway database for the solution's run, set up as the first project that needs one expects.
+      ...(free.find((m) => m.database)?.database ? { database: free.find((m) => m.database)!.database } : {}),
+      projects: free.map((m) => m.path).sort(),
+    });
+  }
+  return [...out, ...dotnet.filter((s) => !taken.has(s.path))];
 }
 
 export interface TestDetection {
@@ -58,6 +180,8 @@ function filesOf(dir: string, files: readonly string[], others: readonly string[
 const DOTNET_TEST_ATTRIBUTE = /\[\s*(Fact|Theory|Test|TestCase|TestMethod|DataTestMethod)\b/;
 const POSTGRES = [/\bHost\s*=\s*(localhost|127\.0\.0\.1)\b/i, /postgres(ql)?:\/\/[^\s"'@]*@(localhost|127\.0\.0\.1)\b/i, /\b(localhost|127\.0\.0\.1):5432\b/];
 const REDIS = [/\b(localhost|127\.0\.0\.1):6379\b/, /redis:\/\/(localhost|127\.0\.0\.1)\b/i];
+/** A test project or its code that uses Testcontainers: its tests start their own containers in Docker. */
+const TESTCONTAINERS = /\bTestcontainers\b|["']testcontainers["'@/]|@testcontainers\//;
 const COMMENT_LINE = /^\s*(\/\/|#|\*|\/\*|<!--|--)/;
 
 /** Finds the test suites among a repository's tracked files. Never throws on what a file holds. */
@@ -80,8 +204,21 @@ export async function detectTests(files: readonly string[], read: ReadFile): Pro
     const found: Service[] = [];
     if (code.some((t) => POSTGRES.some((p) => p.test(t)))) found.push("postgres");
     if (code.some((t) => REDIS.some((p) => p.test(t)))) found.push("redis");
+    if (code.some((t) => TESTCONTAINERS.test(t))) found.push("docker");
     return found;
   };
+  // v5 item E4: the Postgres version a project names in its CI or compose files, read once, for every suite that needs it.
+  let postgresVersion: Promise<string> | undefined;
+  const readPostgresVersion = async (): Promise<string> => {
+    for (const file of files.filter((f) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$|^\.github\/workflows\/[^/]+\.ya?ml$/i.test(f)).slice(0, 20)) {
+      const m = /\bpostgres:(\d{1,2})(?!\d)/.exec((await readCounted(file)) ?? "");
+      if (m) return m[1]!;
+    }
+    return DEFAULT_POSTGRES;
+  };
+  /** The throwaway database a suite's tests need beside them (E4), or none. */
+  const databaseFor = async (services: Service[], texts: readonly string[]): Promise<DatabaseSetup | undefined> =>
+    services.includes("postgres") ? { kind: "postgres", version: await (postgresVersion ??= readPostgresVersion()), ...postgresSetup(texts) } : undefined;
   const unsafe = (path: string): boolean => {
     if (safePath(path)) return false;
     notes.push(`Left out ${JSON.stringify(path.slice(0, 120))}: its name has characters DevCrew does not pass on.`);
@@ -122,8 +259,15 @@ export async function detectTests(files: readonly string[], read: ReadFile): Pro
       notes.push(`${project} is a test project with no tests in it.`);
       continue;
     }
-    suites.push({ kind: "dotnet", runner, path: project, version, testFiles, needsBrowser: false, services: servicesIn(texts) });
+    const services = servicesIn([text, ...texts]);
+    const database = await databaseFor(services, texts);
+    suites.push({ kind: "dotnet", runner, path: project, version, testFiles, needsBrowser: false, services, ...(database ? { database } : {}) });
   }
+
+  // .NET test projects of one solution become one suite: one box, one build, every project's tests after it. Nine
+  // boxes that each compiled the same code took zzpDesk's tests 13 minutes a round (2026-11-22).
+  const grouped = await groupBySolution(suites.filter((s) => s.kind === "dotnet"), files, readCounted);
+  suites.splice(0, suites.length, ...grouped);
 
   // Node: a package.json whose test tool DevCrew has a recipe for.
   const packages = files.filter((f) => baseOf(f) === "package.json" && !f.split("/").includes("node_modules"));
@@ -143,7 +287,13 @@ export async function detectTests(files: readonly string[], read: ReadFile): Pro
     const deps = { ...asRecord(json.dependencies), ...asRecord(json.devDependencies) };
     const scripts = asRecord(json.scripts);
     const testScript = typeof scripts.test === "string" ? scripts.test : "";
-    const runner: Runner | undefined = "karma" in deps
+    // Angular 20+ runs its unit tests through its own builder (ng test, with Vitest inside): it sets up describe,
+    // it and TestBed. Calling Vitest by itself fails every file, so such a package is run the Angular way.
+    const angularJson = "@angular/build" in deps ? await readCounted(dirOf(manifest) === "." ? "angular.json" : `${dirOf(manifest)}/angular.json`) : undefined;
+    const angularUnitTest = angularJson !== undefined && /"builder"\s*:\s*"@angular\/build:unit-test"/.test(angularJson);
+    const runner: Runner | undefined = angularUnitTest
+      ? "ng-test"
+      : "karma" in deps
       ? "karma"
       : "vitest" in deps
         ? "vitest"
@@ -162,14 +312,19 @@ export async function detectTests(files: readonly string[], read: ReadFile): Pro
       continue;
     }
     const version = await nodeVersion(dir, json, files, readCounted);
+    const testTexts = await readAll(tests, readCounted);
+    const nodeDatabase = await databaseFor(servicesIn([text, ...testTexts]), testTexts);
     suites.push({
       kind: "node",
       runner,
       path: dir,
       ...(version ? { version } : {}),
       testFiles: tests.length,
-      needsBrowser: runner === "karma",
-      services: servicesIn(await readAll(tests, readCounted)),
+      // Karma always runs in a browser; the Angular builder only when angular.json names browsers (else jsdom).
+      needsBrowser: runner === "karma" || (runner === "ng-test" && /"browsers"\s*:/.test(angularJson ?? "")),
+      // The package.json too: a testcontainers dependency is named there.
+      services: servicesIn([text, ...testTexts]),
+      ...(nodeDatabase ? { database: nodeDatabase } : {}),
     });
   }
 
@@ -341,8 +496,9 @@ export function suiteName(suite: FoundSuite): string {
 /** One line per suite, in plain words, for the command line and the run log. */
 export function describeSuite(suite: FoundSuite): string {
   const extras = [
+    suite.projects ? `${suite.projects.length} test projects, built once` : "",
     suite.needsBrowser ? "needs a browser" : "",
-    ...suite.services.map((s) => `needs ${s === "postgres" ? "Postgres" : "Redis"}`),
+    ...suite.services.map((s) => (s === "docker" ? "starts its own containers (Testcontainers)" : `needs ${s === "postgres" ? "Postgres" : "Redis"}`)),
   ].filter(Boolean);
   return `${suiteName(suite)}: ${suite.testFiles} test file${suite.testFiles === 1 ? "" : "s"}${extras.length ? `, ${extras.join(", ")}` : ""}`;
 }

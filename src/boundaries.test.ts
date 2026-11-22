@@ -114,7 +114,7 @@ test("only the listed files start other programs", () => {
       "src/open-pr.ts":
         "after a person types yes, runs git push (a new devcrew/* branch, never forced, with the person's own git sign-in); the draft pull request is opened over GitHub's API (decision D13), see the network rule; for a fix of a devcrew/* pull request (decision D9), into that pull request's branch; see the push and merge rules below",
       "src/pr-branch.ts":
-        "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with the person's git sign-in); the target repository is only read",
+        "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with the person's git sign-in); and decision D11 (2026-11-22): stacks a plan's proposals as commits in its own bare copy under .cache/stacks/ (init, worktree add and remove, apply, commit, update-ref there), so a spec can start from the proposals it builds on; the target repository is only read",
       "src/sandbox.ts":
         "decision D1 (v3): runs git archive and tar to copy a commit into its own temp folder, and docker to run a project's test command there with no network, no env, no root and hard limits; never pulls or builds images",
       "src/implement-golden.ts":
@@ -175,13 +175,15 @@ test("only the listed files write files", () => {
       "src/cli.ts":
         "saves reviews to reviews/ and golden-set results to golden/results/, all in DevCrew's own folder, and a drafted spec or a pr-fix ticket to the new file named by --out (never overwriting one)",
       "src/pr-branch.ts":
-        "decision D9 (v3, item 4.3): makes and updates its own bare copies under DevCrew's .cache/pr-branches/ (the alternates file that borrows the target's objects, a copy of a shallow target's shallow file); never writes the target repository",
+        "decision D9 (v3, item 4.3): makes and updates its own bare copies under DevCrew's .cache/pr-branches/ and .cache/stacks/ (the alternates file that borrows the target's objects, a copy of a shallow target's shallow file, a patch file while it is applied); never writes the target repository",
       "src/sandbox.ts":
-        "makes, opens up (chmod) and removes its own throwaway copy under the system temp folder for a sandboxed test run; never the target folder",
+        "makes, opens up (chmod) and removes its own throwaway copy under the system temp folder for a sandboxed test run, and beside it a folder holding a test box's run script, mounted read-only for that run; never the target folder",
       "src/test-boxes.ts":
         "decision D14 (v5, item E2): makes and removes its own build folder under the system temp folder (DevCrew's Dockerfile and run script, and copies of the suite's dependency files read from git); never the target folder",
       "src/proposals.ts":
         "creates a new folder under DevCrew's own proposals/ (never overwriting one) holding an implement run's result, for the command line and the screen",
+      "src/job-store.ts":
+        "keeps the screen's jobs (drafts, plans with the person's edits and approvals, results) as one JSON file each under DevCrew's git-ignored .cache/jobs/, so a restart loses none of them; never the target folder",
       "src/config.ts":
         "the Settings page saves the spending and confidence limits, and the keys and tokens listed in KEYS (write-only: never read back to the page), to .env (to a temporary file first, then renamed into place)",
       "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",
@@ -207,7 +209,9 @@ test("only src/test-boxes.ts builds Docker images, and nothing starts a containe
     ],
     allowed: {
       "src/test-boxes.ts":
-        "decision D14 (v5, item E2): builds one test box per suite found on a scan, from DevCrew's own recipe, with only the suite's dependency files in the build folder; the build is the one step with the internet on (it downloads the packages); no build argument, secret or DevCrew setting goes in. Test runs keep D1's --network none (src/sandbox.ts)",
+        "decision D14 (v5, item E2): builds one test box per suite found on a scan, from DevCrew's own recipe, with only the suite's dependency files in the build folder; the build is the one step with the internet on (it downloads the packages); no build argument, secret or DevCrew setting goes in; and (v5, E4) DevCrew's throwaway-database image, the official postgres:<n>-alpine with nothing added. It also fills a Node box's packages volume by starting the box once with --network none (Docker copies the box's own /node_modules; nothing is downloaded). Test runs keep D1's --network none (src/sandbox.ts)",
+      "src/sandbox.ts":
+        "v5 item E4 (asked for by Abdulrahman, 2026-11-22): a test run whose tests need Postgres on localhost shares the network of its own throwaway database container (--network container:<it>), which itself has --network none: the tests reach only that database on localhost, never the internet; the database is removed after the run",
     },
     instead: "Test runs go through src/sandbox.ts with --network none. A new image or a network for a container is a new power: add the file here with its reason.",
   });

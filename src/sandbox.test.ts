@@ -10,8 +10,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import {
+  BOX_RUN_SCRIPT,
   checkRequest,
   DEFAULT_LIMITS,
+  databaseRunArgs,
   dockerRunArgs,
   RESULTS_DIR,
   runInSandbox,
@@ -65,6 +67,10 @@ interface Fake {
 function fakeDocker(options: {
   version?: number;
   inspect?: number;
+  /** How many times the throwaway database says "not ready yet" before it is ready. */
+  notReady?: number;
+  /** The exit code of docker volume inspect: 0, the packages volume is there. */
+  volume?: number;
   run?: (copyDir: string, write: (text: string) => void) => Promise<number | null> | number | null;
 }): Fake {
   const calls: string[][] = [];
@@ -75,6 +81,9 @@ function fakeDocker(options: {
     if (args[0] === "version") return { done: Promise.resolve(options.version ?? 0), kill: () => {} };
     if (args[0] === "image") return { done: Promise.resolve(options.inspect ?? 0), kill: () => {} };
     if (args[0] === "kill") return { done: Promise.resolve(0), kill: () => {} };
+    if (args[0] === "volume") return { done: Promise.resolve(options.volume ?? 0), kill: () => {} };
+    if (args[0] === "rm" || args[0] === "logs" || (args[0] === "run" && args[1] === "-d")) return { done: Promise.resolve(0), kill: () => {} };
+    if (args[0] === "exec") return { done: Promise.resolve((options.notReady = (options.notReady ?? 0) - 1) >= 0 ? 2 : 0), kill: () => {} };
     let killed: (code: number | null) => void = () => {};
     const killedP = new Promise<number | null>((resolve) => (killed = resolve));
     const volume = args[args.indexOf("--volume") + 1]!;
@@ -242,4 +251,102 @@ test("a test box's own run script is a command on its own, and only in a devcrew
   assert.throws(() => checkRequest({ image: "node:22", command: ["/devcrew/run-tests"] }), /must start with one of/);
   assert.throws(() => checkRequest({ image: "devcrew-test/shop", command: ["/devcrew/run-tests", "--evil"] }), /must start with one of/);
   assert.throws(() => checkRequest({ image: "devcrew-test/shop", command: ["/devcrew/other"] }), /must start with one of/);
+});
+
+test("a box's run script is handed to it for the run, read-only and beside the copy, and only to a DevCrew box", async () => {
+  // Asked for by Abdulrahman, 2026-11-22: a change to how tests run must not rebuild every box.
+  const args = dockerRunArgs("devcrew-test/shop", [BOX_RUN_SCRIPT], "/tmp/devcrew-sandbox-x", "box", DEFAULT_LIMITS, { scriptDir: "/tmp/devcrew-sandbox-script-y" });
+  const at = args.indexOf("/tmp/devcrew-sandbox-script-y:/devcrew:ro");
+  assert.ok(at > 0 && args[at - 1] === "--volume", "mounted read-only at /devcrew");
+  assert.deepEqual(args.slice(-3), ["devcrew-test/shop", "/bin/sh", BOX_RUN_SCRIPT], "run by sh: its file mode does not matter");
+  assert.ok(args.includes("--network") && args[args.indexOf("--network") + 1] === "none", "still no network");
+  assert.deepEqual(dockerRunArgs("devcrew-test/shop", ["node", "--test"], "/tmp/x", "box", DEFAULT_LIMITS).slice(-3), ["devcrew-test/shop", "node", "--test"], "no script: as before");
+  for (const bad of [
+    { image: "node:22", command: ["node", "--test"] },
+    { image: "devcrew-test/shop", command: ["node", "--test"] },
+  ]) {
+    await assert.rejects(runInSandbox({ repoRoot: "/nope", commit: "abc", ...bad, script: "echo hi" }), /only handed to a DevCrew test box/);
+  }
+});
+
+const DB = { image: "devcrew-test/service-postgres:16", user: "postgres", password: "sample-pass", database: "reelhub_test" };
+
+test("the throwaway database has no network of its own, keeps nothing and gets only what Postgres needs (v5, E4)", () => {
+  const args = databaseRunArgs("box-db", DB);
+  assert.deepEqual(args.slice(0, 4), ["run", "-d", "--name", "box-db"]);
+  assert.equal(args[args.indexOf("--network") + 1], "none");
+  assert.ok(args.includes("--pull") && args[args.indexOf("--pull") + 1] === "never", "only the image DevCrew built");
+  assert.equal(args[args.indexOf("--cap-drop") + 1], "ALL");
+  assert.ok(args.some((a) => a.startsWith("/var/lib/postgresql/data:")) && args[args.indexOf("/var/lib/postgresql/data:rw,size=1g") - 1] === "--tmpfs", "data in memory");
+  assert.ok(args.includes("POSTGRES_PASSWORD=sample-pass") && args.includes("POSTGRES_DB=reelhub_test"), "set up as the tests expect");
+  assert.ok(!args.some((a) => /ANTHROPIC|GITHUB|DEVCREW/.test(a)), "no DevCrew env");
+});
+
+test("the tests share only the database's localhost; without a database they have no network at all", () => {
+  const withDb = dockerRunArgs("devcrew-test/shop", ["node", "--test"], "/tmp/x", "box", DEFAULT_LIMITS, { databaseContainer: "box-db" });
+  assert.equal(withDb[withDb.indexOf("--network") + 1], "container:box-db");
+  assert.equal(withDb.filter((a) => a === "--network").length, 1);
+  const without = dockerRunArgs("devcrew-test/shop", ["node", "--test"], "/tmp/x", "box", DEFAULT_LIMITS);
+  assert.equal(without[without.indexOf("--network") + 1], "none");
+});
+
+test("a database run: started and ready before the tests, removed after them, and only DevCrew's own image with plain values", async () => {
+  const t = makeTarget();
+  try {
+    const fake = fakeDocker({ notReady: 2, run: () => 0 });
+    const result = await runInSandbox(request(t, { database: DB }), { spawner: fake.spawner });
+    assert.equal(result.passed, true);
+    const kinds = fake.calls.map((c) => (c[0] === "run" && c[1] === "-d" ? "run-db" : c[0]));
+    assert.deepEqual(kinds, ["version", "image", "run-db", "exec", "exec", "exec", "run", "rm"], "waits until ready, then tests, then removes it");
+    const dbName = fake.calls[2]![3]!;
+    const testRun = fake.calls[6]!;
+    assert.equal(testRun[testRun.indexOf("--network") + 1], `container:${dbName}`);
+    assert.deepEqual(fake.calls[7], ["rm", "-f", dbName]);
+    assert.deepEqual(readdirSync(t.scratch), []);
+
+    // Removed even when the tests fail to start.
+    const failing = fakeDocker({ run: () => { throw new Error("boom"); } });
+    await assert.rejects(runInSandbox(request(t, { database: DB }), { spawner: failing.spawner }));
+    assert.deepEqual(failing.calls.at(-1)!.slice(0, 2), ["rm", "-f"]);
+
+    for (const bad of [{ ...DB, image: "postgres:16" }, { ...DB, password: "a b" }, { ...DB, database: "x;rm -rf /" }]) {
+      const none = fakeDocker({});
+      await assert.rejects(runInSandbox(request(t, { database: bad }), { spawner: none.spawner }), SandboxError);
+      assert.deepEqual(none.calls, [], "refused before Docker is touched");
+    }
+  } finally {
+    rmSync(t.root, { recursive: true, force: true });
+  }
+});
+
+test("a Node box's packages sit at the project's own node_modules, read-only, and only DevCrew's own volume at a plain folder", async () => {
+  // ReelHub's tsconfig.json names "node_modules/@types" itself; with the packages only at /node_modules no spec compiled (2026-11-22).
+  const packages = { volume: "devcrew-pkgs-reelhub-node-reelhub.client-79705c9311af8231", dir: "reelhub.client" };
+  const args = dockerRunArgs("devcrew-test/shop", [BOX_RUN_SCRIPT], "/tmp/x", "box", DEFAULT_LIMITS, { scriptDir: "/tmp/s", packages });
+  assert.equal(args[args.indexOf("--mount") + 1], `type=volume,src=${packages.volume},dst=/work/reelhub.client/node_modules,readonly`);
+  const top = dockerRunArgs("devcrew-test/shop", [BOX_RUN_SCRIPT], "/tmp/x", "box", DEFAULT_LIMITS, { packages: { ...packages, dir: "." } });
+  assert.match(top[top.indexOf("--mount") + 1]!, /,dst=\/work\/node_modules,readonly$/);
+  assert.ok(!dockerRunArgs("devcrew-test/shop", ["node"], "/tmp/x", "box", DEFAULT_LIMITS).includes("--mount"), "none without packages");
+
+  const t = makeTarget();
+  try {
+    const fake = fakeDocker({ run: () => 0 });
+    assert.equal((await runInSandbox(request(t, { packages }), { spawner: fake.spawner })).passed, true);
+    assert.deepEqual(fake.calls.find((c) => c[0] === "volume"), ["volume", "inspect", "--format", "{{.Name}}", packages.volume]);
+    const missing = fakeDocker({ volume: 1 });
+    await assert.rejects(runInSandbox(request(t, { packages }), { spawner: missing.spawner }), /packages of this test box are not in place/);
+    for (const bad of [
+      { packages: { ...packages, volume: "my-volume" } },
+      { packages: { ...packages, dir: "../etc" } },
+      { packages: { ...packages, dir: "a/../../b" } },
+      { packages: { ...packages, dir: "/abs" } },
+      { packages, image: "node:22" },
+    ]) {
+      const none = fakeDocker({});
+      await assert.rejects(runInSandbox(request(t, bad), { spawner: none.spawner }), SandboxError);
+      assert.deepEqual(none.calls, [], "refused before Docker is touched");
+    }
+  } finally {
+    rmSync(t.root, { recursive: true, force: true });
+  }
 });

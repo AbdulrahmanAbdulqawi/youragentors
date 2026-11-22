@@ -195,6 +195,16 @@ interface Proposal {
 
 const FIXABLE_TESTS = new Set(["failed", "new failures"]);
 
+/** The end of a ready headline when some suites must be run by a person: names them, and says when none could run here. */
+function runYourselfLine(tests: TestOutcome): string {
+  const suites = tests.suites ?? [];
+  const yours = suites.filter((s) => s.verdict === "run yourself").map((s) => s.suite);
+  const names = yours.length > 0 ? yours.join(", ") : "the project's tests";
+  return suites.length > yours.length
+    ? `, and the project's tests pass where DevCrew can run them. Run these yourself before merging: ${names}.`
+    : `. Nothing was tested here: DevCrew cannot run this project's tests. Run them yourself before merging: ${names}.`;
+}
+
 /** Problems the code could fix: failed checks, failing tests, blockers and should-fixes, and nits worth fixing. */
 function fixableIssues(p: Proposal): number {
   const checks = p.contract?.checks.filter((c) => !c.passed).length ?? 0;
@@ -294,7 +304,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     spent.costUsd += u.costUsd;
     deps.onSpent?.(spent.costUsd);
   };
-  const note = (text: string, stage = false) => deps.onActivity?.(stage ? { text, stage } : { text });
+  const note = (text: string, stage = false, step?: string) => deps.onActivity?.(stage ? { text, stage, ...(step ? { step } : {}) } : { text });
   // The implementer's own calls: what it spends counts on top of what the run spent before it.
   const watch = { onActivity: deps.onActivity, onSpent: (usd: number) => deps.onSpent?.(spent.costUsd + usd) };
 
@@ -306,7 +316,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     let review: ReviewResult | undefined;
     let tests: TestOutcome | undefined;
     try {
-      note("Putting the change in a copy of the project and running the code checks.", true);
+      note("Putting the change in a copy of the project and running the code checks.", true, "check");
       const built = await withProposal(planned.repoRoot, planned.baseCommit, edits.files, async (proposal) => {
         const contract = await runContract(spec, edits.files, readBase);
         note(`Code checks: ${contract.checks.filter((c) => c.passed).length} of ${contract.checks.length} passed.`);
@@ -314,7 +324,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
         const reviewUsd = Math.min(planned.reviewCapUsd, planned.allowanceUsd - spent.costUsd);
         try {
           if (reviewUsd <= 0) throw new BudgetError("the implementer used the whole allowance");
-          note("The three reviewers are reading the change.", true);
+          note("The three reviewers are reading the change.", true, "review");
           const review = await runReview(
             {
               db,
@@ -345,7 +355,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     }
     if (patch !== undefined && deps.tests && deps.tests.suites.length > 0) {
       const many = deps.tests.suites.length > 1;
-      note(many ? `Running the project's own tests on the change: ${deps.tests.suites.length} suites, one after another.` : "Running the project's own tests on the change.", true);
+      note(many ? `Running the project's own tests on the change: ${deps.tests.suites.length} suites, one after another.` : "Running the project's own tests on the change.", true, "tests");
       tests = await runTestSuites(
         deps.tests.suites,
         { repoRoot: planned.repoRoot, baseCommit: planned.baseCommit, patch },
@@ -398,7 +408,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   try {
     let roundStarted = Date.now();
     let costBefore = 0;
-    note("The implementer is reading the project and writing the change.", true);
+    note("The implementer is reading the project and writing the change.", true, "write");
     implementer = await runImplementer(
       { callModel: deps.callModel, credentials, model: config.model, tools, readBase, ...watch },
       spec,
@@ -455,7 +465,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
         const text = current.files.get(p);
         return text !== undefined ? { text } : readBase(p);
       };
-      note(`Fix round ${round}: the implementer is fixing what was found.`, true);
+      note(`Fix round ${round}: the implementer is fixing what was found.`, true, "fix");
       const result = await runImplementer({ callModel: deps.callModel, credentials, model: config.model, tools, readBase: readCurrent, ...watch }, spec, prepared);
       add(result);
       note(implementerLine(result));
@@ -514,7 +524,10 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
       ? `Ready for you to look at${after}: ${plural(edits!.files.size, "file", "files")} changed, ` +
         `all ${contract!.checks.length} code checks passed, no blocker in the review` +
         (tests
-          ? `, and the project's tests ${tests.verdict === "passed" ? "pass" : "show nothing new failing"}.`
+          ? tests.verdict === "run yourself"
+            ? // Ready, but never silently: the suites DevCrew cannot run are named in the first line, for a person to run.
+              runYourselfLine(tests)
+            : `, and the project's tests ${tests.verdict === "passed" ? "pass" : "show nothing new failing"}.`
           : // Without tests, nothing was built or run: say so, so "ready" is not read as "works".
             ". Nothing was built or run: this project has no tests DevCrew can run.")
       : status === "failed"

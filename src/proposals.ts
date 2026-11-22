@@ -102,6 +102,8 @@ interface StoredResult {
   };
   contract?: { passed?: boolean; checks?: Array<Record<string, unknown> & { passed?: boolean }> };
   tests?: Record<string, unknown>;
+  /** The specs it was built on (decision D11). */
+  stackedOn?: string[];
   review?: {
     counts?: { blocker?: number; "should-fix"?: number; nit?: number };
     issues?: unknown[];
@@ -276,8 +278,11 @@ export async function readProposal(proposalsDir: string, id: string) {
     pullRequest: pr === undefined ? null : (JSON.parse(pr) as PullRequestRecord),
     // A fix for a devcrew/* pull request (item 4.3) was built in DevCrew's own copy of that branch, so it applies to a
     // checkout of the branch (applyOn), not to the copy.
+    /** The specs whose proposals it was built on (decision D11): it applies only after theirs. Empty for most. */
+    stackedOn: result.stackedOn ?? [],
     applyCommand:
-      patch === undefined || !result.repoRoot
+      // Built on other proposals, in DevCrew's own copy: it applies only on top of theirs, so no one command is given.
+      patch === undefined || !result.repoRoot || (result.stackedOn ?? []).length > 0
         ? null
         : result.base?.startsWith("devcrew/")
           ? `git apply "${path.join(folder, "change.patch")}"`

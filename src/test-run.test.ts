@@ -35,6 +35,18 @@ test("only passing, or failures that were already there, let a proposal be ready
   assert.deepEqual(verdict(run({ exitCode: 1 }), run({ exitCode: 1 }), false), ["cannot judge", false], "no report: old and new cannot be told apart");
 });
 
+test("when most tests already fail without the change, the tests are not really running: nothing is blamed on the change", () => {
+  // zzpDesk, 2026-11-22: its API tests start their own Postgres in Docker (Testcontainers), which the sealed box does
+  // not have. 55 of 56 failed on both sides, but under different names, and 29 were reported as new failures.
+  const names = (from: number, n: number) => Array.from({ length: n }, (_, i) => `ZzpDesk.Api.Tests.T${from + i}`);
+  const broken = judge(run({ exitCode: 1, total: 56, failing: names(0, 55) }), run({ exitCode: 1, total: 55, failing: names(29, 55) }), false);
+  assert.deepEqual([broken.verdict, broken.ok, broken.newFailures], ["cannot judge", false, []]);
+  assert.match(broken.summary, /55 of 56 tests already fail without the change/);
+  // A few old failures are still told apart from new ones.
+  const few = judge(run({ exitCode: 1, total: 10, failing: names(0, 2) }), run({ exitCode: 1, total: 10, failing: names(0, 3) }), false);
+  assert.deepEqual([few.verdict, few.newFailures], ["new failures", ["ZzpDesk.Api.Tests.T2"]]);
+});
+
 const result = (over: Partial<SandboxResult> = {}): SandboxResult => ({
   exitCode: 0, passed: true, timedOut: false, outputTooLarge: false, killed: false, outputTail: "", outputBytes: 0, durationMs: 500, reports: {}, ...over,
 });
@@ -114,7 +126,7 @@ test("several suites (v5, E3): each runs on the base and the proposal in turn; r
     outcome.summary.startsWith("2 of 3 test suites are not passing: Node (karma) in shop.client: The project's tests fail with the proposal and passed on the base"),
     outcome.summary,
   );
-  assert.match(outcome.suites![2]!.summary, /could not be run: its test box failed to build/);
+  assert.match(outcome.suites![2]!.summary, /Not run in the test box: its test box failed to build/);
   // The suite whose box is not ready is never sent to the sandbox; the others run one after another.
   assert.deepEqual([...new Set(requests.map((r) => r.image))], ["devcrew-test/shop-dotnet-shop.tests:1", "devcrew-test/shop-node-shop.client:1"]);
   const firstNode = requests.findIndex((r) => r.image.includes("node"));
@@ -186,4 +198,26 @@ test("Dart's JSON reporter (flutter test --file-reporter): each test by file and
     failing: ["mobile/test/a_test.dart: cart totals", "mobile/test/broken_test.dart: loading /work/mobile/test/broken_test.dart"],
   });
   assert.equal(parseTestReport('{"type":"start"}\n{"type":"done"}'), undefined, "not a test report");
+});
+
+test("tests that can never run in a box are for a person to run: the change can be ready, and they are always named", async () => {
+  // Decided by Abdulrahman, 2026-11-22: zzpDesk's API tests start their own database (Testcontainers), so they never
+  // run in a box; the rest passing makes the change ready, with those tests named for him to run before merging.
+  const where = { repoRoot: "/code/shop", baseCommit: "abc", patch: "diff" };
+  const passing = async (): Promise<SandboxResult> => ({
+    exitCode: 0, passed: true, timedOut: false, outputTooLarge: false, killed: false, outputTail: "", outputBytes: 0, durationMs: 5, reports: {},
+  });
+  const api = { name: ".NET 10.0 (xunit) in Api.Tests", image: "", command: ["/devcrew/run-tests"], unavailable: "its tests start their own containers", runYourself: true };
+  const backend = { name: ".NET 10.0 (xunit) in Shop.slnx", image: "devcrew-test/shop-dotnet-root:1", command: ["/devcrew/run-tests"] };
+  const mixed = await runTestSuites([api, backend], where, passing);
+  assert.deepEqual([mixed.verdict, mixed.ok], ["run yourself", true]);
+  assert.match(mixed.summary, /pass with the proposal in 1 of 2 suites\. Run these yourself, DevCrew cannot: \.NET 10\.0 \(xunit\) in Api\.Tests\./);
+
+  const only = await runTestSuites([api, { ...api, name: "Other.Tests" }], where, passing);
+  assert.deepEqual([only.verdict, only.ok], ["run yourself", true]);
+  assert.match(only.summary, /^None of the project's tests can run in the test box\. Run them yourself before merging/);
+
+  // A box that is not ready is DevCrew's to fix, not the person's: it still keeps the change from being ready.
+  const broken = await runTestSuites([backend, { ...backend, name: "Web", unavailable: "its test box failed to build" }], where, passing);
+  assert.deepEqual([broken.verdict, broken.ok], ["could not run", false]);
 });

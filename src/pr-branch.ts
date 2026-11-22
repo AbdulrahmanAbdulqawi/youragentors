@@ -13,7 +13,7 @@
 // copy instead of the target. The target is only read.
 
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { copyFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -140,4 +140,75 @@ export async function repoForBase(targetRoot: string, base: string, options: PrB
     );
   }
   return copy;
+}
+
+/** DevCrew's own folder for stacked starting points (decision D11), under its git-ignored .cache/. */
+export const STACKS_DIR = path.join(".cache", "stacks");
+
+/** A proposal's change to stack: its name for a person, and the patch it proposed. */
+export interface StackedPatch {
+  name: string;
+  patch: string;
+}
+
+/**
+ * Where a spec that waits for other specs starts (decision D11, approved 2026-11-22: each spec is its own agent,
+ * built on the proposals of the specs it waits for instead of waiting for them to be merged). In DevCrew's own bare
+ * copy of the target, which borrows the target's objects, it makes one commit per patch on top of `baseCommit`, in
+ * order, and returns the copy and the last commit. Each patch is applied in a throwaway worktree of the copy and
+ * removed after. The target repository is only read; nothing is pushed.
+ */
+export async function stackProposals(
+  targetRoot: string,
+  baseCommit: string,
+  patches: readonly StackedPatch[],
+  options: { dir?: string } = {},
+): Promise<{ repoRoot: string; commit: string }> {
+  if (!/^[0-9a-f]{40}$/.test(baseCommit)) throw new PrBranchError(`"${baseCommit}" is not a full commit id to stack on.`);
+  const target = path.resolve(targetRoot);
+  let objects: string;
+  let shallow: string;
+  try {
+    objects = (await gitRead(target, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).trim();
+    shallow = (await gitRead(target, ["rev-parse", "--path-format=absolute", "--git-path", "shallow"])).trim();
+  } catch {
+    throw new PrBranchError(`${target} is not a git repository.`);
+  }
+  const key = createHash("sha256").update(target.toLowerCase()).digest("hex").slice(0, 10);
+  const copy = path.resolve(options.dir ?? STACKS_DIR, `${path.basename(target).replace(/[^A-Za-z0-9._-]/g, "_")}-${key}.git`);
+  if (!(await stat(copy).then((s) => s.isDirectory(), () => false))) {
+    await mkdir(path.dirname(copy), { recursive: true });
+    await run("git", [...COPY_GIT, "init", "-q", "--bare", copy]);
+  }
+  await writeFile(path.join(copy, "objects", "info", "alternates"), `${objects}\n`);
+  try {
+    await copyFile(shallow, path.join(copy, "shallow"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    await rm(path.join(copy, "shallow"), { force: true });
+  }
+  let commit = baseCommit;
+  for (const { name, patch } of patches) {
+    if (patch.trim() === "") continue;
+    const work = path.join(copy, "stack-work", randomBytes(6).toString("hex"));
+    try {
+      await copyGit(copy, ["worktree", "add", "-q", "--detach", work, commit]);
+      const patchFile = path.join(copy, "stack-work", `${path.basename(work)}.patch`);
+      await writeFile(patchFile, patch);
+      try {
+        await copyGit(work, ["apply", "--index", "--whitespace=nowarn", patchFile]);
+      } catch (error) {
+        throw new PrBranchError(`${name}'s proposal does not apply on top of the specs before it: ${stderrOf(error).split("\n")[0]}`);
+      } finally {
+        await rm(patchFile, { force: true });
+      }
+      await copyGit(work, ["-c", "user.name=DevCrew", "-c", "user.email=devcrew@localhost", "commit", "-q", "--no-verify", "--allow-empty", "-m", `DevCrew: ${name}'s proposal`]);
+      commit = (await copyGit(work, ["rev-parse", "HEAD"])).trim();
+    } finally {
+      await copyGit(copy, ["worktree", "remove", "-f", work]).catch(() => rm(work, { recursive: true, force: true }));
+    }
+  }
+  // Kept by a ref of DevCrew's own, so the copy's commits are not lost before the proposals built on them are read.
+  await copyGit(copy, ["update-ref", `refs/devcrew/stacks/${commit}`, commit]);
+  return { repoRoot: copy, commit };
 }

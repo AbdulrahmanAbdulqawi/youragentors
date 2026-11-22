@@ -13,6 +13,7 @@ import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { type PlanItem, runPlanSpecs } from "./plan-run.ts";
+import { stackProposals } from "./pr-branch.ts";
 import type { Spec } from "./spec.ts";
 
 const configWith = (plan: number) =>
@@ -184,7 +185,7 @@ test("a month that is used up stops the plan before any call", async () => {
   }
 });
 
-test("from a plan folder, only approved specs that wait for nothing are run", async () => {
+test("from a plan folder, approved specs are run, each after the specs it builds on", async () => {
   const { readPlanFolder } = await import("./plan-run.ts");
   const dir = mkdtempSync(path.join(tmpdir(), "devcrew-plan-folder-"));
   try {
@@ -202,13 +203,58 @@ test("from a plan folder, only approved specs that wait for nothing are run", as
     write("spec-2.json", { draft: "This spec was drafted…", ...specFor(2) }); // still a draft
     write("spec-3.json", specFor(3));
     const { run, notRun } = await readPlanFolder(dir);
-    assert.deepEqual(run.map((r) => r.name), ["spec-1.json"]);
-    assert.deepEqual(run[0]!.spec, specFor(1));
-    assert.deepEqual(notRun.map((n) => n.name), ["spec-2.json", "spec-3.json", "../secret.json"]);
+    // Spec 3 builds on spec 1: it runs after it, on its proposal (D11), no longer left for after a merge.
+    assert.deepEqual(run.map((r) => [r.name, r.after ?? []]), [["spec-1.json", []], ["spec-3.json", ["spec-1.json"]]]);
+    assert.deepEqual(run[0]!.spec, { ...specFor(1), decisions: [] });
+    assert.deepEqual(notRun.map((n) => n.name), ["spec-2.json", "../secret.json"]);
     assert.match(notRun[0]!.reason, /^not approved: it is still a draft/);
-    assert.match(notRun[1]!.reason, /waits for spec 1 to be merged/);
-    assert.match(notRun[2]!.reason, /not a spec file of this plan/);
+    assert.match(notRun[1]!.reason, /not a spec file of this plan/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("specs that build on others run as their own agents on the proposals they wait for; the rest run side by side (D11)", async () => {
+  // Approved by Abdulrahman, 2026-11-22: "each have its own agent". Spec 2 edits what spec 1 wrote, so it can only
+  // pass if it really starts from spec 1's proposal; spec 3 builds on nothing and runs beside spec 1.
+  const repo = makeTarget();
+  const stacks = mkdtempSync(path.join(tmpdir(), "devcrew-stacks-"));
+  try {
+    const { db } = fakeDb();
+    const baseCommit = execFileSync("git", ["rev-parse", "main"], { cwd: repo, encoding: "utf8" }).trim();
+    const onTop: Spec = { ...specFor(2), goal: "Raise f1 again.", files: ["src/f1.js"], checks: [{ id: "f1-again", file: "src/f1.js", pattern: "= 100;", must: "match", why: "built on spec 1" }] };
+    const model = fakeModel({ implementer: 0.04, reviewer: 0.05 }, (n) =>
+      n === 2 ? { edits: [{ file: "src/f1.js", find: "= 10;", replace: "= 100;" }], handoff: "On top of spec 1." } : n === 4 ? "not json" : undefined,
+    );
+    const lines: string[] = [];
+    const plan: PlanItem[] = [
+      { name: "spec-1.json", spec: specFor(1) },
+      { name: "spec-2.json", spec: onTop, after: ["spec-1.json"] },
+      { name: "spec-3.json", spec: specFor(3) },
+      { name: "spec-4.json", spec: specFor(4) },
+      { name: "spec-5.json", spec: specFor(1), after: ["spec-4.json"] },
+      { name: "spec-6.json", spec: specFor(1), after: ["spec-9.json"] },
+    ];
+    const result = await runPlanSpecs(
+      {
+        db, config: configWith(20), callModel: model.callModel, repoPath: repo, base: "main", log: (l) => lines.push(l),
+        stack: (patches) => stackProposals(repo, baseCommit, patches, { dir: stacks }),
+      },
+      plan,
+    );
+    const summary = result.items.map((r) => [r.name, r.state, r.state === "done" ? r.outcome.status : r.state === "skipped" ? r.reason : r.error]);
+    assert.deepEqual(summary.slice(0, 3), [["spec-1.json", "done", "ready"], ["spec-2.json", "done", "ready"], ["spec-3.json", "done", "ready"]]);
+    const second = result.items[1]!;
+    assert.ok(second.state === "done");
+    assert.deepEqual(second.stackedOn, ["spec-1.json"]);
+    assert.match(second.outcome.patch ?? "", /-module\.exports = 10;\n\+module\.exports = 100;/, "its change is on top of spec 1's, not the base");
+    assert.ok(lines.includes("STACK spec-2.json: on spec-1.json"));
+    assert.deepEqual(summary[4], ["spec-5.json", "skipped", "it builds on spec-4.json, which did not end ready, so there is nothing sound to build on"]);
+    assert.deepEqual(summary[5], ["spec-6.json", "skipped", "it builds on spec-9.json, which is not approved in this run"]);
+    // The target repository was only read: no new commits or refs there.
+    assert.equal(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: repo, encoding: "utf8" }).trim(), "1");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(stacks, { recursive: true, force: true });
   }
 });

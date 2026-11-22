@@ -9,7 +9,7 @@
 // See "Sandbox design" in PROGRESS.md.
 
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { withPatchCommit } from "./proposal.ts";
@@ -66,6 +66,16 @@ export interface SandboxRequest {
   image: string;
   /** The test command as an argument list, no shell. */
   command: string[];
+  /**
+   * A test box's run script (DevCrew's own text, from its recipe): put at /devcrew/run-tests for this run only,
+   * read-only, so the box itself never holds it and a change to it never rebuilds a box. Only with the command
+   * [BOX_RUN_SCRIPT] in a devcrew-test/ image.
+   */
+  script?: string;
+  /** A throwaway Postgres the tests expect on localhost (v5, E4): started before the run, removed after it. */
+  database?: DatabaseRequest;
+  /** A Node box's packages, put where the project expects them: DevCrew's read-only volume, filled when the box was built. */
+  packages?: PackagesMount;
   limits?: Partial<SandboxLimits>;
   /** Where copies are made; the system temp folder unless a test gives its own. */
   scratchRoot?: string;
@@ -149,10 +159,20 @@ export function checkRequest(request: Pick<SandboxRequest, "image" | "command">)
  * env from DevCrew. HOME and the .NET and npm cache folders point at /tmp,
  * because the root file system is read-only and the user is not root.
  */
-export function dockerRunArgs(image: string, command: string[], copyDir: string, name: string, limits: SandboxLimits): string[] {
+export function dockerRunArgs(
+  image: string,
+  command: string[],
+  copyDir: string,
+  name: string,
+  limits: SandboxLimits,
+  extras: { scriptDir?: string; databaseContainer?: string; packages?: PackagesMount } = {},
+): string[] {
+  const { scriptDir, databaseContainer, packages } = extras;
   return [
     "run", "--rm", "--name", name, "--pull", "never",
-    "--network", "none",
+    // With a throwaway database (v5, E4), the tests share its network: only its localhost, since it has no network
+    // of its own. Otherwise no network at all.
+    ...(databaseContainer ? ["--network", `container:${databaseContainer}`] : ["--network", "none"]),
     "--read-only", "--tmpfs", "/tmp:rw,exec,size=1g",
     "--user", "1000:1000",
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -162,8 +182,80 @@ export function dockerRunArgs(image: string, command: string[], copyDir: string,
     "--env", "HOME=/tmp", "--env", "DOTNET_CLI_HOME=/tmp", "--env", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "--env", "DOTNET_NOLOGO=1",
     "--env", "npm_config_cache=/tmp/npm-cache", "--env", "CI=true",
     "--volume", `${copyDir}:/work`, "--workdir", "/work",
-    image, ...command,
+    // A box's run script, read-only, at the place the command names; run by sh, so its file mode does not matter.
+    ...(scriptDir ? ["--volume", `${scriptDir}:/devcrew:ro`] : []),
+    // The box's packages at <project>/node_modules, read-only: a project may name that folder itself (ReelHub's
+    // tsconfig.json does, for its types). Only an empty folder for the mount is left in the copy.
+    ...(packages ? ["--mount", `type=volume,src=${packages.volume},dst=${path.posix.join("/work", packages.dir, "node_modules")},readonly`] : []),
+    image, ...(scriptDir ? ["/bin/sh", BOX_RUN_SCRIPT] : command),
   ];
+}
+
+/** A throwaway database's image: one DevCrew made from the official Postgres image when the box was built (E4). */
+const DATABASE_IMAGE = /^devcrew-test\/service-postgres:\d{1,2}$/;
+/** A user, password or database name passed to the throwaway database: plain characters only. */
+const DATABASE_VALUE = /^[A-Za-z0-9_.@-]{1,63}$/;
+
+/** A Node box's packages for a run: DevCrew's volume, and the project's folder in the copy ("." for the top). */
+export interface PackagesMount {
+  volume: string;
+  dir: string;
+}
+/** The packages volume of a box DevCrew built (src/test-boxes.ts packagesVolume). */
+const PACKAGES_VOLUME = /^devcrew-pkgs-[a-z0-9][a-z0-9_.-]{0,200}$/;
+/** A folder inside the copy: "." or plain names joined by "/", none of them "." or "..". */
+const isCopyDir = (dir: string): boolean =>
+  dir === "." || (dir.length <= 400 && dir.split("/").every((part) => /^[A-Za-z0-9_.@-]+$/.test(part) && part !== "." && part !== ".."));
+
+/** A throwaway Postgres beside a test run (v5, E4), set up as the tests' own connection string expects. */
+export interface DatabaseRequest {
+  image: string;
+  user: string;
+  password: string;
+  database: string;
+}
+
+/**
+ * The docker run arguments of a throwaway Postgres: no network (the tests reach it on the localhost they share with
+ * it), no DevCrew env, its data in memory, limits, only the capabilities Postgres' own start-up needs to hand its
+ * files to the postgres user, and fsync off (nothing is kept). Removed after the run.
+ */
+export function databaseRunArgs(name: string, db: DatabaseRequest): string[] {
+  return [
+    "run", "-d", "--name", name, "--pull", "never",
+    "--network", "none",
+    "--memory", "768m", "--memory-swap", "768m", "--cpus", "2", "--pids-limit", "256",
+    "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "FOWNER", "--cap-add", "DAC_OVERRIDE",
+    "--security-opt", "no-new-privileges",
+    "--tmpfs", "/var/lib/postgresql/data:rw,size=1g", "--tmpfs", "/var/run/postgresql:rw",
+    "--env", `POSTGRES_USER=${db.user}`, "--env", `POSTGRES_PASSWORD=${db.password}`, "--env", `POSTGRES_DB=${db.database}`,
+    db.image, "-c", "fsync=off", "-c", "full_page_writes=off",
+  ];
+}
+
+/** Refuses a database request that is not exactly what DevCrew sets up: its own image and plain values. */
+function checkDatabase(db: DatabaseRequest): void {
+  if (!DATABASE_IMAGE.test(db.image)) throw new SandboxError(`"${db.image}" is not a throwaway database image DevCrew made.`);
+  for (const value of [db.user, db.password, db.database]) {
+    if (!DATABASE_VALUE.test(value)) throw new SandboxError("A throwaway database's user, password and name may only use letters, digits and . _ @ -.");
+  }
+}
+
+/** Waits until the throwaway database accepts connections over TCP, as the tests will connect; at most 60 seconds. */
+async function waitForDatabase(spawner: Spawner, name: string, db: DatabaseRequest): Promise<void> {
+  const until = Date.now() + 60_000;
+  for (;;) {
+    const ready = await capture(spawner, "docker", ["exec", name, "pg_isready", "-h", "127.0.0.1", "-U", db.user, "-d", db.database]).then(
+      () => true,
+      () => false,
+    );
+    if (ready) return;
+    if (Date.now() > until) {
+      const logs = await capture(spawner, "docker", ["logs", "--tail", "20", name]).catch((e: Error) => e.message);
+      throw new SandboxError(`The throwaway database did not start within 60 seconds: ${logs.slice(-600)}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
 }
 
 /**
@@ -245,10 +337,30 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
   const spawner = deps.spawner ?? spawnProgram;
   const limits = { ...DEFAULT_LIMITS, ...request.limits };
   checkRequest(request);
+  if (request.database) checkDatabase(request.database);
+  if (request.packages && !(PACKAGES_VOLUME.test(request.packages.volume) && isCopyDir(request.packages.dir) && request.image.startsWith("devcrew-test/"))) {
+    throw new SandboxError("A packages volume is only DevCrew's own, for a DevCrew test box, at a plain folder of the copy.");
+  }
+  if (request.script !== undefined && !(request.command.length === 1 && request.command[0] === BOX_RUN_SCRIPT && request.image.startsWith("devcrew-test/"))) {
+    throw new SandboxError("A run script is only handed to a DevCrew test box (devcrew-test/), as its whole command.");
+  }
   await checkDocker(spawner, request.image);
+  if (request.packages) {
+    await capture(spawner, "docker", ["volume", "inspect", "--format", "{{.Name}}", request.packages.volume]).catch(() => {
+      throw new SandboxError("The packages of this test box are not in place. Refresh the project to put them back.");
+    });
+  }
 
   const copyDir = await mkdtemp(path.join(request.scratchRoot ?? tmpdir(), SANDBOX_PREFIX));
+  // The box's run script lives beside the copy, never inside it: the tests cannot change it, and it is mounted read-only.
+  /** The throwaway database's container, once started; always removed at the end. */
+  let databaseContainer: string | undefined;
+  const scriptDir = request.script === undefined ? undefined : await mkdtemp(path.join(request.scratchRoot ?? tmpdir(), `${SANDBOX_PREFIX}script-`));
   try {
+    if (scriptDir) {
+      await writeFile(path.join(scriptDir, "run-tests"), request.script!);
+      await openUp(scriptDir);
+    }
     if (request.patch) {
       await withPatchCommit(request.repoRoot, request.commit, request.patch, "DevCrew sandbox copy", (built) =>
         exportTree(spawner, built.dir, built.commit, copyDir, limits.copyMaxBytes),
@@ -261,6 +373,12 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
     await openUp(copyDir);
 
     const name = `devcrew-sandbox-${path.basename(copyDir).slice(SANDBOX_PREFIX.length).toLowerCase().replace(/[^a-z0-9]/g, "")}-${Date.now()}`;
+    // v5 item E4: the tests' database, started first and ready before they run. Its start-up time is not the tests'.
+    if (request.database) {
+      databaseContainer = `${name}-db`;
+      await capture(spawner, "docker", databaseRunArgs(databaseContainer, request.database));
+      await waitForDatabase(spawner, databaseContainer, request.database);
+    }
     const kept: Buffer[] = [];
     let keptBytes = 0;
     let outputBytes = 0;
@@ -273,7 +391,11 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
       handle?.kill();
       await capture(spawner, "docker", ["kill", name]).catch(() => undefined);
     };
-    handle = spawner("docker", dockerRunArgs(request.image, request.command, copyDir, name, limits), {
+    handle = spawner("docker", dockerRunArgs(request.image, request.command, copyDir, name, limits, {
+      ...(scriptDir ? { scriptDir } : {}),
+      ...(databaseContainer ? { databaseContainer } : {}),
+      ...(request.packages ? { packages: request.packages } : {}),
+    }), {
       onOutput: (chunk) => {
         outputBytes += chunk.length;
         kept.push(chunk);
@@ -311,5 +433,8 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
     };
   } finally {
     await rm(copyDir, { recursive: true, force: true });
+    if (scriptDir) await rm(scriptDir, { recursive: true, force: true });
+    // Nothing of the database is kept: its data lived in memory, and the container goes.
+    if (databaseContainer) await capture(spawner, "docker", ["rm", "-f", databaseContainer]).catch(() => undefined);
   }
 }
