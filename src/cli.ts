@@ -26,7 +26,7 @@ import { retrieve } from "./retrieve.ts";
 import { describePlan as describePrPlan, gitHubPullRequests, OpenPrError, openPr, planOpenPr } from "./open-pr.ts";
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { recordPullRequest, saveProposal } from "./proposals.ts";
-import { getProjectTests, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
+import { baseRunCache, getProjectTests, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, SandboxError } from "./sandbox.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
@@ -377,7 +377,7 @@ async function main(argv: string[]): Promise<number> {
           config,
           callModel: callClaude,
           index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
-          tests: testSuites.length > 0 ? { suites: testSuites, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) } : undefined,
+          tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: (request) => runInSandbox({ ...request, limits: config.sandbox }) } : undefined,
           // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
           repoPath: await repoForBase(repoPath, values.base),
           base: values.base,
@@ -628,7 +628,7 @@ async function main(argv: string[]): Promise<number> {
           config,
           callModel: callClaude,
           index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
-          tests: testSuites.length > 0 ? { suites: testSuites, run: (request) => runInSandbox({ ...request, limits: config.sandbox }) } : undefined,
+          tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: (request) => runInSandbox({ ...request, limits: config.sandbox }) } : undefined,
         },
         spec,
         planned,

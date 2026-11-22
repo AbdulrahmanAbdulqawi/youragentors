@@ -98,6 +98,14 @@ export async function migrate(db: Db): Promise<void> {
     UPDATE runs SET repo = repos.name FROM repos
      WHERE runs.repo IS NULL AND runs.detail->>'repoRoot' = repos.root;
 
+    -- The old code's test results (src/test-run.ts, 2026-11-22): the same commit in the same box gives the same
+    -- result, so each is run once and kept here. The key names the commit and everything about the box.
+    CREATE TABLE IF NOT EXISTS base_runs (
+      key     text PRIMARY KEY,
+      summary jsonb NOT NULL,
+      at      timestamptz NOT NULL DEFAULT now()
+    );
+
     -- What the person decided about each finding of a review, from the screen.
     -- One row per reviewed line; deciding again replaces the row.
     CREATE TABLE IF NOT EXISTS review_decisions (

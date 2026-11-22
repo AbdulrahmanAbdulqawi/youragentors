@@ -7,6 +7,7 @@ import type { Db } from "./db.ts";
 import { type FoundSuite, suiteName } from "./detect-tests.ts";
 import { BOX_RUN_SCRIPT, checkRequest, type DatabaseRequest, type PackagesMount, SandboxError } from "./sandbox.ts";
 import { currentRecipes, databaseImage, packagesVolume, suiteKey } from "./test-boxes.ts";
+import type { BaseRunCache, TestRunSummary } from "./test-run.ts";
 
 export interface ProjectTests {
   image: string;
@@ -75,6 +76,40 @@ export interface TestSuiteSetup extends ProjectTests {
    * a proposal from being ready, but the proposal always says so (decided by Abdulrahman, 2026-11-22).
    */
   runYourself?: boolean;
+  /**
+   * Which changes can affect it (decided by Abdulrahman, 2026-11-22: test only what a change can touch). `folder`: where
+   * it lives in the project. `own`: it is a separate app in its own folder (an Angular or Flutter app), so only files in
+   * that folder or at the project's top can affect it; otherwise (a .NET solution builds its siblings) anything outside
+   * the separate apps' folders can. Without a scope (a setup a person typed) the suite always runs.
+   */
+  scope?: { folder: string; own: boolean };
+}
+
+/**
+ * Old-code test results kept in the database (2026-11-22), so a commit is tested once per box. A result older than
+ * 30 days is not used: a box rebuilt since has another key anyway, and old results should not linger.
+ */
+export function baseRunCache(db: Db): BaseRunCache {
+  return {
+    get: async (key) => {
+      const found = await db.query("SELECT summary FROM base_runs WHERE key = $1 AND at > now() - interval '30 days'", [key]);
+      return (found.rows[0] as { summary: TestRunSummary } | undefined)?.summary;
+    },
+    set: async (key, summary) => {
+      await db.query(
+        "INSERT INTO base_runs (key, summary) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET summary = EXCLUDED.summary, at = now()",
+        [key, JSON.stringify(summary)],
+      );
+    },
+  };
+}
+
+/** The folder a found suite lives in: its own folder, or for .NET the folder of its project or solution file. */
+export function suiteFolder(suite: Pick<FoundSuite, "kind" | "path">): string {
+  const path = suite.path.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (suite.kind !== "dotnet" || !/\.(csproj|fsproj|vbproj|sln|slnx)$/i.test(path)) return path || ".";
+  const cut = path.lastIndexOf("/");
+  return cut === -1 ? "." : path.slice(0, cut);
 }
 
 /**
@@ -117,8 +152,11 @@ export async function getTestSuites(db: Db, project: string): Promise<TestSuiteS
       : undefined;
     // A Node box's packages also sit at the project's own node_modules for the run, read-only.
     const packages = suite.kind === "node" && box?.image ? { volume: packagesVolume(box.image), dir: suite.path } : undefined;
+    // A Node or Flutter app in a folder of its own is a separate app: only its own files (or the top's) can affect it.
+    const folder = suiteFolder(suite);
+    const scope = { folder, own: (suite.kind === "node" || suite.kind === "flutter") && folder !== "." };
     const base = {
-      name: suiteName(suite), image: box?.image ?? "", command: [BOX_RUN_SCRIPT],
+      name: suiteName(suite), image: box?.image ?? "", command: [BOX_RUN_SCRIPT], scope,
       ...(script ? { script } : {}), ...(database ? { database } : {}), ...(packages ? { packages } : {}),
     };
     const outdated = box?.state === "ready" && current !== undefined && box.recipe_hash !== current.get(key)?.hash;

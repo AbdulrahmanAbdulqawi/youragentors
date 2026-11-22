@@ -1045,7 +1045,8 @@ function failureList(failures, mark) {
 function liveRunRow(run, mark) {
   const since = run.startedAt ? Date.parse(run.startedAt) : null;
   const took = since === null ? "" : duration((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - since);
-  const state = run.state === "waiting" ? h("span", { class: "state" }, "Waiting its turn (memory or the database)")
+  const state = run.reused ? h("span", { class: `state ${run.result === "passed" ? "good" : "warn"}` }, `${run.result === "passed" ? "Passed" : run.result === "timed out" ? "Timed out" : "Failed"} · kept from an earlier run`)
+    : run.state === "waiting" ? h("span", { class: "state" }, "Waiting its turn (memory or the database)")
     : run.state === "running" ? h("span", { class: "state warn" }, `Running · ${took}`)
       : h("span", { class: `state ${run.result === "passed" ? "good" : "bad"}` }, `${run.result === "passed" ? "Passed" : run.result === "timed out" ? "Timed out" : "Failed"} · ${took}`);
   const counts = countsLine(run.counts);
@@ -1065,7 +1066,7 @@ function liveTestsBlock(live) {
         : failedBefore.has(name) ? h("span", { class: "tag" }, "Failed before too") : false;
       const tag = s.state === "waiting" ? h("span", { class: "tag" }, "Waiting")
         : s.state === "running" ? h("span", { class: "tag blue" }, "Running")
-          : h("span", { class: `tag ${s.verdict === "passed" || s.verdict === "already failing" ? "ok" : s.verdict === "run yourself" || s.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[s.verdict] ?? s.verdict ?? "Not run");
+          : h("span", { class: `tag ${s.verdict === "not affected" ? "" : s.verdict === "passed" || s.verdict === "already failing" ? "ok" : s.verdict === "run yourself" || s.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[s.verdict] ?? s.verdict ?? "Not run");
       return h("div", { class: "live-suite" },
         h("div", { class: "row between" }, h("span", { class: "strong break" }, s.suite), tag),
         s.runs.map((r) => liveRunRow(r, mark)));
@@ -1087,7 +1088,7 @@ function testBlock(t) {
     : failedBefore.has(name) ? h("span", { class: "tag" }, "Failed before too") : false;
   return [
     h("div", { class: "row" },
-      h("span", { class: `state ${t.verdict === "not run" ? "" : t.verdict === "run yourself" ? "warn" : t.ok ? "good" : t.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[t.verdict] ?? t.verdict),
+      h("span", { class: `state ${t.verdict === "not run" || t.verdict === "not affected" ? "" : t.verdict === "run yourself" ? "warn" : t.ok ? "good" : t.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[t.verdict] ?? t.verdict),
       t.command && t.image && h("span", { class: "small muted" }, h("code", { class: "inline" }, t.command.join(" ")), " in ", h("code", { class: "inline" }, t.image))),
     h("p", { class: "body" }, t.summary),
     t.base && t.proposal && h("div", { class: "facts" },
@@ -2160,6 +2161,8 @@ const TEST_VERDICT = {
   "could not run": "Could not run",
   "run yourself": "Run these yourself",
   "not run": "Not run",
+  // Not run because the change cannot affect it (only the suites a change can touch are run, 2026-11-22).
+  "not affected": "Not affected",
 };
 const testLine = (run) => run.timedOut ? "timed out"
   : run.counts && countsLine(run.counts) ? countsLine(run.counts)
@@ -2293,7 +2296,7 @@ async function proposalView(id) {
     h("span", { class: "receipt-k" }, h("strong", {}, "Tests"), h("span", {}, p.tests ? `${fresh} new` : "not run")),
     suites.length > 0 && h("span", { class: "mini-bars suites", role: "img", "aria-label": suites.map((s) => `${s.suite ?? "Tests"}: ${TEST_VERDICT[s.verdict] ?? s.verdict}`).join("; ") },
       suites.map((s) => {
-        const tone = s.ok ? "good" : s.verdict === "run yourself" || s.verdict === "could not run" ? "warn" : "bad";
+        const tone = s.verdict === "not affected" ? "muted" : s.ok ? "good" : s.verdict === "run yourself" || s.verdict === "could not run" ? "warn" : "bad";
         const bar = h("i", { class: tone });
         bar.style.width = "100%";
         const said = `${TEST_VERDICT[s.verdict] ?? s.verdict}${s.proposal ? ` · ${testLine(s.proposal)}` : ""}`;

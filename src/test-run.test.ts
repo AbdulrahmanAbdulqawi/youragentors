@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
-import { combineSuites, judge, parseTestReport, runProjectTests, runSuitesOnCommit, runTestSuites, type SuiteOutcome, type TestRunSummary } from "./test-run.ts";
+import { type BaseRunCache, changedFiles, combineSuites, judge, parseTestReport, runProjectTests, runSuitesOnCommit, runTestSuites, suiteAffected, type SuiteOutcome, type TestRunSummary } from "./test-run.ts";
 import type { LiveTests } from "./test-progress.ts";
 
 const junit = (failing: string[], passing: string[] = ["ok"]) =>
@@ -263,4 +263,97 @@ test("the test step is told as it goes: each suite waits, runs and ends, with co
   // The proposal keeps the same counts and failures for its page.
   assert.deepEqual(outcome.suites![0]!.proposal?.failures, [{ name: "t.cart", message: "x" }]);
   assert.deepEqual(outcome.suites![0]!.proposal?.counts, { passed: 1, failed: 1, skipped: 0, total: 2 });
+});
+
+// ---- faster tests (asked for by Abdulrahman, 2026-11-22) ----------------------------------------------------------
+
+test("a patch's changed files are read from its headers, both names of a rename", () => {
+  const patch = "diff --git a/src/a.ts b/src/a.ts\nindex 1..2\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+y\n" +
+    "diff --git a/old/name.ts b/new/name.ts\nsimilarity index 90%\n";
+  assert.deepEqual(changedFiles(patch), ["src/a.ts", "old/name.ts", "new/name.ts"]);
+  assert.deepEqual(changedFiles("not a patch"), []);
+});
+
+// ReelHub's three suites: a .NET solution that builds its siblings, and two separate apps in folders of their own.
+const dotnet = { scope: { folder: "ReelHub.Tests", own: false } };
+const karma = { scope: { folder: "reelhub.client", own: true } };
+const flutter = { scope: { folder: "mobile", own: true } };
+const reelhub = [dotnet, karma, flutter];
+const affected = (files: string[]) => reelhub.map((s) => suiteAffected(s, reelhub, files));
+
+test("only the suites a change can touch are run; when in doubt, a suite runs", () => {
+  // Spec 2 (2026-11-22): the Angular app's files only. .NET and Flutter cannot be affected.
+  assert.deepEqual(affected(["reelhub.client/src/app/features/settings/settings.component.ts", "reelhub.client/public/i18n/en.json"]), [false, true, false]);
+  // The backend: .NET only; the separate apps do not build it.
+  assert.deepEqual(affected(["ReelHub.Business/Services/MetaOutboxDispatcher.cs", "ReelHub.Tests/Services/X.cs"]), [true, false, false]);
+  assert.deepEqual(affected(["mobile/lib/main.dart"]), [false, false, true]);
+  // A file at the project's top (a shared config) can affect every suite.
+  assert.deepEqual(affected(["Directory.Build.props"]), [true, true, true]);
+  // A folder that only starts like an app's is not inside it.
+  assert.deepEqual(affected(["reelhub.client-old/x.ts"]), [true, false, false]);
+  // No scope (a setup a person typed), or no files read from the patch: always run.
+  assert.equal(suiteAffected({}, reelhub, ["reelhub.client/a.ts"]), true);
+  assert.deepEqual(affected([]), [true, true, true]);
+});
+
+test("a suite the change cannot affect is not run, and is named as such; the change can be ready", async () => {
+  const where = { repoRoot: "/code/reelhub", baseCommit: "abc", patch: "diff --git a/reelhub.client/a.ts b/reelhub.client/a.ts\n" };
+  const suites = [
+    { name: ".NET", image: "devcrew-test/dotnet:1", command: ["/devcrew/run-tests"], ...dotnet },
+    { name: "Karma", image: "devcrew-test/karma:1", command: ["/devcrew/run-tests"], ...karma },
+    // Its box failed to build, but the change cannot affect it either: not affected, not "could not run".
+    { name: "Flutter", image: "", command: ["/devcrew/run-tests"], unavailable: "its test box failed to build", ...flutter },
+  ];
+  const images: string[] = [];
+  let live: LiveTests | undefined;
+  const outcome = await runTestSuites(suites, where, async (request) => (images.push(request.image), result()), undefined, (l) => (live = l));
+  assert.deepEqual([...new Set(images)], ["devcrew-test/karma:1"], "only Karma ran");
+  assert.deepEqual(outcome.suites!.map((s) => [s.suite, s.verdict, s.ok]), [[".NET", "not affected", true], ["Karma", "passed", true], ["Flutter", "not affected", true]]);
+  assert.equal(outcome.ok, true);
+  assert.match(outcome.summary, /pass with the proposal in the suite it can affect.*Not run, as the change cannot affect them: \.NET, Flutter\./);
+  assert.deepEqual(live!.suites.map((s) => [s.suite, s.state, s.verdict]), [[".NET", "not run", "not affected"], ["Karma", "done", "passed"], ["Flutter", "not run", "not affected"]]);
+});
+
+test("the old code is run once per commit and box: its result is kept and used again", async () => {
+  const kept = new Map<string, TestRunSummary>();
+  const cache: BaseRunCache = { get: async (k) => kept.get(k), set: async (k, s) => void kept.set(k, s) };
+  const setup = { image: "devcrew-test/shop:1", command: ["/devcrew/run-tests"], script: "#!/bin/sh\nnpm test" };
+  const where = { repoRoot: "/code/shop", baseCommit: "abc", patch: "diff" };
+  const requests: SandboxRequest[] = [];
+  const fakeRun = async (request: SandboxRequest) => (requests.push(request), result({ reports: { "r.xml": junit([], ["a", "b"]) } }));
+  const first = await runProjectTests(setup, where, fakeRun, undefined, cache);
+  assert.equal(requests.length, 2, "old and changed code the first time");
+  const live: LiveTests = { suites: [{ suite: "shop", state: "waiting", runs: [] }] };
+  const again = await runProjectTests(setup, where, fakeRun, { suite: live.suites[0]!, changed: () => {} }, cache);
+  assert.equal(requests.length, 3, "only the changed code the second time");
+  assert.equal(requests[2]!.patch, "diff");
+  assert.deepEqual(again.base, first.base, "the same old-code result");
+  assert.deepEqual(live.suites[0]!.runs.map((r) => [r.which, r.reused ?? false, r.result]), [["old code", true, "passed"], ["changed code", false, "passed"]]);
+  // Another commit, or the same commit in a rebuilt box (another image), is run again.
+  await runProjectTests(setup, { ...where, baseCommit: "def" }, fakeRun, undefined, cache);
+  await runProjectTests({ ...setup, image: "devcrew-test/shop:2" }, where, fakeRun, undefined, cache);
+  assert.equal(requests.length, 7);
+  // A timed-out old-code run says nothing about the code: never kept.
+  const slowKept = new Map<string, TestRunSummary>();
+  const slowCache: BaseRunCache = { get: async (k) => slowKept.get(k), set: async (k, s) => void slowKept.set(k, s) };
+  await runProjectTests(setup, where, async (r) => (r.patch ? result() : result({ exitCode: null, passed: false, timedOut: true })), undefined, slowCache);
+  assert.equal(slowKept.size, 0);
+});
+
+test("the change is run once more only when that could change the verdict", async () => {
+  const setup = { image: "devcrew-test/shop:1", command: ["/devcrew/run-tests"] };
+  const where = { repoRoot: "/code/shop", baseCommit: "abc", patch: "diff" };
+  const count = async (onProposal: () => SandboxResult, onBase: () => SandboxResult = () => result({ reports: { "r.xml": junit([]) } })) => {
+    let n = 0;
+    const outcome = await runProjectTests(setup, where, async (r) => (n++, r.patch ? onProposal() : onBase()));
+    return [outcome.verdict, n];
+  };
+  // The code does not build (ReelHub's spec 2, a TypeScript error): it fails the same way every time.
+  const tsError = "Error: src/app/x.ts:12:5 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'.";
+  assert.deepEqual(await count(() => result({ exitCode: 1, passed: false, outputTail: tsError })), ["failed", 2]);
+  // It fails only where the old code failed: already fine, nothing to learn from a second run.
+  const old = () => result({ exitCode: 1, passed: false, reports: { "r.xml": junit(["db"]) } });
+  assert.deepEqual(await count(old, old), ["already failing", 2]);
+  // A real new failure is still run again, to tell a flaky test from a broken one.
+  assert.deepEqual(await count(() => result({ exitCode: 1, passed: false, reports: { "r.xml": junit(["cart"]) } })), ["failed", 3]);
 });

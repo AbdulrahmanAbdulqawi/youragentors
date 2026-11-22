@@ -38,7 +38,7 @@ import type { TestSuiteSetup } from "./project-tests.ts";
 import { ProposalError, withProposal } from "./proposal.ts";
 import type { SandboxRequest, SandboxResult } from "./sandbox.ts";
 import { buildErrors, type LiveTests, MAX_BUILD_ERRORS } from "./test-progress.ts";
-import { runTestSuites, type TestOutcome } from "./test-run.ts";
+import { type BaseRunCache, runTestSuites, type TestOutcome } from "./test-run.ts";
 import { indexSearchTool, type ReviewResult, reviewAsJson, runReview } from "./review.ts";
 import type { Spec } from "./spec.ts";
 
@@ -55,7 +55,7 @@ export interface ImplementDeps {
    * The project's test suites (v3; several since v5, E3): a person's setup, or the test boxes DevCrew built.
    * Each runs on the base and the proposal, and "ready" needs every one to pass or fail only where the base did.
    */
-  tests?: { suites: TestSuiteSetup[]; run?: (request: SandboxRequest) => Promise<SandboxResult> };
+  tests?: { suites: TestSuiteSetup[]; run?: (request: SandboxRequest) => Promise<SandboxResult>; baseCache?: BaseRunCache };
   /** Fix rounds after the first; EXTRA_ROUNDS when absent, 0 for one round only. */
   extraRounds?: number;
   /** Told each stage and tool call in plain words, for the person watching (src/activity.ts). */
@@ -381,6 +381,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
         deps.tests.run,
         many ? (name, outcome) => note(`Tests in ${name}: ${outcome.verdict}.`) : undefined,
         deps.onTests,
+        deps.tests.baseCache,
       );
       // One reason per suite that is not passing, each fixable or not on its own.
       if (many) {

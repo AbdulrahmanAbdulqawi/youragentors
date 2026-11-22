@@ -240,6 +240,8 @@ export interface LiveRun {
   lastLine: string;
   /** Once done: passed, failed, or timed out. */
   result?: "passed" | "failed" | "timed out";
+  /** The old code's result was kept from an earlier run of the same commit in the same box, so it was not run again. */
+  reused?: boolean;
 }
 
 /** A suite in the test step: its runs, and once judged, its verdict. */

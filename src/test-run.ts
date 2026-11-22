@@ -9,9 +9,11 @@
 // - timed out, flaky (failed, then passed when run again), or could not run.
 // Only "passed" and "already failing" let a proposal be ready.
 
+import { createHash } from "node:crypto";
 import type { ProjectTests, TestSuiteSetup } from "./project-tests.ts";
 import { type DatabaseRequest, type PackagesMount, runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
 import {
+  buildErrors,
   countsFromOutput,
   failuresFromOutput,
   followOutput,
@@ -34,7 +36,9 @@ export type TestVerdict =
   | "flaky"
   | "could not run"
   /** A suite that can never run in a test box: a person must run it. Lets a proposal be ready, with a warning. */
-  | "run yourself";
+  | "run yourself"
+  /** The change touches no file that can affect the suite, so it was not run (2026-11-22). Lets a proposal be ready. */
+  | "not affected";
 
 export interface TestRunSummary {
   exitCode: number | null;
@@ -70,6 +74,46 @@ export interface TestOutcome {
 export interface SuiteOutcome extends Omit<TestOutcome, "suites"> {
   /** The suite's name for a person. */
   suite: string;
+}
+
+/**
+ * Where the old code's results are kept, so the same commit in the same box is not tested twice (2026-11-22). The key
+ * names everything the run depends on (baseRunKey); a run that did not finish is never kept.
+ */
+export interface BaseRunCache {
+  get(key: string): Promise<TestRunSummary | undefined>;
+  set(key: string, summary: TestRunSummary): Promise<void>;
+}
+
+/** What an old-code run depends on: the commit and everything about the box. Same key, same result. */
+export function baseRunKey(request: Pick<SandboxRequest, "commit" | "image" | "command"> & { script?: string; database?: DatabaseRequest; packages?: PackagesMount }): string {
+  const what = JSON.stringify([request.commit, request.image, request.command, request.script ?? null, request.database ?? null, request.packages ?? null]);
+  return createHash("sha256").update(what).digest("hex");
+}
+
+/** The files a patch changes: both sides of each `diff --git` header, so a rename counts where it went and came from. */
+export function changedFiles(patch: string): string[] {
+  const files = new Set<string>();
+  for (const m of patch.matchAll(/^diff --git a\/(.+?) b\/(.+)$/gm)) {
+    files.add(m[1]!);
+    files.add(m[2]!);
+  }
+  return [...files];
+}
+
+/**
+ * Whether a change can affect a suite (2026-11-22: test only what a change can touch). A separate app in its own folder
+ * (scope.own) is affected by its own files and the project's top-level files; any other suite by every file outside the
+ * separate apps' folders. A suite with no scope, or a change whose files cannot be read, is always run: when in doubt,
+ * test. Pure.
+ */
+export function suiteAffected(suite: Pick<TestSuiteSetup, "scope">, all: readonly Pick<TestSuiteSetup, "scope">[], files: readonly string[]): boolean {
+  if (!suite.scope || files.length === 0) return true;
+  const inside = (file: string, folder: string) => folder === "." || file === folder || file.startsWith(`${folder}/`);
+  const atTop = (file: string) => !file.includes("/");
+  if (suite.scope.own) return files.some((f) => atTop(f) || inside(f, suite.scope!.folder));
+  const apps = all.filter((s) => s.scope?.own && s.scope.folder !== ".").map((s) => s.scope!.folder);
+  return files.some((f) => !apps.some((folder) => inside(f, folder)));
 }
 
 const xmlText = (s: string) => s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -217,6 +261,7 @@ export async function runProjectTests(
   where: { repoRoot: string; baseCommit: string; patch: string },
   run: (request: SandboxRequest) => Promise<SandboxResult> = runInSandbox,
   live?: { suite: LiveSuite; changed: () => void },
+  baseCache?: BaseRunCache,
 ): Promise<TestOutcome> {
   // A test box gets its run script with each run; a person's own setup has none.
   const { script, database, packages } = setup as { script?: string; database?: DatabaseRequest; packages?: PackagesMount };
@@ -265,12 +310,29 @@ export async function runProjectTests(
   };
   let outcome: TestOutcome;
   try {
-    const [baseResult, proposalResult] = await Promise.all([watched(request, "old code"), watched({ ...request, patch: where.patch }, "changed code")]);
+    // The old code's result, kept from an earlier run of this commit in this box: then only the change is run.
+    const key = baseRunKey(request);
+    const kept = await baseCache?.get(key);
+    if (kept && live) {
+      live.suite.runs.push({ which: "old code", state: "done", reused: true, counts: kept.counts ?? {}, failures: kept.failures ?? [], lastLine: "",
+        result: kept.timedOut ? "timed out" : kept.exitCode === 0 ? "passed" : "failed" });
+      live.changed();
+    }
+    const [baseSummary, proposalResult] = await Promise.all([
+      kept ? Promise.resolve(kept) : watched(request, "old code").then(summarise),
+      watched({ ...request, patch: where.patch }, "changed code"),
+    ]);
+    // Kept for next time only when the run finished: a timeout says nothing about the code.
+    if (!kept && baseCache && !baseSummary.timedOut) await baseCache.set(key, baseSummary);
+    const proposalSummary = summarise(proposalResult);
+    // Run the change once more only when that could change the verdict (2026-11-22): not when it already counts as
+    // fine (it fails only where the old code failed), and not when the code does not build, which fails the same way.
+    const first = judge(baseSummary, proposalSummary);
     let rerunPassed: boolean | undefined;
-    if (!proposalResult.passed && !proposalResult.timedOut) {
+    if (!proposalResult.passed && !proposalResult.timedOut && !first.ok && buildErrors(proposalResult.outputTail).length === 0) {
       rerunPassed = (await watched({ ...request, patch: where.patch }, "changed code, again")).passed;
     }
-    outcome = { image: setup.image, command: setup.command, ...judge(summarise(baseResult), summarise(proposalResult), rerunPassed) };
+    outcome = { image: setup.image, command: setup.command, ...(rerunPassed === undefined ? first : judge(baseSummary, proposalSummary, rerunPassed)) };
   } catch (error) {
     if (!(error instanceof SandboxError)) throw error;
     outcome = {
@@ -293,7 +355,7 @@ export async function runProjectTests(
  * How a verdict ranks when suites are combined: what the implementer can fix first (so a fix round gets
  * the failing tests), then what needs a person; "already failing" and "passed" last.
  */
-const RANK: TestVerdict[] = ["new failures", "failed", "timed out", "flaky", "cannot judge", "could not run", "run yourself", "already failing", "passed"];
+const RANK: TestVerdict[] = ["new failures", "failed", "timed out", "flaky", "cannot judge", "could not run", "run yourself", "already failing", "passed", "not affected"];
 
 /** One outcome from every suite's (v5, E3): ready only when every suite is. Pure. */
 export function combineSuites(outcomes: readonly SuiteOutcome[]): TestOutcome {
@@ -308,12 +370,18 @@ export function combineSuites(outcomes: readonly SuiteOutcome[]): TestOutcome {
   // Suites that could not run did not fail: said apart, so "not passing" never sounds like a test broke.
   const notRun = outcomes.filter((o) => o.verdict === "could not run");
   const yours = outcomes.filter((o) => o.verdict === "run yourself");
-  const summary = ok && yours.length === outcomes.length
-    ? `None of the project's tests can run in the test box. Run them yourself before merging: ${yours.map((o) => o.suite).join(", ")}.`
+  // Suites the change cannot affect were not run (2026-11-22): the counts below are of the suites that were.
+  const skipped = outcomes.filter((o) => o.verdict === "not affected");
+  const tested = outcomes.length - skipped.length;
+  const skipNote = skipped.length > 0 ? ` Not run, as the change cannot affect ${skipped.length === 1 ? "it" : "them"}: ${skipped.map((o) => o.suite).join(", ")}.` : "";
+  const summary = ok && tested === 0
+    ? `The change touches nothing the project's tests can be affected by, so none were run: ${skipped.map((o) => o.suite).join(", ")}.`
+    : ok && yours.length === tested
+    ? `None of the project's tests can run in the test box. Run them yourself before merging: ${yours.map((o) => o.suite).join(", ")}.${skipNote}`
     : ok && yours.length > 0
-    ? `The project's tests pass with the proposal in ${outcomes.length - yours.length} of ${outcomes.length} suites. Run these yourself, DevCrew cannot: ${yours.map((o) => o.suite).join(", ")}.`
+    ? `The project's tests pass with the proposal in ${tested - yours.length} of ${tested} suites. Run these yourself, DevCrew cannot: ${yours.map((o) => o.suite).join(", ")}.${skipNote}`
     : ok
-    ? `The project's tests pass with the proposal in all ${outcomes.length} suites, or fail only where they already failed.`
+    ? `The project's tests pass with the proposal in ${tested === outcomes.length ? `all ${tested} suites` : `the ${tested === 1 ? "suite" : `${tested} suites`} it can affect`}, or fail only where they already failed.${skipNote}`
     : notRun.length === outcomes.length - passed
       ? `${passed} of ${outcomes.length} test suites pass with the proposal; ${notRun.length} could not run: ${notRun.map((o) => `${o.suite}: ${o.summary}`).join(" ")}`
       : `${outcomes.length - passed} of ${outcomes.length} test suites are not passing: ${outcomes
@@ -346,13 +414,27 @@ export async function runTestSuites(
   onSuite?: (name: string, outcome: TestOutcome) => void,
   /** Told the whole test step's state whenever it changes, for the screen (src/test-progress.ts). */
   onLive?: (live: LiveTests) => void,
+  /** Where old-code results are kept between runs; without it the old code is always run. */
+  baseCache?: BaseRunCache,
 ): Promise<TestOutcome> {
   const outcomes: SuiteOutcome[] = [];
-  const live: LiveTests = { suites: suites.map((s) => ({ suite: s.name, state: s.unavailable ? "not run" : "waiting", runs: [] })) };
+  // Only the suites the change can affect are run (2026-11-22); the others are said, not run.
+  const files = changedFiles(where.patch);
+  const needed = suites.map((s) => suiteAffected(s, suites, files));
+  const live: LiveTests = { suites: suites.map((s, i) => ({ suite: s.name, state: s.unavailable || !needed[i] ? "not run" : "waiting", runs: [] })) };
   const changed = () => onLive?.(live);
   changed();
   for (const [i, suite] of suites.entries()) {
-    const outcome: TestOutcome = suite.unavailable
+    const outcome: TestOutcome = !needed[i]
+      ? {
+          verdict: "not affected",
+          ok: true,
+          summary: `Not run: the change touches nothing in ${suite.scope?.own ? `${suite.scope.folder}/ or at the project's top` : "the code this suite tests"}.`,
+          image: suite.image,
+          command: suite.command,
+          newFailures: [],
+        }
+      : suite.unavailable
       ? {
           verdict: suite.runYourself ? "run yourself" : "could not run",
           ok: Boolean(suite.runYourself),
@@ -361,8 +443,8 @@ export async function runTestSuites(
           command: suite.command,
           newFailures: [],
         }
-      : await runProjectTests(suite, where, run, onLive ? { suite: live.suites[i]!, changed } : undefined);
-    if (suite.unavailable) {
+      : await runProjectTests(suite, where, run, onLive ? { suite: live.suites[i]!, changed } : undefined, baseCache);
+    if (suite.unavailable || !needed[i]) {
       live.suites[i]!.verdict = outcome.verdict;
       changed();
     }

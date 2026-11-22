@@ -33,7 +33,7 @@ import { gitRead } from "./repo.ts";
 import { planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { gitHubPullRequests, OpenPrError, openPr, planOpenPr, type PullRequestApi, type Runner } from "./open-pr.ts";
-import { getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
+import { baseRunCache, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
 import { acceptOutsideFiles, findReadyProposal, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
@@ -1104,7 +1104,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               config,
               callModel: deps.callModel,
               index: { repo: name, embed: await embed() },
-              tests: testSuites.length > 0 ? { suites: testSuites, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
+              tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
               repoPath: root,
               base,
               // A spec that builds on others starts from their proposals, stacked in DevCrew's own copy (D11).
@@ -1173,7 +1173,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               config,
               callModel: deps.callModel,
               index: { repo: name, embed: await embed() },
-              tests: testSuites.length > 0 ? { suites: testSuites, run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
+              tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
               ...watching(job),
             },
             spec,
