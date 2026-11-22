@@ -267,28 +267,55 @@ for (const link of document.querySelectorAll("[data-nav]")) link.prepend(icon(NA
 
 async function startView() {
   // A project whose folder is not on this computer cannot be reviewed from here.
-  const projects = (await api("/api/projects")).filter((p) => p.state !== "missing");
-  const side = h("section", { class: "side stack" },
-    h("div", { class: "card" },
-      h("h1", { class: "display" }, "Review a change."),
-      crewFlow([["crew-correctness", "Bugs"], ["crew-security", "Security"], ["crew-tests", "Tests"], ["crew-you", "You decide"]],
-        "Three reviewers read your change: one looks for bugs, one for security, one for tests. Then you decide on each problem, one at a time.")),
-    rules([["rule-readonly", "Read-only", "A review only reads your code. DevCrew never changes your project's files."]]));
+  const [all, past] = await Promise.all([api("/api/projects"), api("/api/reviews")]);
+  const projects = all.filter((p) => p.state !== "missing");
+  // This month's reviews and what they cost, beside the title; DevCrew's own test runs are not your work.
+  const mine = past.filter((r) => r.project !== GOLDEN_PROJECT);
+  const monthStart = new Date();
+  monthStart.setDate(1);
+  monthStart.setHours(0, 0, 0, 0);
+  const month = mine.filter((r) => Date.parse(r.startedAt) >= monthStart.getTime());
+  const title = h("div", { class: "page-head" },
+    h("h1", { class: "page-title" }, "Review"),
+    h("div", { class: "head-stats" },
+      h("span", { class: "stat" }, h("strong", {}, String(month.length)), h("span", {}, "this month")),
+      h("span", { class: "stat" }, h("strong", {}, money(month.reduce((sum, r) => sum + r.costUsd, 0))), h("span", {}, "spent"))));
+  // The crew: three reviewers, each with a third of a review's budget, then you decide.
+  const crew = h("section", { class: "crew-row", "aria-label": "The reviewers: three read your change, each with a third of the review's budget; then you decide on each problem" },
+    [["crew-correctness", "Bugs"], ["crew-security", "Security"], ["crew-tests", "Tests"]].map(([name, label]) =>
+      h("div", { class: "crew-card", "aria-hidden": "true" },
+        icon(name, { size: 64 }),
+        h("span", {}, h("strong", {}, label), h("span", { class: "thirds", title: "A third of each review's budget" }, h("i", { class: "on" }), h("i", {}), h("i", {}))))),
+    h("div", { class: "crew-card you", "aria-hidden": "true" }, icon("crew-you", { size: 64 }), h("span", {}, h("strong", {}, "You decide"))));
+  // The latest reviews: when, which project, what was compared, and what each cost.
+  const latest = mine.slice(0, 6);
+  const dearest = Math.max(...latest.map((r) => r.costUsd), 0.01);
+  const latestSheet = latest.length > 0 && h("section", { class: "sheet", "aria-label": "Latest reviews" },
+    h("div", { class: "row between" }, h("h2", { class: "sheet-k" }, "Latest"), h("a", { class: "linkbtn", href: "#/history" }, "All reviews")),
+    h("ol", { class: "latest" }, latest.map((r) => {
+      const bar = h("i", {});
+      bar.style.width = `${Math.max(3, (r.costUsd / dearest) * 100)}%`;
+      return h("li", {}, h("a", { href: `#/review/${r.id}` },
+        h("span", { class: "latest-when" }, when(r.startedAt)),
+        h("span", { class: "chip" }, r.project),
+        h("span", { class: "latest-name" }, reviewName(r)),
+        h("span", { class: "row-cost" }, h("span", {}, money(r.costUsd)), h("span", { class: "cost-bar", "aria-hidden": "true" }, bar))));
+    })));
 
   if (projects.length === 0) {
-    return [side, h("section", { class: "main" },
-      h("span", { class: "caps" }, "New review"),
-      h("div", { class: "card big" },
+    return [h("section", { class: "page" }, title, crew,
+      h("div", { class: "sheet" },
         h("h2", { class: "title" }, "Add a project first."),
         h("p", { class: "body" }, "DevCrew needs to read a project once before it can review changes to it."),
-        h("div", {}, h("a", { class: "btn primary big", href: "#/projects" }, "Go to Projects"))))];
+        h("div", {}, h("a", { class: "btn primary big", href: "#/projects" }, "Go to Projects"))),
+      latestSheet)];
   }
 
   const project = h("select", { id: "f-project" }, projects.map((p) => h("option", { value: p.name }, p.name)));
   const head = h("select", { id: "f-head" });
   const base = h("select", { id: "f-base" });
   const plan = h("div", {});
-  const go = h("button", { class: "btn primary big", type: "button", disabled: true }, "Start review");
+  const go = h("button", { class: "btn primary big", type: "button", disabled: true }, icon("station-review", { size: 16, tone: "current", stamp: false }), "Start review");
   let request = 0;
 
   async function loadPlan() {
@@ -377,17 +404,21 @@ async function startView() {
   });
   loadBranches();
 
-  return [side, h("section", { class: "main" },
-    h("span", { class: "caps" }, "New review"),
-    h("div", { class: "card big" },
-      h("h2", { class: "title" }, "What should be checked?"),
-      h("div", { class: "form" },
-        h("div", { class: "field" }, h("label", { for: "f-project" }, "Project"), project),
-        h("div", { class: "pair" },
-          h("div", { class: "field" }, h("label", { for: "f-head" }, "The change"), head),
-          h("div", { class: "field" }, h("label", { for: "f-base" }, "Compared with"), base))),
-      plan),
-    h("div", { class: "row" }, go, h("span", { class: "small muted" }, "You see the cost before anything is spent.")))];
+  // The form in one line, as on a receipt: the project, what the change is compared with, the change, then go.
+  return [h("section", { class: "page" },
+    title,
+    h("section", { class: "sheet", "aria-label": "Review a change" },
+      h("div", { class: "review-line" },
+        h("div", { class: "field" }, h("label", { class: "sheet-k", for: "f-project" }, "Project"), project),
+        h("div", { class: "field" }, h("label", { class: "sheet-k", for: "f-base" }, "Compared with"), base),
+        h("span", { class: "review-arrow", "aria-hidden": "true" }, "→"),
+        h("div", { class: "field" }, h("label", { class: "sheet-k", for: "f-head" }, "The change"), head),
+        go),
+      plan,
+      h("p", { class: "small muted" }, "You see the cost before anything is spent.")),
+    crew,
+    rules([["rule-readonly", "Read-only", "A review only reads your code. DevCrew never changes your project's files."]]),
+    latestSheet)];
 }
 
 // ---------------------------------------------------------------- waiting
@@ -1214,7 +1245,7 @@ function reviewName(r) {
 }
 
 async function historyView() {
-  const all = await api("/api/reviews");
+  const [all, proposals, status] = await Promise.all([api("/api/reviews"), api("/api/proposals"), api("/api/status")]);
   // Which project to show, and whether DevCrew's own golden-set runs are included: kept in the address, so Back works.
   const query = new URLSearchParams(location.hash.split("?")[1] ?? "");
   const only = query.get("project") ?? "";
@@ -1233,33 +1264,80 @@ async function historyView() {
   const goldenBox = h("input", { id: "h-golden", type: "checkbox", checked: golden, onchange: (e) => goTo({ golden: e.target.checked ? "1" : "" }) });
   const hidden = all.filter((r) => r.project === GOLDEN_PROJECT).length;
   const undecided = reviews.filter((r) => r.decided < r.toDecide).length;
-  const result = (r) => {
-    if (!r.ok) return h("span", { class: "state bad" }, "Did not finish");
-    const n = r.counts.blocker + r.counts.shouldFix + r.counts.nit;
-    return n === 0 ? h("span", { class: "state good" }, "All good") : h("span", { class: "state warn" }, `${plural(n, "thing")} to look at`);
-  };
-  return [h("section", { class: "main" },
-    h("div", { class: "row" },
-      h("h1", { class: "title" }, "History"),
-      h("div", { class: "spacer" }),
-      h("span", { class: "kicker" }, `${plural(reviews.length, "review")} · ${money(total)} spent on them`)),
-    h("div", { class: "row" },
-      h("label", { class: "sr-only", for: "h-project" }, "Project"), pick,
-      hidden > 0 && h("label", { class: "small muted check-label", for: "h-golden" }, goldenBox, ` Show DevCrew's own test runs (${hidden})`),
-      h("div", { class: "spacer" }),
-      h("a", { class: "small", href: "#/implement" }, "Proposed changes are under Implement")),
-    undecided > 0 && h("p", { class: "small muted" },
+  // This month on one receipt: the month's spend against the limit, split into reviews, changes and the rest
+  // (questions, plans, specs). Reviews and changes are added up from their own records; the rest is what remains.
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const inMonth = (iso) => Date.parse(iso) >= monthStart;
+  const reviewSpend = all.filter((r) => r.project !== GOLDEN_PROJECT && inMonth(r.startedAt)).reduce((sum, r) => sum + r.costUsd, 0);
+  const changeSpend = proposals.filter((p) => inMonth(p.startedAt)).reduce((sum, p) => sum + p.costUsd, 0);
+  const otherSpend = Math.max(0, status.spentUsd - reviewSpend - changeSpend);
+  const parts = [["reviews", reviewSpend, "ready"], ["changes", changeSpend, "pr"], ["the rest", otherSpend, "not-ready"]];
+  const whole = Math.max(status.capUsd, status.spentUsd, 0.01);
+  const stack = h("div", { class: "stack-bar", role: "img", "aria-label": `${money(status.spentUsd)} of ${money(status.capUsd)} this month: ${parts.map(([label, usd]) => `${label} ${money(usd)}`).join(", ")}` },
+    parts.map(([label, usd, tone]) => {
+      const piece = h("i", { class: `tone-${tone}`, title: `${label}: ${money(usd)}` });
+      piece.style.width = `${(usd / whole) * 100}%`;
+      return piece;
+    }));
+  const monthSheet = h("section", { class: "sheet", "aria-label": "This month" },
+    h("div", { class: "row between" },
+      h("h2", { class: "sheet-k" }, now.toLocaleString("en-GB", { month: "long" })),
+      h("span", { class: "month-total" }, h("strong", {}, money(status.spentUsd)), ` / ${money(status.capUsd)}`)),
+    stack,
+    h("div", { class: "legend", "aria-hidden": "true" }, parts.map(([label, usd, tone]) => h("span", {}, h("i", { class: `tone-${tone}` }), `${label} ${money(usd)}`))));
+
+  // Spend per day over the last seven days, reviews and changes together, on the desk.
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6 + i);
+    const next = day.getTime() + 86400000;
+    const on = (iso) => Date.parse(iso) >= day.getTime() && Date.parse(iso) < next;
+    const usd = all.filter((r) => r.project !== GOLDEN_PROJECT && on(r.startedAt)).reduce((s, r) => s + r.costUsd, 0)
+      + proposals.filter((p) => on(p.startedAt)).reduce((s, p) => s + p.costUsd, 0);
+    return { day, usd };
+  });
+  const daySheet = h("section", { class: "desk-panel", "aria-label": "Spend per day" },
+    h("h2", { class: "sheet-k" }, "Per day"),
+    columnChart(days.map((d, i) => ({ value: d.usd, tone: i === 6 ? "today" : "day", title: `${d.day.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}: ${money(d.usd)}` })),
+      `Reviews and changes per day, the last seven days: ${days.map((d) => money(d.usd)).join(", ")}`),
+    h("div", { class: "row between chart-axis" }, h("span", {}, days[0].day.toLocaleDateString("en-GB", { day: "numeric", month: "short" })), h("span", {}, "today")));
+
+  // How many of each kind of run, as a strip of glyphs.
+  const kinds = h("section", { class: "kinds", "aria-label": "Runs by kind" },
+    h("div", {}, icon("station-review", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(all.filter((r) => r.project !== GOLDEN_PROJECT).length)), h("span", {}, "reviews")),
+    h("div", {}, icon("station-implement", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(proposals.length)), h("span", {}, "changes")),
+    h("div", {}, icon("ui-alert", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(undecided)), h("span", {}, "still to decide")));
+
+  const dearest = Math.max(...reviews.map((r) => r.costUsd), 0.01);
+  return [h("section", { class: "page" },
+    h("div", { class: "page-head" },
+      h("h1", { class: "page-title" }, "History"),
+      h("div", { class: "row history-filters" },
+        h("label", { class: "sr-only", for: "h-project" }, "Project"), pick,
+        hidden > 0 && h("label", { class: "small check-label", for: "h-golden" }, goldenBox, ` DevCrew's own test runs (${hidden})`))),
+    h("div", { class: "history-top" }, monthSheet, daySheet),
+    kinds,
+    undecided > 0 && h("p", { class: "small history-note" },
       `${plural(undecided, "review has", "reviews have")} problems nobody has decided on yet. Your decisions show which findings are useful.`),
     reviews.length === 0
-      ? h("div", { class: "card" }, h("p", { class: "body" }, all.length === 0 ? "No reviews yet." : "No reviews match."))
-      : h("div", { class: "list history" }, reviews.map((r) =>
+      ? h("div", { class: "sheet" }, h("p", { class: "body" }, all.length === 0 ? "No reviews yet." : "No reviews match."))
+      : h("section", { class: "sheet", "aria-label": "Reviews, newest first" },
+        h("div", { class: "row between" },
+          h("h2", { class: "sheet-k" }, "Reviews"),
+          h("span", { class: "kicker" }, `${plural(reviews.length, "review")} · ${money(total)} · `, h("a", { href: "#/implement" }, "changes are under Implement"))),
+        h("ol", { class: "latest history-list" }, reviews.map((r) => {
+          const bar = h("i", {});
+          bar.style.width = `${Math.max(3, (r.costUsd / dearest) * 100)}%`;
+          const n = r.ok ? r.counts.blocker + r.counts.shouldFix + r.counts.nit : 0;
+          const [tone, word, said] = !r.ok ? ["bad", "Stopped", "Did not finish"] : n === 0 ? ["good", "All good", "All good"] : ["warn", `${n} to see`, `${plural(n, "thing")} to look at`];
           // Opens the first problem still to decide; the summary when all are decided.
-          h("a", { href: `#/review/${r.id}` },
-            h("span", { class: "grow" },
-              h("span", { class: "t" }, reviewName(r)),
-              h("span", { class: "d" }, `${r.project} · ${when(r.startedAt)} · ${plural(r.files, "file")} · ${r.decided} of ${r.toDecide} decided`)),
-            result(r),
-            h("span", { class: "cost" }, money(r.costUsd))))))];
+          return h("li", {}, h("a", { href: `#/review/${r.id}` },
+            h("span", { class: "latest-when" }, when(r.startedAt)),
+            h("span", { class: "chip" }, r.project),
+            h("span", { class: "latest-name" }, reviewName(r), h("span", { class: "latest-sub" }, `${plural(r.files, "file")} · ${r.decided} of ${r.toDecide} decided`)),
+            h("span", { class: "row-cost" }, h("span", {}, money(r.costUsd)), h("span", { class: "cost-bar", "aria-hidden": "true" }, bar)),
+            ledgerStamp(tone, word, said)));
+        }))))];
 }
 
 // ---------------------------------------------------------------- settings

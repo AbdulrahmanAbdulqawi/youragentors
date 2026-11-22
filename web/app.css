@@ -440,7 +440,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   background-repeat: no-repeat;
 }
 /* A dropdown on its own, outside a field (History's project filter): the same box and drawn chevron. */
-.main select:not(.field select) {
+.view select:not(.field select) {
   appearance: none;
   -webkit-appearance: none;
   height: 40px;
@@ -1092,3 +1092,53 @@ hr.tear { width: 100%; margin: 0; border: 0; border-top: 2px dashed var(--line-3
 .diff-box[open] > summary { margin-bottom: 10px; }
 .proposal-next .pr-box { max-width: none; gap: 14px; }
 .proposal-next > .btn { align-self: flex-start; }
+
+/* Review: the stats beside the title, the form in one line, the crew as big stamps, the latest reviews. */
+.head-stats { display: flex; gap: 28px; }
+.head-stats .stat span { color: var(--muted); }
+.review-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto minmax(0, 1.2fr) auto; gap: 14px; align-items: end; }
+.review-line .field { flex: none; }
+.review-arrow { padding-bottom: 10px; font: 700 20px var(--mono); color: var(--muted); }
+.review-line > .btn { min-height: 46px; }
+@media (max-width: 900px) { .review-line { grid-template-columns: minmax(0, 1fr); } .review-arrow { display: none; } }
+.crew-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 720px) { .crew-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.crew-card { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 14px; background: var(--panel); }
+.crew-card > span { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.crew-card strong { font-size: 16px; }
+.crew-card.you { border: 2px dashed #f6d77a; background: transparent; }
+.thirds { display: flex; gap: 3px; }
+.thirds i { width: 18px; height: 6px; background: var(--track); }
+.thirds i.on { background: #f6d77a; }
+.latest { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.latest a { display: grid; grid-template-columns: 150px auto minmax(0, 1fr) 140px; gap: 14px; align-items: center; padding: 10px 0; border-top: 1px dashed var(--line); color: var(--text); text-decoration: none; }
+.latest li:first-child a { border-top: 0; }
+.latest a:hover { color: var(--text); background: var(--active); }
+.latest-when { font: 12px var(--mono); color: var(--muted); }
+.latest-name { font: 600 14px var(--mono); overflow-wrap: anywhere; }
+@media (max-width: 720px) { .latest a { grid-template-columns: minmax(0, 1fr) auto; } .latest-when, .latest .chip { display: none; } }
+.latest .chip, .ledger-row-meta .chip { font: 12px var(--mono); }
+
+/* History: the month as a stacked bar on paper, spend per day on the desk, the runs by kind, then every review. */
+.history-filters { flex-wrap: wrap; }
+.history-filters .check-label { color: var(--text-2); }
+.history-top { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 24px; align-items: stretch; }
+@media (max-width: 900px) { .history-top { grid-template-columns: minmax(0, 1fr); } }
+.month-total { font: 14px var(--mono); color: var(--muted); }
+.month-total strong { font-size: 26px; color: var(--text); }
+.stack-bar { display: flex; height: 34px; background: var(--chip); box-shadow: inset 0 0 0 1px var(--line-3); }
+.stack-bar i { display: block; height: 100%; transform-origin: left; animation: grow-x 0.6s cubic-bezier(0.3, 0, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) { .stack-bar i { animation: none; } }
+.desk-panel { min-width: 0; padding: 20px 22px; border-radius: 14px; background: var(--panel); display: flex; flex-direction: column; gap: 12px; }
+.desk-panel .chart-columns { height: 140px; border-bottom-color: var(--line-3); }
+.chart-col i.tone-day { background: #8fb3aa; }
+.chart-col i.tone-today { background: #f6d77a; }
+.kinds { display: flex; flex-wrap: wrap; gap: 12px; }
+.kinds > div { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-radius: 12px; background: var(--panel); }
+.kinds strong { font: 700 22px var(--mono); }
+.kinds span { color: var(--muted); font-size: 14px; }
+.history-note { color: var(--text-2); }
+.history-list a { grid-template-columns: 140px auto minmax(0, 1fr) 130px 120px; }
+.history-list .ledger-stamp { justify-self: end; font-size: 11px; padding: 3px 8px; }
+.latest-sub { display: block; font: 400 12px var(--sans); color: var(--muted); }
+@media (max-width: 720px) { .history-list a { grid-template-columns: minmax(0, 1fr) auto; } .history-list .row-cost { display: none; } }
