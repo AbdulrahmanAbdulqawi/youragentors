@@ -1235,3 +1235,63 @@ hr.tear { width: 100%; margin: 0; border: 0; border-top: 2px dashed var(--line-3
 @media (max-width: 1000px) { .crew-duty { display: none; } }
 /* Narrower than a laptop: the header's New button goes; each page keeps its own (Proposals, the Review form). */
 @media (max-width: 1100px) { .top #start { display: none; } }
+
+/* ---------------------------------------------------------------- the header on a phone: a side drawer (design A) */
+/* Wide screens: the drawer is no box (its parts are items of the bar, in this order); its phone-only parts are hidden. */
+.drawer, .drawer-actions { display: contents; }
+.drawer-head, .drawer-k, .menu-btn, .route .cap { display: none; }
+.top > .brand { order: 0; }
+.top .route { order: 1; }
+.top > .spacer { order: 2; }
+.top .crew-duty { order: 3; }
+.top > .to-decide { order: 4; }
+.top .spend { order: 5; }
+.top .theme { order: 6; }
+.top #start { order: 7; }
+.scrim { position: fixed; inset: 0; z-index: 25; background: rgba(6, 14, 13, 0.55); }
+
+@media (max-width: 720px) {
+  /* The bar: the name, the gold count, the menu button. */
+  .top { flex-wrap: nowrap; min-height: 60px; padding: 8px 14px; gap: 10px; }
+  .top > .spacer { order: 1; }
+  .top > .to-decide { order: 2; min-height: 40px; }
+  .menu-btn {
+    order: 3; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 5px;
+    width: 44px; height: 44px; padding: 0; border: 1px solid #7da49b; border-radius: 10px; background: transparent; cursor: pointer;
+  }
+  .menu-btn span { width: 18px; height: 2px; border-radius: 2px; background: #eef5f2; }
+  .menu-btn span:last-child { width: 12px; margin-left: -6px; background: #f6d77a; }
+  /* The drawer slides in from the left, over the dimmed page. */
+  .drawer {
+    position: fixed; top: 0; left: 0; bottom: 0; z-index: 30; width: min(320px, 86vw); box-sizing: border-box;
+    display: flex; flex-direction: column; gap: 14px; padding: 16px 20px 22px; overflow-y: auto;
+    background: var(--header-bg); color: #eef5f2; box-shadow: 16px 0 40px rgba(0, 0, 0, 0.45);
+    transform: translateX(-100%); visibility: hidden; transition: transform 0.25s ease, visibility 0s linear 0.25s;
+  }
+  body.drawer-open .drawer { transform: none; visibility: visible; transition: transform 0.25s ease; }
+  .drawer-head { display: flex; align-items: center; justify-content: space-between; }
+  .drawer-name { font-size: 18px; font-weight: 700; letter-spacing: -0.03em; color: #fbfaf4; }
+  .drawer-close { width: 40px; height: 40px; border: 1px solid #7da49b; border-radius: 10px; background: transparent; color: #eef5f2; font: 700 20px/1 var(--mono); cursor: pointer; }
+  .drawer-k { display: block; font: 600 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: #a9c2bb; }
+  /* The line of work going down: a dot, the station and what the crew does there, joined by a dashed line. */
+  .top .route { order: 0; flex: none; flex-direction: column; align-items: stretch; gap: 0; }
+  .stations { flex: none; flex-direction: column; justify-content: flex-start; }
+  .stations li:not(:last-child)::after { top: 44px; left: 21px; width: 0; height: 22px; border-top: 0; border-left: 2px dashed #5b8078; }
+  .route a { flex-direction: row; justify-content: flex-start; gap: 14px; min-width: 0; min-height: 60px; padding: 4px; font-size: 15px; }
+  .route .dot { flex: none; width: 36px; height: 36px; }
+  .route .lbl { display: flex; flex-direction: column; text-align: left; }
+  .route .cap { display: block; font: 400 11px var(--mono); color: #a9c2bb; }
+  .route a[aria-current="page"] .cap { color: #f6d77a; }
+  .route-sep { display: block; width: 100%; height: 1px; margin: 6px 0; }
+  /* The crew, the spend, and at the bottom, at thumb height, light or dark and New. */
+  .top .drawer .crew-duty { display: flex; align-items: flex-start; padding: 0; }
+  .drawer .crew-caption { display: block; max-width: none; }
+  .top .drawer .spend { display: flex; min-width: 0; }
+  .drawer-actions { display: flex; gap: 10px; margin-top: auto; padding-top: 10px; }
+  .top .drawer #start { display: inline-flex; flex: 1; }
+}
+@media (max-width: 720px) and (prefers-reduced-motion: reduce) { .drawer, body.drawer-open .drawer { transition: none; } }
+.to-decide { gap: 6px; }
+.to-decide-words { white-space: nowrap; }
+/* Inside the drawer the parts keep the order they are written in (the bar's order is for wide screens). */
+@media (max-width: 720px) { .top .drawer .crew-duty, .top .drawer .spend, .top .drawer .route { order: 0; } }

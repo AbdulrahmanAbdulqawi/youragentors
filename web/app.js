@@ -45,6 +45,39 @@ document.getElementById("theme")?.addEventListener("click", () => {
 
 const view = document.getElementById("view");
 
+// On a phone the header's parts live in a side drawer (design A, chosen by Abdulrahman, 2026-11-22). The menu button
+// opens it; the ×, the dimmed page, Escape and any link in it close it. While it is open it is a dialog: the page
+// behind cannot be reached, and focus goes into it, then back to the menu button. Wider screens never open it.
+const menuButton = document.getElementById("menu");
+const drawer = document.getElementById("drawer");
+const scrim = document.getElementById("scrim");
+const phone = window.matchMedia("(max-width: 720px)");
+function setDrawer(open) {
+  if (!menuButton || !drawer) return;
+  const on = open && phone.matches;
+  const wasOpen = document.body.classList.contains("drawer-open");
+  document.body.classList.toggle("drawer-open", on);
+  menuButton.setAttribute("aria-expanded", String(on));
+  menuButton.setAttribute("aria-label", on ? "Close the menu" : "Open the menu");
+  if (on) {
+    drawer.setAttribute("role", "dialog");
+    drawer.setAttribute("aria-modal", "true");
+    drawer.setAttribute("aria-label", "Menu");
+  } else {
+    for (const name of ["role", "aria-modal", "aria-label"]) drawer.removeAttribute(name);
+  }
+  if (scrim) scrim.hidden = !on;
+  view.inert = on;
+  if (on) document.getElementById("drawer-close")?.focus();
+  else if (wasOpen && drawer.contains(document.activeElement)) menuButton.focus();
+}
+menuButton?.addEventListener("click", () => setDrawer(!document.body.classList.contains("drawer-open")));
+document.getElementById("drawer-close")?.addEventListener("click", () => setDrawer(false));
+scrim?.addEventListener("click", () => setDrawer(false));
+drawer?.addEventListener("click", (event) => { if (event.target.closest("a")) setDrawer(false); });
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && document.body.classList.contains("drawer-open")) setDrawer(false); });
+phone.addEventListener("change", () => setDrawer(false));
+
 /** Builds an element. Children are nodes or strings; strings become text nodes. */
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -2401,7 +2434,7 @@ async function showToDecide() {
     const reviews = await api("/api/reviews");
     const open = reviews.filter((r) => r.project !== GOLDEN_PROJECT && r.ok && r.decided < r.toDecide);
     if (open.length === 0) return void (pill.hidden = true);
-    fill(pill, icon("crew-you", { size: 34, motion: "live", stamp: false }), h("strong", {}, String(open.length)), h("span", { class: "to-decide-words" }, " to decide"));
+    fill(pill, icon("crew-you", { size: 34, motion: "live", stamp: false }), h("strong", {}, String(open.length)), h("span", { class: "to-decide-words" }, "to decide"));
     pill.setAttribute("aria-label", `${plural(open.length, "review")} to decide on`);
     // One review: straight to its first problem; several: History, where they are listed.
     pill.setAttribute("href", open.length === 1 ? `#/review/${open[0].id}` : "#/history");
