@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BudgetError, planByTurn, planRun, SDK_OVERHEAD_TOKENS, TOOL_FRAMING_TOKENS, TurnLedger, worstCaseUsd } from "./budget.ts";
+import { BudgetError, monthSpendFrom, OWN_TESTS, planByTurn, planRun, SDK_OVERHEAD_TOKENS, TOOL_FRAMING_TOKENS, TurnLedger, worstCaseUsd } from "./budget.ts";
 import { costOf, maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
 
 const opus = priceFor("claude-opus-5-5").price;
@@ -115,4 +115,30 @@ test("room held for an answer counts until it is settled at its real size", () =
   assert.equal(ledger.nextInputTokens(), before + 4500 + TOOL_FRAMING_TOKENS);
   ledger.settle(9000, 40);
   assert.equal(ledger.nextInputTokens(), before + 20 + TOOL_FRAMING_TOKENS);
+});
+
+test("the month's spending is counted per kind of run, DevCrew's own test runs apart, and per day for a week", () => {
+  // 3 December: the week reaches back into November, which the month's totals leave out.
+  const now = new Date("2026-12-03T10:00:00Z");
+  const spend = monthSpendFrom([
+    { kind: "review", day: "2026-12-01", yours: true, usd: 2, runs: 2 },
+    { kind: "review", day: "2026-12-03", yours: false, usd: 0.5, runs: 3 },
+    { kind: "implement", day: "2026-12-02", yours: true, usd: 3, runs: 1 },
+    { kind: "ask", day: "2026-12-03", yours: true, usd: 0.25, runs: 4 },
+    { kind: "implement-plan", day: "2026-12-03", yours: true, usd: 0.5, runs: 1 },
+    { kind: "implement-spec", day: "2026-12-03", yours: true, usd: 0.25, runs: 1 },
+    { kind: "index", day: "2026-12-01", yours: true, usd: 0, runs: 9 },
+    { kind: "review", day: "2026-11-29", yours: true, usd: 7, runs: 1 },
+  ], now);
+  assert.equal(spend.month, "2026-12");
+  assert.equal(spend.totalUsd, 6.5, "November is not this month");
+  assert.deepEqual(spend.byKind, [
+    { kind: "changes", usd: 3, runs: 1 },
+    { kind: "reviews", usd: 2, runs: 2 },
+    { kind: "plans and specs", usd: 0.75, runs: 2 },
+    { kind: OWN_TESTS, usd: 0.5, runs: 3 },
+    { kind: "questions", usd: 0.25, runs: 4 },
+  ], "free runs (project reads) are left out; runs of no project are DevCrew's own tests");
+  assert.deepEqual(spend.perDay.map((d) => d.day), ["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"]);
+  assert.deepEqual(spend.perDay.map((d) => d.usd), [0, 0, 7, 0, 2, 3, 1.5]);
 });

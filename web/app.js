@@ -1299,14 +1299,21 @@ function reviewName(r) {
 }
 
 async function historyView() {
-  const [all, proposals, status] = await Promise.all([api("/api/reviews"), api("/api/proposals"), api("/api/status")]);
   // Which project to show, and whether DevCrew's own golden-set runs are included: kept in the address, so Back works.
   const query = new URLSearchParams(location.hash.split("?")[1] ?? "");
   const only = query.get("project") ?? "";
+  // The charts come from the run log, which records each run's project: every kind of run, for the project chosen.
+  const [all, spend, status, known] = await Promise.all([
+    api("/api/reviews"),
+    api(`/api/spend${only ? `?project=${encodeURIComponent(only)}` : ""}`),
+    api("/api/status"),
+    api("/api/projects"),
+  ]);
   const golden = query.get("golden") === "1";
   const reviews = all.filter((r) => (golden || r.project !== GOLDEN_PROJECT) && (!only || r.project === only));
   const total = reviews.reduce((sum, r) => sum + r.costUsd, 0);
-  const projects = [...new Set(all.map((r) => r.project).filter((p) => p !== GOLDEN_PROJECT))].sort();
+  // Every project you have, and any other a review was for: a project with only changes or questions can be chosen too.
+  const projects = [...new Set([...known.map((p) => p.name), ...all.map((r) => r.project)].filter((p) => p !== GOLDEN_PROJECT))].sort();
   const goTo = (changes) => {
     const next = new URLSearchParams({ ...(only ? { project: only } : {}), ...(golden ? { golden: "1" } : {}), ...changes });
     for (const [k, v] of [...next]) if (!v) next.delete(k);
@@ -1318,48 +1325,41 @@ async function historyView() {
   const goldenBox = h("input", { id: "h-golden", type: "checkbox", checked: golden, onchange: (e) => goTo({ golden: e.target.checked ? "1" : "" }) });
   const hidden = all.filter((r) => r.project === GOLDEN_PROJECT).length;
   const undecided = reviews.filter((r) => r.decided < r.toDecide).length;
-  // This month on one receipt: the month's spend against the limit, split into reviews, changes and the rest
-  // (questions, plans, specs). Reviews and changes are added up from their own records; the rest is what remains.
+  // This month on one receipt: what was spent against the monthly limit, split by kind of run. With a project chosen,
+  // only that project's runs, measured against the same limit, with the month's whole total beside it.
   const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-  const inMonth = (iso) => Date.parse(iso) >= monthStart;
-  const reviewSpend = all.filter((r) => r.project !== GOLDEN_PROJECT && inMonth(r.startedAt)).reduce((sum, r) => sum + r.costUsd, 0);
-  const changeSpend = proposals.filter((p) => inMonth(p.startedAt)).reduce((sum, p) => sum + p.costUsd, 0);
-  const otherSpend = Math.max(0, status.spentUsd - reviewSpend - changeSpend);
-  const parts = [["reviews", reviewSpend, "ready"], ["changes", changeSpend, "pr"], ["the rest", otherSpend, "not-ready"]];
+  const TONE = { reviews: "ready", changes: "pr", questions: "questions", "plans and specs": "plans", "DevCrew's own tests": "not-ready" };
+  const parts = spend.byKind.filter((k) => k.usd > 0);
   const whole = Math.max(status.capUsd, status.spentUsd, 0.01);
-  const stack = h("div", { class: "stack-bar", role: "img", "aria-label": `${money(status.spentUsd)} of ${money(status.capUsd)} this month: ${parts.map(([label, usd]) => `${label} ${money(usd)}`).join(", ")}` },
-    parts.map(([label, usd, tone]) => {
-      const piece = h("i", { class: `tone-${tone}`, title: `${label}: ${money(usd)}` });
-      piece.style.width = `${(usd / whole) * 100}%`;
+  const stack = h("div", { class: "stack-bar", role: "img", "aria-label": `${only ? `${only}: ` : ""}${money(spend.totalUsd)} of ${money(status.capUsd)} this month: ${parts.map((k) => `${k.kind} ${money(k.usd)}`).join(", ") || "nothing yet"}` },
+    parts.map((k) => {
+      const piece = h("i", { class: `tone-${TONE[k.kind] ?? "not-ready"}`, title: `${k.kind}: ${money(k.usd)}` });
+      piece.style.width = `${(k.usd / whole) * 100}%`;
       return piece;
     }));
   const monthSheet = h("section", { class: "sheet", "aria-label": "This month" },
     h("div", { class: "row between" },
-      h("h2", { class: "sheet-k" }, now.toLocaleString("en-GB", { month: "long" })),
-      h("span", { class: "month-total" }, h("strong", {}, money(status.spentUsd)), ` / ${money(status.capUsd)}`)),
+      h("h2", { class: "sheet-k" }, only ? `${now.toLocaleString("en-GB", { month: "long" })} · ${only}` : now.toLocaleString("en-GB", { month: "long" })),
+      h("span", { class: "month-total" }, h("strong", {}, money(spend.totalUsd)), ` / ${money(status.capUsd)}`)),
     stack,
-    h("div", { class: "legend", "aria-hidden": "true" }, parts.map(([label, usd, tone]) => h("span", {}, h("i", { class: `tone-${tone}` }), `${label} ${money(usd)}`))));
+    h("div", { class: "legend", "aria-hidden": "true" },
+      parts.length === 0 ? h("span", {}, "nothing spent yet this month") : parts.map((k) => h("span", {}, h("i", { class: `tone-${TONE[k.kind] ?? "not-ready"}` }), `${k.kind} ${money(k.usd)}`))),
+    only && h("p", { class: "small muted" }, `${money(status.spentUsd)} spent this month across every project.`));
 
-  // Spend per day over the last seven days, reviews and changes together, on the desk.
-  const days = Array.from({ length: 7 }, (_, i) => {
-    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6 + i);
-    const next = day.getTime() + 86400000;
-    const on = (iso) => Date.parse(iso) >= day.getTime() && Date.parse(iso) < next;
-    const usd = all.filter((r) => r.project !== GOLDEN_PROJECT && on(r.startedAt)).reduce((s, r) => s + r.costUsd, 0)
-      + proposals.filter((p) => on(p.startedAt)).reduce((s, p) => s + p.costUsd, 0);
-    return { day, usd };
-  });
+  // Spend per day over the last seven days, every kind of run, on the desk.
+  const dayName = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
   const daySheet = h("section", { class: "desk-panel", "aria-label": "Spend per day" },
-    h("h2", { class: "sheet-k" }, "Per day"),
-    columnChart(days.map((d, i) => ({ value: d.usd, tone: i === 6 ? "today" : "day", title: `${d.day.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}: ${money(d.usd)}` })),
-      `Reviews and changes per day, the last seven days: ${days.map((d) => money(d.usd)).join(", ")}`),
-    h("div", { class: "row between chart-axis" }, h("span", {}, days[0].day.toLocaleDateString("en-GB", { day: "numeric", month: "short" })), h("span", {}, "today")));
+    h("h2", { class: "sheet-k" }, only ? `Per day · ${only}` : "Per day"),
+    columnChart(spend.perDay.map((d, i) => ({ value: d.usd, tone: i === spend.perDay.length - 1 ? "today" : "day", title: `${dayName(d.day)}: ${money(d.usd)}` })),
+      `${only ? `${only}, ` : ""}spend per day, the last seven days: ${spend.perDay.map((d) => `${dayName(d.day)} ${money(d.usd)}`).join(", ")}`),
+    h("div", { class: "row between chart-axis" }, h("span", {}, dayName(spend.perDay[0].day)), h("span", {}, "today")));
 
-  // How many of each kind of run, as a strip of glyphs.
-  const kinds = h("section", { class: "kinds", "aria-label": "Runs by kind" },
-    h("div", {}, icon("station-review", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(all.filter((r) => r.project !== GOLDEN_PROJECT).length)), h("span", {}, "reviews")),
-    h("div", {}, icon("station-implement", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(proposals.length)), h("span", {}, "changes")),
+  // How many runs of each kind this month, as a strip of glyphs, then the reviews still to decide.
+  const runsOf = (kind) => spend.byKind.find((k) => k.kind === kind)?.runs ?? 0;
+  const kinds = h("section", { class: "kinds", "aria-label": "Runs this month, by kind" },
+    h("div", {}, icon("station-review", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(runsOf("reviews"))), h("span", {}, "reviews")),
+    h("div", {}, icon("station-implement", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(runsOf("changes"))), h("span", {}, "changes")),
+    h("div", {}, icon("run-plan", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(runsOf("plans and specs"))), h("span", {}, "plans and specs")),
     h("div", {}, icon("ui-alert", { size: 22, tone: "gold", stamp: false }), h("strong", {}, String(undecided)), h("span", {}, "still to decide")));
 
   const dearest = Math.max(...reviews.map((r) => r.costUsd), 0.01);

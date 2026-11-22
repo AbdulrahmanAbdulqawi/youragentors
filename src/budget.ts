@@ -21,6 +21,84 @@ export async function spentThisMonth(db: Db): Promise<number> {
   return Number(rows[0].spent);
 }
 
+/** A run's kind as the History page names it. Project reads and test boxes cost nothing and are left out. */
+const SPEND_KIND: Record<string, string> = {
+  review: "reviews",
+  implement: "changes",
+  ask: "questions",
+  "implement-plan": "plans and specs",
+  "implement-spec": "plans and specs",
+};
+/** Runs that belong to none of your projects: DevCrew testing itself (the golden sets, fixtures). */
+export const OWN_TESTS = "DevCrew's own tests";
+
+export interface SpendRow {
+  kind: string;
+  /** The UTC day it started, YYYY-MM-DD. */
+  day: string;
+  /** Whether it belongs to one of your projects. */
+  yours: boolean;
+  usd: number;
+  runs: number;
+}
+export interface MonthSpend {
+  /** The month, YYYY-MM (UTC), as the monthly cap counts it. */
+  month: string;
+  totalUsd: number;
+  /** Spend and runs per kind, dearest first; DevCrew's own test runs as one kind of their own. */
+  byKind: { kind: string; usd: number; runs: number }[];
+  /** The last seven days, oldest first, ending today: what each cost. */
+  perDay: { day: string; usd: number }[];
+}
+
+/**
+ * This month's spending from the run log, as the History page shows it (asked for by Abdulrahman, 2026-11-22): per
+ * kind of run, and per day over the last seven days (which may reach into last month). A pure function of the rows.
+ */
+export function monthSpendFrom(rows: readonly SpendRow[], now: Date): MonthSpend {
+  const month = now.toISOString().slice(0, 7);
+  const byKind = new Map<string, { usd: number; runs: number }>();
+  let totalUsd = 0;
+  for (const row of rows) {
+    if (!row.day.startsWith(month)) continue;
+    totalUsd += row.usd;
+    const kind = row.yours ? SPEND_KIND[row.kind] : OWN_TESTS;
+    if (!kind) continue;
+    const seen = byKind.get(kind) ?? { usd: 0, runs: 0 };
+    seen.usd += row.usd;
+    seen.runs += row.runs;
+    byKind.set(kind, seen);
+  }
+  const perDay = Array.from({ length: 7 }, (_, i) => {
+    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6 + i)).toISOString().slice(0, 10);
+    return { day, usd: rows.filter((r) => r.day === day).reduce((sum, r) => sum + r.usd, 0) };
+  });
+  return {
+    month,
+    totalUsd,
+    byKind: [...byKind].map(([kind, v]) => ({ kind, ...v })).sort((a, b) => b.usd - a.usd),
+    perDay,
+  };
+}
+
+/** This month's spending, and the last seven days', for every project or only the one named. */
+export async function spendThisMonth(db: Db, project: string | undefined, now = new Date()): Promise<MonthSpend> {
+  const { rows } = await db.query(
+    `SELECT kind, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+            (repo IS NOT NULL AND repo IN (SELECT name FROM repos)) AS yours,
+            SUM(cost_usd) AS usd, COUNT(*) AS runs
+       FROM runs
+      WHERE started_at >= LEAST(date_trunc('month', $1::timestamptz AT TIME ZONE 'UTC'), date_trunc('day', $1::timestamptz AT TIME ZONE 'UTC') - interval '6 days') AT TIME ZONE 'UTC'
+        AND ($2::text IS NULL OR repo = $2)
+      GROUP BY 1, 2, 3`,
+    [now.toISOString(), project ?? null],
+  );
+  return monthSpendFrom(
+    rows.map((r: { kind: string; day: string; yours: boolean; usd: string; runs: string }) => ({ kind: r.kind, day: r.day, yours: r.yours, usd: Number(r.usd), runs: Number(r.runs) })),
+    now,
+  );
+}
+
 /**
  * The most a run may spend right now: the per-run cap, or what is left of the
  * month if that is less. Throws when the month is already used up.

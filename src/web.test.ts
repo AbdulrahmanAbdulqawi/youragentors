@@ -151,6 +151,15 @@ const db = {
     if (sql.includes("FROM repos WHERE name = $1")) {
       return params[0] === "shop" ? { rowCount: 1, rows: [{ name: "shop", root: target }] } : { rowCount: 0, rows: [] };
     }
+    // This month's spending per kind and day (History): a review and a change of yours today, a test run of DevCrew's.
+    if (sql.includes("AS yours")) {
+      const today = new Date().toISOString().slice(0, 10);
+      return { rowCount: 3, rows: [
+        { kind: "review", day: today, yours: true, usd: "0.40", runs: "1" },
+        { kind: "implement", day: today, yours: true, usd: "1.10", runs: "1" },
+        { kind: "review", day: today, yours: false, usd: "0.05", runs: "2" },
+      ] };
+    }
     if (sql.includes("sum(cost_usd)") || sql.includes("SUM(cost_usd)")) return { rowCount: 1, rows: [{ spent: "1.74", sum: "1.74", total: "1.74" }] };
     return { rowCount: 0, rows: [] };
   },
@@ -944,4 +953,22 @@ test("a DevCrew pull request's failed check and comment become a fix on its bran
       throw new Error("no model call in these tests");
     };
   }
+});
+
+test("History's spending is read from the run log, for every project or the one asked for", async () => {
+  queries.length = 0;
+  const all = JSON.parse((await call("GET", "/api/spend")).text);
+  assert.deepEqual(all.byKind, [
+    { kind: "changes", usd: 1.1, runs: 1 },
+    { kind: "reviews", usd: 0.4, runs: 1 },
+    { kind: "DevCrew's own tests", usd: 0.05, runs: 2 },
+  ]);
+  assert.equal(all.perDay.length, 7);
+  assert.equal(all.project, null);
+  assert.equal(queries.find((q) => q.sql.includes("AS yours"))!.params[1], null, "every project");
+  queries.length = 0;
+  const one = JSON.parse((await call("GET", "/api/spend?project=shop")).text);
+  assert.equal(one.project, "shop");
+  assert.equal(queries.find((q) => q.sql.includes("AS yours"))!.params[1], "shop", "only that project's runs");
+  assert.equal((await call("GET", "/api/spend?project=..%2Fx")).status, 400, "not a project name");
 });

@@ -20,7 +20,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { CallModel } from "./agent.ts";
-import { BudgetError, spentThisMonth } from "./budget.ts";
+import { BudgetError, spendThisMonth, spentThisMonth } from "./budget.ts";
 import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey, updateSettings } from "./config.ts";
 import type { Db } from "./db.ts";
 import { DiffError, readChange, resolveCommit } from "./diff.ts";
@@ -497,6 +497,16 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       method: "GET",
       pattern: /^\/api\/settings$/,
       run: async () => ({ settings: adjustableSettings(envFile), spentUsd: await spentThisMonth(db) }),
+    },
+    {
+      // This month's spending per kind and per day, from the run log, for every project or one (History's charts).
+      method: "GET",
+      pattern: /^\/api\/spend$/,
+      run: async (_match, _request, url) => {
+        const project = url.searchParams.get("project") || undefined;
+        if (project !== undefined && !/^[\w.-]{1,100}$/.test(project)) throw new HttpError(400, "That is not a project name.");
+        return { ...(await spendThisMonth(db, project)), project: project ?? null, capUsd: config.budget.maxUsdPerMonth };
+      },
     },
     {
       method: "POST",

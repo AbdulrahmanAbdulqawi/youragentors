@@ -93,6 +93,11 @@ export async function migrate(db: Db): Promise<void> {
       detail        jsonb NOT NULL DEFAULT '{}'
     );
 
+    -- Runs logged before every kind recorded its project (plans and spec drafts, until 2026-11-22): their project
+    -- is found from the folder they ran in. Runs in no project's folder (DevCrew's own test runs) stay without one.
+    UPDATE runs SET repo = repos.name FROM repos
+     WHERE runs.repo IS NULL AND runs.detail->>'repoRoot' = repos.root;
+
     -- What the person decided about each finding of a review, from the screen.
     -- One row per reviewed line; deciding again replaces the row.
     CREATE TABLE IF NOT EXISTS review_decisions (
@@ -108,7 +113,11 @@ export async function migrate(db: Db): Promise<void> {
 
 export interface RunRecord {
   kind: string;
-  repo?: string;
+  /**
+   * The project the run was for, so spending can be counted per project (History). Required, so no new kind of run
+   * can leave it out by accident; undefined only for runs that belong to no project (DevCrew's own test runs).
+   */
+  repo: string | undefined;
   durationMs: number;
   inputTokens?: number;
   outputTokens?: number;
