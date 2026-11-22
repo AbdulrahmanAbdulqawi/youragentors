@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
 import { combineSuites, judge, parseTestReport, runProjectTests, runSuitesOnCommit, runTestSuites, type SuiteOutcome, type TestRunSummary } from "./test-run.ts";
+import type { LiveTests } from "./test-progress.ts";
 
 const junit = (failing: string[], passing: string[] = ["ok"]) =>
   `<testsuites>${passing.map((n) => `<testcase classname="t" name="${n}"/>`).join("")}${failing
@@ -220,4 +221,46 @@ test("tests that can never run in a box are for a person to run: the change can 
   // A box that is not ready is DevCrew's to fix, not the person's: it still keeps the change from being ready.
   const broken = await runTestSuites([backend, { ...backend, name: "Web", unavailable: "its test box failed to build" }], where, passing);
   assert.deepEqual([broken.verdict, broken.ok], ["could not run", false]);
+});
+
+test("the test step is told as it goes: each suite waits, runs and ends, with counts and failing tests (for the screen)", async () => {
+  // Asked for by Abdulrahman, 2026-11-22: which tests pass and fail while a change is tested, and why they fail.
+  const where = { repoRoot: "/code/shop", baseCommit: "abc", patch: "diff" };
+  const suites = [
+    { name: "Node (karma) in shop.client", image: "devcrew-test/shop-node-shop.client:1", command: ["/devcrew/run-tests"] },
+    { name: "Flutter in mobile", image: "", command: ["/devcrew/run-tests"], unavailable: "its test box failed to build" },
+  ];
+  const snapshots: LiveTests[] = [];
+  const fakeRun = async (request: SandboxRequest) => {
+    request.onStart?.();
+    request.onOutput?.("Chrome Headless 156.0.0.0 (Linux 0.0.0): Executed 1 of 2 SUCCESS (0 secs)\n");
+    return request.patch
+      ? result({ exitCode: 1, passed: false, reports: { "r.xml": junit(["cart"], ["a"]) } })
+      : result({ reports: { "r.xml": junit([], ["a", "cart"]) } });
+  };
+  const outcome = await runTestSuites(suites, where, fakeRun, undefined, (live) => snapshots.push(structuredClone(live)));
+  assert.deepEqual(snapshots[0], {
+    suites: [
+      { suite: "Node (karma) in shop.client", state: "waiting", runs: [] },
+      { suite: "Flutter in mobile", state: "not run", runs: [] },
+    ],
+  });
+  assert.ok(snapshots.some((s) => s.suites[0]!.state === "running" && s.suites[0]!.runs.some((r) => r.state === "running" && r.counts.total === 2)), "counts while it runs");
+  const last = snapshots.at(-1)!;
+  const [node, flutter] = last.suites;
+  assert.equal(node!.state, "done");
+  assert.equal(node!.verdict, "failed");
+  assert.deepEqual(node!.newFailures, ["t.cart"]);
+  assert.deepEqual(node!.runs.map((r) => [r.which, r.state, r.result]), [
+    ["old code", "done", "passed"],
+    ["changed code", "done", "failed"],
+    ["changed code, again", "done", "failed"],
+  ]);
+  const changed = node!.runs[1]!;
+  assert.deepEqual(changed.counts, { passed: 1, failed: 1, skipped: 0, total: 2 }, "from the report once done");
+  assert.deepEqual(changed.failures, [{ name: "t.cart", message: "x" }]);
+  assert.equal(flutter!.verdict, "could not run");
+  // The proposal keeps the same counts and failures for its page.
+  assert.deepEqual(outcome.suites![0]!.proposal?.failures, [{ name: "t.cart", message: "x" }]);
+  assert.deepEqual(outcome.suites![0]!.proposal?.counts, { passed: 1, failed: 1, skipped: 0, total: 2 });
 });

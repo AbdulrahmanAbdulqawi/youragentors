@@ -745,3 +745,17 @@ code.inline.cmd { display: block; padding: 10px 12px; border: 1px solid var(--li
 .agent { border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 4px; }
 .agent p { margin: 0; }
 .agent-last { overflow-wrap: anywhere; }
+
+/* The test step as it runs, and what fails (asked for by Abdulrahman, 2026-11-22). Names and errors are the project's text. */
+.live-tests { display: flex; flex-direction: column; gap: 10px; }
+.live-suite { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line-2); }
+.live-suite:first-child { border-top: 0; padding-top: 0; }
+.live-suite .break { overflow-wrap: anywhere; min-width: 0; }
+.live-run { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; background: var(--sunk); border-radius: 8px; }
+.live-run p { margin: 0; }
+.live-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fail-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.fail > summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; cursor: pointer; font-size: 13px; }
+.fail-name { overflow-wrap: anywhere; min-width: 0; font-family: var(--mono); font-size: 12px; }
+.fail > summary .tag { flex: none; }
+.fail-msg { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }

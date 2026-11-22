@@ -77,6 +77,10 @@ export interface SandboxRequest {
   /** A Node box's packages, put where the project expects them: DevCrew's read-only volume, filled when the box was built. */
   packages?: PackagesMount;
   limits?: Partial<SandboxLimits>;
+  /** Told when the tests themselves start: after any wait for memory and the database's start. For the screen. */
+  onStart?: () => void;
+  /** Given the command's output as it comes, as text: for the screen. Untrusted: shown as text, never given to a model. */
+  onOutput?: (text: string) => void;
   /** Where copies are made; the system temp folder unless a test gives its own. */
   scratchRoot?: string;
 }
@@ -451,6 +455,10 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
       handle?.kill();
       await capture(spawner, "docker", ["kill", name]).catch(() => undefined);
     };
+    // For the screen: the output as text (a character split across two chunks is joined), and when the tests start.
+    const decoder = new TextDecoder();
+    const watch = request.onOutput;
+    request.onStart?.();
     handle = spawner("docker", dockerRunArgs(request.image, request.command, copyDir, name, limits, {
       ...(scriptDir ? { scriptDir } : {}),
       ...(databaseContainer ? { databaseContainer } : {}),
@@ -458,6 +466,7 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
     }), {
       onOutput: (chunk) => {
         outputBytes += chunk.length;
+        if (watch && !outputTooLarge) watch(decoder.decode(chunk, { stream: true }));
         kept.push(chunk);
         keptBytes += chunk.length;
         while (keptBytes - kept[0]!.length >= limits.outputKeepBytes) keptBytes -= kept.shift()!.length;

@@ -11,6 +11,18 @@
 
 import type { ProjectTests, TestSuiteSetup } from "./project-tests.ts";
 import { type DatabaseRequest, type PackagesMount, runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
+import {
+  countsFromOutput,
+  failuresFromOutput,
+  followOutput,
+  type LiveRun,
+  type LiveSuite,
+  type LiveTests,
+  MAX_FAILURES,
+  reportDetails,
+  type TestCounts,
+  type TestFailure,
+} from "./test-progress.ts";
 
 export type TestVerdict =
   | "passed"
@@ -33,6 +45,10 @@ export interface TestRunSummary {
   /** Tests counted in the reports, when there were any. */
   total?: number;
   outputTail: string;
+  /** For the person: passed, failed, skipped, from the reports or else the output. */
+  counts?: TestCounts;
+  /** For the person: each failing test with the start of its error (at most MAX_FAILURES). */
+  failures?: TestFailure[];
 }
 
 export interface TestOutcome {
@@ -123,6 +139,18 @@ export function parseTestReport(xml: string): { total: number; failing: string[]
 
 function summarise(result: SandboxResult): TestRunSummary {
   const parsed = Object.values(result.reports).map(parseTestReport).filter((r) => r !== undefined);
+  // What the person sees: the reports' counts and messages; without a report, what the tool printed.
+  const details = Object.values(result.reports).map(reportDetails).filter((r) => r !== undefined);
+  const counts: TestCounts =
+    details.length > 0
+      ? {
+          passed: details.reduce((n, d) => n + d.passed, 0),
+          failed: details.reduce((n, d) => n + d.failed, 0),
+          skipped: details.reduce((n, d) => n + d.skipped, 0),
+          total: details.reduce((n, d) => n + d.passed + d.failed + d.skipped, 0),
+        }
+      : countsFromOutput(result.outputTail);
+  const failures = details.length > 0 ? details.flatMap((d) => d.failures).slice(0, MAX_FAILURES) : failuresFromOutput(result.outputTail);
   return {
     exitCode: result.exitCode,
     timedOut: result.timedOut,
@@ -130,6 +158,8 @@ function summarise(result: SandboxResult): TestRunSummary {
     failing: parsed.length > 0 ? [...new Set(parsed.flatMap((r) => r.failing))].sort() : undefined,
     total: parsed.length > 0 ? parsed.reduce((n, r) => n + r.total, 0) : undefined,
     outputTail: result.outputTail.slice(-8000),
+    ...(Object.keys(counts).length > 0 ? { counts } : {}),
+    ...(failures.length > 0 ? { failures } : {}),
   };
 }
 
@@ -186,9 +216,42 @@ export async function runProjectTests(
   setup: ProjectTests,
   where: { repoRoot: string; baseCommit: string; patch: string },
   run: (request: SandboxRequest) => Promise<SandboxResult> = runInSandbox,
+  live?: { suite: LiveSuite; changed: () => void },
 ): Promise<TestOutcome> {
   // A test box gets its run script with each run; a person's own setup has none.
   const { script, database, packages } = setup as { script?: string; database?: DatabaseRequest; packages?: PackagesMount };
+  /** Runs once, and for the person watching keeps the run's state: waiting, running (counts as they come), done. */
+  const watched = async (request: SandboxRequest, which: LiveRun["which"]): Promise<SandboxResult> => {
+    if (!live) return run(request);
+    const entry: LiveRun = { which, state: "waiting", counts: {}, failures: [], lastLine: "" };
+    live.suite.runs.push(entry);
+    live.changed();
+    const done = (fields: Partial<LiveRun>) => {
+      Object.assign(entry, { state: "done", endedAt: new Date().toISOString(), ...fields });
+      live.changed();
+    };
+    try {
+      const result = await run({
+        ...request,
+        onStart: () => {
+          Object.assign(entry, { state: "running", startedAt: new Date().toISOString() });
+          live.suite.state = "running";
+          live.changed();
+        },
+        onOutput: followOutput(entry, live.changed),
+      });
+      const summary = summarise(result);
+      done({
+        counts: summary.counts ?? entry.counts,
+        failures: summary.failures ?? entry.failures,
+        result: summary.timedOut ? "timed out" : summary.exitCode === 0 ? "passed" : "failed",
+      });
+      return result;
+    } catch (error) {
+      done({ lastLine: (error as Error).message.slice(0, 200) });
+      throw error;
+    }
+  };
   const request = {
     repoRoot: where.repoRoot,
     commit: where.baseCommit,
@@ -200,16 +263,17 @@ export async function runProjectTests(
     // A Node box's packages where the project expects them (its own node_modules), read-only.
     ...(packages ? { packages } : {}),
   };
+  let outcome: TestOutcome;
   try {
-    const [baseResult, proposalResult] = await Promise.all([run(request), run({ ...request, patch: where.patch })]);
+    const [baseResult, proposalResult] = await Promise.all([watched(request, "old code"), watched({ ...request, patch: where.patch }, "changed code")]);
     let rerunPassed: boolean | undefined;
     if (!proposalResult.passed && !proposalResult.timedOut) {
-      rerunPassed = (await run({ ...request, patch: where.patch })).passed;
+      rerunPassed = (await watched({ ...request, patch: where.patch }, "changed code, again")).passed;
     }
-    return { image: setup.image, command: setup.command, ...judge(summarise(baseResult), summarise(proposalResult), rerunPassed) };
+    outcome = { image: setup.image, command: setup.command, ...judge(summarise(baseResult), summarise(proposalResult), rerunPassed) };
   } catch (error) {
     if (!(error instanceof SandboxError)) throw error;
-    return {
+    outcome = {
       verdict: "could not run",
       ok: false,
       summary: `The project's tests could not be run: ${error.message}`,
@@ -218,6 +282,11 @@ export async function runProjectTests(
       newFailures: [],
     };
   }
+  if (live) {
+    Object.assign(live.suite, { state: "done", verdict: outcome.verdict, newFailures: outcome.newFailures.slice(0, MAX_FAILURES) });
+    live.changed();
+  }
+  return outcome;
 }
 
 /**
@@ -275,9 +344,14 @@ export async function runTestSuites(
   where: { repoRoot: string; baseCommit: string; patch: string },
   run: (request: SandboxRequest) => Promise<SandboxResult> = runInSandbox,
   onSuite?: (name: string, outcome: TestOutcome) => void,
+  /** Told the whole test step's state whenever it changes, for the screen (src/test-progress.ts). */
+  onLive?: (live: LiveTests) => void,
 ): Promise<TestOutcome> {
   const outcomes: SuiteOutcome[] = [];
-  for (const suite of suites) {
+  const live: LiveTests = { suites: suites.map((s) => ({ suite: s.name, state: s.unavailable ? "not run" : "waiting", runs: [] })) };
+  const changed = () => onLive?.(live);
+  changed();
+  for (const [i, suite] of suites.entries()) {
     const outcome: TestOutcome = suite.unavailable
       ? {
           verdict: suite.runYourself ? "run yourself" : "could not run",
@@ -287,7 +361,11 @@ export async function runTestSuites(
           command: suite.command,
           newFailures: [],
         }
-      : await runProjectTests(suite, where, run);
+      : await runProjectTests(suite, where, run, onLive ? { suite: live.suites[i]!, changed } : undefined);
+    if (suite.unavailable) {
+      live.suites[i]!.verdict = outcome.verdict;
+      changed();
+    }
     onSuite?.(suite.name, outcome);
     outcomes.push({ suite: suite.name, ...outcome });
   }

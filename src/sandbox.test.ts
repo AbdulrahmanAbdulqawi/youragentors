@@ -394,3 +394,18 @@ test("test runs share Docker's memory: a run waits until what it needs is free, 
   big();
   assert.equal(fake.calls.filter((c) => c[0] === "info").length, 1, "Docker's memory is read once");
 });
+
+test("the tests' output reaches whoever watches, as text, after they are told the tests started", async () => {
+  const t = makeTarget();
+  try {
+    const seen: string[] = [];
+    // Two lines, in order, after the start.
+    const plainFake = fakeDocker({ run: (_copy, write) => (write("Executed 1 of 2\n"), write("Executed 2 of 2\n"), 0) });
+    const result = await runInSandbox(request(t, { onStart: () => seen.push("start"), onOutput: (text: string) => seen.push(text) }), { spawner: plainFake.spawner });
+    assert.equal(result.passed, true);
+    assert.deepEqual(seen, ["start", "Executed 1 of 2\n", "Executed 2 of 2\n"]);
+    assert.equal(result.outputTail, "Executed 1 of 2\nExecuted 2 of 2\n", "what DevCrew keeps is unchanged");
+  } finally {
+    rmSync(t.root, { recursive: true, force: true });
+  }
+});

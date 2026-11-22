@@ -547,7 +547,7 @@ async function jobView(id) {
     message.textContent = job.message;
     showActivity(job);
     // The bar, the step it is on and the time left; drawn again on every poll.
-    fill(progress, job.state === "running" ? [progressBlock(job), job.kind === "plan-run" && agentsBlock(job)] : []);
+    fill(progress, job.state === "running" ? [progressBlock(job), job.kind === "plan-run" && agentsBlock(job), testsOfJob(job)] : []);
     journeyCard.hidden = false;
     fill(journeyCard, h("div", { class: "caps" }, "Where this is"), timeline(job));
     if (job.state === "running") return void setTimeout(poll, 1500);
@@ -726,7 +726,79 @@ async function doneView(id, loaded) {
 // ---------------------------------------------------------------- projects
 
 /** One run of a project's tests on a proposal: its verdict, where it ran, before and after, what broke. */
+/** "690 passed · 1 failed · 22 skipped of 713": only the numbers the test tool gave. */
+function countsLine(c) {
+  if (!c) return "";
+  const parts = [
+    c.passed !== undefined && `${c.passed.toLocaleString()} passed`,
+    c.failed !== undefined && `${c.failed.toLocaleString()} failed`,
+    c.skipped ? `${c.skipped.toLocaleString()} skipped` : false,
+  ].filter(Boolean);
+  if (parts.length === 0) return c.total ? `${c.total.toLocaleString()} tests` : "";
+  return parts.join(" · ") + (c.total ? ` of ${c.total.toLocaleString()}` : "");
+}
+
+/**
+ * Failing tests, each with the start of its error. `mark` says, for a test's name, whether it fails only with the
+ * change. Names and messages are the project's own: shown as text, never as markup.
+ */
+function failureList(failures, mark) {
+  if (!failures || failures.length === 0) return false;
+  const shown = failures.slice(0, 12);
+  return h("div", { class: "fail-list" },
+    shown.map((f) =>
+      h("details", { class: "fail" },
+        h("summary", {},
+          h("span", { class: "fail-name" }, f.name),
+          mark && mark(f.name)),
+        f.message ? h("pre", { class: "code fail-msg" }, f.message) : h("p", { class: "small muted" }, "No error message was given."))),
+    failures.length > shown.length && h("p", { class: "small muted" }, `and ${failures.length - shown.length} more`));
+}
+
+/** One run of a suite while the change is tested (src/test-progress.ts): old or changed code, its counts and failures. */
+function liveRunRow(run, mark) {
+  const since = run.startedAt ? Date.parse(run.startedAt) : null;
+  const took = since === null ? "" : duration((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - since);
+  const state = run.state === "waiting" ? h("span", { class: "state" }, "Waiting its turn (memory or the database)")
+    : run.state === "running" ? h("span", { class: "state warn" }, `Running · ${took}`)
+      : h("span", { class: `state ${run.result === "passed" ? "good" : "bad"}` }, `${run.result === "passed" ? "Passed" : run.result === "timed out" ? "Timed out" : "Failed"} · ${took}`);
+  const counts = countsLine(run.counts);
+  return h("div", { class: "live-run" },
+    h("div", { class: "row between" }, h("strong", { class: "small" }, run.which === "old code" ? "Old code (before the change)" : run.which === "changed code" ? "With the change" : "With the change, run again"), state),
+    counts && h("p", { class: "small mono" }, counts),
+    run.state === "running" && run.lastLine && h("p", { class: "small muted mono live-line" }, run.lastLine),
+    failureList(run.failures, run.which === "old code" ? null : mark));
+}
+
+/** The test step of one change: each suite, its runs and what fails. Drawn again on every poll while it runs. */
+function liveTestsBlock(live) {
+  return h("div", { class: "live-tests" },
+    live.suites.map((s) => {
+      const failedBefore = new Set((s.runs.find((r) => r.which === "old code")?.failures ?? []).map((f) => f.name));
+      const mark = (name) => (s.newFailures ?? []).includes(name) ? h("span", { class: "tag bad" }, "Only with the change")
+        : failedBefore.has(name) ? h("span", { class: "tag" }, "Failed before too") : false;
+      const tag = s.state === "waiting" ? h("span", { class: "tag" }, "Waiting")
+        : s.state === "running" ? h("span", { class: "tag blue" }, "Running")
+          : h("span", { class: `tag ${s.verdict === "passed" || s.verdict === "already failing" ? "ok" : s.verdict === "run yourself" || s.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[s.verdict] ?? s.verdict ?? "Not run");
+      return h("div", { class: "live-suite" },
+        h("div", { class: "row between" }, h("span", { class: "strong break" }, s.suite), tag),
+        s.runs.map((r) => liveRunRow(r, mark)));
+    }));
+}
+
+/** On a job's page: the test step of each change being tested, by spec in a plan run. */
+function testsOfJob(job) {
+  const entries = Object.entries(job.tests ?? {});
+  if (entries.length === 0) return false;
+  return h("div", { class: "agents" },
+    h("div", { class: "caps" }, "Tests"),
+    entries.map(([agent, live]) => h("div", { class: "agent" }, agent && h("strong", {}, agent.replace(/\.json$/, "")), liveTestsBlock(live))));
+}
+
 function testBlock(t) {
+  const failedBefore = new Set([...(t.base?.failing ?? []), ...(t.base?.failures ?? []).map((f) => f.name)]);
+  const mark = (name) => (t.newFailures ?? []).includes(name) ? h("span", { class: "tag bad" }, "Only with the change")
+    : failedBefore.has(name) ? h("span", { class: "tag" }, "Failed before too") : false;
   return [
     h("div", { class: "row" },
       h("span", { class: `state ${t.verdict === "not run" ? "" : t.verdict === "run yourself" ? "warn" : t.ok ? "good" : t.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[t.verdict] ?? t.verdict),
@@ -735,7 +807,10 @@ function testBlock(t) {
     t.base && t.proposal && h("div", { class: "facts" },
       h("div", {}, h("div", { class: "k" }, "Before the change"), h("div", { class: "v" }, testLine(t.base))),
       h("div", {}, h("div", { class: "k" }, "With the change"), h("div", { class: "v" }, testLine(t.proposal)))),
-    (t.newFailures ?? []).length > 0 && h("div", { class: "rows" }, t.newFailures.map((name) => h("div", {}, h("span", { class: "strong break" }, name), h("span", { class: "state bad" }, "Fails only with the change")))),
+    // Each failing test with its error, marked new or old; older proposals have only the names of new failures.
+    t.proposal?.failures?.length > 0
+      ? [h("div", { class: "caps" }, "Failing with the change"), failureList(t.proposal.failures, mark)]
+      : (t.newFailures ?? []).length > 0 && h("div", { class: "rows" }, t.newFailures.map((name) => h("div", {}, h("span", { class: "strong break" }, name), h("span", { class: "state bad" }, "Fails only with the change")))),
     t.proposal && !t.ok && h("details", {}, h("summary", { class: "linkbtn" }, "The test output (its end)"), h("pre", { class: "code" }, t.proposal.outputTail)),
   ];
 }
@@ -1703,6 +1778,7 @@ const TEST_VERDICT = {
   "not run": "Not run",
 };
 const testLine = (run) => run.timedOut ? "timed out"
+  : run.counts && countsLine(run.counts) ? countsLine(run.counts)
   : run.total !== undefined ? `${run.total - (run.failing?.length ?? 0)}/${run.total} pass`
     : run.exitCode === 0 ? "pass" : `fail (exit ${run.exitCode})`;
 

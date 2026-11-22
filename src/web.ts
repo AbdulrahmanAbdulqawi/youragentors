@@ -15,6 +15,7 @@
 
 import { randomBytes } from "node:crypto";
 import type { ActivityLine } from "./activity.ts";
+import type { LiveTests } from "./test-progress.ts";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -195,6 +196,11 @@ interface Job {
   activity?: { at: string; text: string; stage?: boolean }[];
   /** What the job has spent so far, while it runs. */
   spentSoFarUsd?: number;
+  /**
+   * The test step of each change the job is testing, by spec name ("" for a single change): each suite's runs,
+   * counts and failing tests, as they go (src/test-progress.ts). Test names and messages are the project's: text only.
+   */
+  tests?: Record<string, LiveTests>;
   startedAt: string;
   /** The review's run id, once it has finished. */
   reviewId?: number;
@@ -339,6 +345,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       if (line.stage && line.step) beginStep(job, line.step);
     },
     onSpent: (usd: number) => void (job.spentSoFarUsd = usd),
+    onTests: (live: LiveTests) => void ((job.tests ??= {})[live.agent ?? ""] = structuredClone(live)),
   });
 
   /**

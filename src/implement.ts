@@ -35,6 +35,7 @@ import { priceFor } from "./pricing.ts";
 import type { TestSuiteSetup } from "./project-tests.ts";
 import { ProposalError, withProposal } from "./proposal.ts";
 import type { SandboxRequest, SandboxResult } from "./sandbox.ts";
+import type { LiveTests } from "./test-progress.ts";
 import { runTestSuites, type TestOutcome } from "./test-run.ts";
 import { indexSearchTool, type ReviewResult, reviewAsJson, runReview } from "./review.ts";
 import type { Spec } from "./spec.ts";
@@ -59,6 +60,8 @@ export interface ImplementDeps {
   onActivity?: OnActivity;
   /** Told what the run has spent so far, as it goes. */
   onSpent?: (usd: number) => void;
+  /** Told the test step's state as it changes: each suite's runs, counts and failing tests (src/test-progress.ts). */
+  onTests?: (live: LiveTests) => void;
 }
 
 export interface PlannedImplement {
@@ -361,6 +364,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
         { repoRoot: planned.repoRoot, baseCommit: planned.baseCommit, patch },
         deps.tests.run,
         many ? (name, outcome) => note(`Tests in ${name}: ${outcome.verdict}.`) : undefined,
+        deps.onTests,
       );
       // One reason per suite that is not passing, each fixable or not on its own.
       if (many) {

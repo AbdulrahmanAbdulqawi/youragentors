@@ -14,6 +14,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ActivityLine } from "./activity.ts";
+import type { LiveTests } from "./test-progress.ts";
 import { BudgetError, spentThisMonth } from "./budget.ts";
 import type { Config } from "./config.ts";
 import { type ImplementDeps, type ImplementOutcome, planImplement, type PlannedImplement, runImplement } from "./implement.ts";
@@ -165,6 +166,8 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
       ...deps,
       config: { ...config, budget: { ...config.budget, maxUsdPerImplement: allowanceUsd } },
       onActivity: deps.onActivity && ((line: ActivityLine) => deps.onActivity!({ ...line, text: `${item.name}: ${line.text}` })),
+      // Each spec's test step, named by its spec: two can be testing at once.
+      onTests: deps.onTests && ((live: LiveTests) => deps.onTests!({ ...live, agent: item.name })),
       onSpent: (usd: number) => {
         live.set(item.name, usd);
         tellSpent();
