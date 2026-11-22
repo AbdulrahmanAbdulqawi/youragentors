@@ -233,7 +233,7 @@ export async function writePlanDraft(
   deps: PlannerDeps,
   request: string,
   prepared: PreparedPlanner,
-  where: { repoRoot: string; base: string; baseCommit: string },
+  where: { repoRoot: string; base: string; baseCommit: string; project?: string },
 ): Promise<PlanDraft & { usage: { inputTokens: number; outputTokens: number; costUsd: number }; toolCalls: string[] }> {
   const { db, config } = deps;
   const started = Date.now();
@@ -259,6 +259,8 @@ export async function writePlanDraft(
   const log = (ok: boolean, usage: { inputTokens: number; outputTokens: number; costUsd: number }, detail: Record<string, unknown>) =>
     logRun(db, {
       kind: "implement-plan",
+      // The project, so spending can be counted per project.
+      repo: where.project,
       durationMs: Date.now() - started,
       ...usage,
       ok,

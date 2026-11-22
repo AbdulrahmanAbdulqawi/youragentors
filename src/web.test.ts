@@ -436,6 +436,23 @@ test("planning needs a known project, and is refused when it is not sent as JSON
   assert.equal(notJson.status, 403);
 });
 
+test("the branch list says which branches have commits the main branch lacks, so merged ones can be set apart", async () => {
+  // Made without touching the checkout: "merged" is main itself, "work" has one commit of its own.
+  gitIn(target, "branch", "merged", "main");
+  const own = gitIn(target, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "work").trim();
+  gitIn(target, "branch", "work", own);
+  try {
+    const res = await call("GET", "/api/projects/shop/branches");
+    assert.equal(res.status, 200);
+    const body = JSON.parse(res.text);
+    assert.equal(body.trunk, "main");
+    assert.deepEqual([body.ahead.main, body.ahead.merged, body.ahead.work], [0, 0, 1]);
+    assert.deepEqual([...body.branches].sort(), ["main", "merged", "work"]);
+  } finally {
+    gitIn(target, "branch", "-q", "-D", "merged", "work");
+  }
+});
+
 test("proposals are listed and read back; anything outside proposals/ is a 404", async () => {
   const list = await call("GET", "/api/proposals");
   assert.equal(list.status, 200);
@@ -684,7 +701,7 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     const texts: string[] = done.activity.map((a: { text: string }) => a.text);
     assert.ok(texts.includes("spec-1: The implementer is reading the project and writing the change."), texts.join(" | "));
     assert.ok(texts.includes("spec-9: The review is done: 0 must fix, 0 worth fixing, 0 minor."), texts.join(" | "));
-    assert.ok(done.activity.find((a: { text: string; stage?: boolean }) => a.text === "spec-1: Building the change and running the code checks.").stage);
+    assert.ok(done.activity.find((a: { text: string; stage?: boolean }) => a.text === "spec-1: Putting the change in a copy of the project and running the code checks.").stage);
     assert.ok(Math.abs(done.spentSoFarUsd - done.spentUsd) < 1e-9, `${done.spentSoFarUsd} vs ${done.spentUsd}`);
   } finally {
     model = async () => {

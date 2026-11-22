@@ -18,14 +18,22 @@ const result = (over: Record<string, unknown> = {}) =>
     implementer: { ok: true, toolCalls: ["read_file(a)"] },
     edits: { files: ["a.js", "test/a.test.js"], created: ["test/a.test.js"], refused: [] },
     contract: { checks: [{ id: "c1", file: "a.js", must: "match", pattern: "2", why: "w", passed: true, match: { line: 1, text: "a = 2" } }] },
-    review: { counts: { blocker: 0, "should-fix": 0, nit: 1 }, issues: [{ title: "nit" }], reviewers: [{ reviewer: "tests", ok: true, findings: 1 }] },
+    review: {
+      counts: { blocker: 0, "should-fix": 0, nit: 1 },
+      issues: [{ title: "nit" }],
+      leftOut: [
+        { reason: "low confidence", finding: { reviewer: "security", title: "maybe a leak", confidence: 0.45 } },
+        { reason: "duplicate", finding: { reviewer: "tests", title: "nit again" } },
+      ],
+      reviewers: [{ reviewer: "tests", ok: true, findings: 1 }],
+    },
     ...over,
   });
 
 test("a saved proposal is listed newest first and read back whole; nothing is overwritten", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "devcrew-proposals-"));
   try {
-    const files = { "result.json": result(), "spec.json": '{"goal":"Raise a to 2.","files":["a.js"]}', "handoff.md": "# Handoff from the implementer\n\nDone.\n", "change.patch": "diff --git a/a.js b/a.js\n" };
+    const files = { "result.json": result(), "spec.json": '{"title":"Raise a to 2","goal":"Raise a to 2.","files":["a.js"]}', "handoff.md": "# Handoff from the implementer\n\nDone.\n", "change.patch": "diff --git a/a.js b/a.js\n" };
     const older = await saveProposal(dir, "shop", "a9be9537ee", files, new Date("2026-11-18T11:00:51.059Z"));
     const newer = await saveProposal(dir, "shop", "a9be9537ee", { "result.json": result({ status: "not ready", headline: "Not ready: x." }) }, new Date("2026-11-18T12:00:00.000Z"));
     assert.equal(older.id, "shop-a9be953-2026-11-18T11-00-51-059Z");
@@ -50,12 +58,16 @@ test("a saved proposal is listed newest first and read back whole; nothing is ov
     assert.equal(one.applyCommand, `git -C "/code/shop" apply "${path.join(dir, older.id, "change.patch")}"`);
     assert.deepEqual(one.checks[0], { id: "c1", file: "a.js", must: "match", pattern: "2", why: "w", passed: true, line: 1, text: "a = 2", reason: undefined });
     assert.equal(one.review!.reviewers[0]!.findings, 1);
+    // A finding the reviewer was not sure of is shown, not hidden; a duplicate is not shown twice.
+    assert.deepEqual(one.review!.unsure, [{ reviewer: "security", title: "maybe a leak", confidence: 0.45 }]);
+    assert.deepEqual([list[1]!.title, list[0]!.title], ["Raise a to 2", ""], "the spec's title, or empty without a spec");
     assert.equal((await readProposal(dir, newer.id)).patch, null, "no patch, no apply command");
     assert.equal((await readProposal(dir, newer.id)).applyCommand, null);
 
     assert.equal(one.pullRequest, null);
     await recordPullRequest(older.folder, { url: "https://github.com/acme/shop/pull/7", branch: "devcrew/x", commit: "abc" }, new Date("2026-11-18T13:00:00Z"));
     assert.deepEqual((await readProposal(dir, older.id)).pullRequest, { url: "https://github.com/acme/shop/pull/7", branch: "devcrew/x", commit: "abc", openedAt: "2026-11-18T13:00:00.000Z" });
+    assert.deepEqual((await listProposals(dir)).map((p) => p.pullRequest), [false, true], "the list knows which has a pull request");
     await assert.rejects(recordPullRequest(older.folder, { url: "u", branch: "b", commit: "c" }), /EEXIST/, "one proposal, one pull request");
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -26,7 +26,7 @@ import { DiffError, readChange, resolveCommit } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
 import { describeSuite, type FoundSuite } from "./detect-tests.ts";
 import { indexRepo, type IndexResult } from "./indexer.ts";
-import { buildBoxes, isBuilding, suiteKey } from "./test-boxes.ts";
+import { buildBoxes, currentRecipes, isBuilding, suiteKey } from "./test-boxes.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
 import { planImplement, proposalFiles, runImplement } from "./implement.ts";
@@ -257,6 +257,9 @@ const longText = (body: Record<string, unknown>, name: string, max: number): str
 /** The spec the person approved on the screen, checked like a spec file. A draft (with its "draft" line) is refused. */
 const approvedSpec = (body: Record<string, unknown>): Spec => parseSpec(body.spec, "The spec");
 
+/** The usual names of a project's main branch, newest first wins. */
+const TRUNKS = ["main", "master", "dev", "develop"];
+
 /** A git ref a person typed or picked. Never starts with "-", so it cannot be read as an option. */
 const ref = (body: Record<string, unknown>, name: string): string => {
   const value = text(body, name);
@@ -450,7 +453,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
              FROM repos r ORDER BY r.name`,
         );
         // Each suite's test box (decision D14), by project and suite key.
-        const boxRows = await db.query("SELECT repo, suite, image, state, detail, duration_ms, updated_at FROM test_boxes");
+        const boxRows = await db.query("SELECT repo, suite, image, state, detail, duration_ms, updated_at, commit_sha, recipe_hash FROM test_boxes");
         const boxes = new Map<string, Record<string, unknown>>(
           boxRows.rows.map((b) => [
             `${b.repo}\n${b.suite}`,
@@ -463,9 +466,24 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               interrupted: b.state === "building" && Date.now() - new Date(b.updated_at).getTime() > (config.sandbox.buildTimeoutS + 60) * 1000,
               durationMs: b.duration_ms,
               updatedAt: new Date(b.updated_at).toISOString(),
+              commit: b.commit_sha as string | null,
+              recipeHash: b.recipe_hash as string | null,
             },
           ]),
         );
+        /** Whether a ready box was built from DevCrew's recipe as it is now; one git call per project with boxes. */
+        const outdatedBoxes = async (name: string, root: string, suites: FoundSuite[]): Promise<Set<string>> => {
+          const mine = suites.map((s) => [suiteKey(s), boxes.get(`${name}\n${suiteKey(s)}`)] as const).filter(([, b]) => b?.state === "ready");
+          const commit = mine.find(([, b]) => b?.commit)?.[1]?.commit;
+          if (mine.length === 0 || typeof commit !== "string") return new Set();
+          try {
+            const now = await currentRecipes(name, root, commit, suites);
+            return new Set(mine.filter(([key, b]) => b?.recipeHash !== now.get(key)).map(([key]) => key));
+          } catch {
+            // Not checked (the folder or commit cannot be read): shown as out of date, never as ready.
+            return new Set(mine.map(([key]) => key));
+          }
+        };
         return Promise.all(
           found.rows.map(async (row) => {
             // Up to date means: the commit that was read is still the one checked out.
@@ -475,6 +493,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
             } catch {
               head = undefined;
             }
+            const suites = (row.detected_tests?.suites ?? []) as FoundSuite[];
+            const outdated = head === undefined ? new Set<string>() : await outdatedBoxes(row.name, row.root, suites);
             return {
               name: row.name,
               root: row.root,
@@ -485,11 +505,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               // The suites found on the last scan, each with its plain-words line; null when not looked for yet.
               found: row.detected_tests
                 ? {
-                    suites: (row.detected_tests.suites as FoundSuite[]).map((suite) => ({
-                      ...suite,
-                      text: describeSuite(suite),
-                      box: boxes.get(`${row.name}\n${suiteKey(suite)}`) ?? null,
-                    })),
+                    suites: suites.map((suite) => {
+                      const box = boxes.get(`${row.name}\n${suiteKey(suite)}`);
+                      return {
+                        ...suite,
+                        text: describeSuite(suite),
+                        box: box ? { ...box, outdated: outdated.has(suiteKey(suite)) } : null,
+                      };
+                    }),
                     notes: row.detected_tests.notes as string[],
                   }
                 : null,
@@ -622,7 +645,22 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           // Indexed from somewhere else (a container mount, a folder since moved).
           throw new HttpError(400, `This project's folder (${root}) cannot be read on this computer. Add it again from Projects.`);
         }
-        return { branches: list.split("\n").map((b) => b.trim()).filter(Boolean).slice(0, 200), current };
+        const branches = list.split("\n").map((b) => b.trim()).filter(Boolean).slice(0, 200);
+        // How many commits each branch has that the main branch (the trunk updated most recently) does not: a branch
+        // with none has nothing to review against it. One git call; null when git is too old for %(ahead-behind).
+        const trunk = branches.find((b) => TRUNKS.includes(b)) ?? null;
+        let ahead: Record<string, number> | null = null;
+        if (trunk) {
+          try {
+            const counts = await gitRead(root, ["for-each-ref", `--format=%(refname:short) %(ahead-behind:${trunk})`, "refs/heads"]);
+            ahead = Object.fromEntries(
+              counts.split("\n").map((l) => l.trim().split(" ")).filter((p) => p.length === 3).map(([name, n]) => [name!, Number(n)]),
+            );
+          } catch {
+            ahead = null;
+          }
+        }
+        return { branches, current, trunk, ahead };
       },
     },
     {
@@ -818,7 +856,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
             prepared.boundary,
             indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
           );
-          const draft = await writeSpecDraft({ db, config, callModel: deps.callModel, tools, ...watching(job) }, ticket, prepared, { repoRoot: root, base, baseCommit });
+          const draft = await writeSpecDraft({ db, config, callModel: deps.callModel, tools, ...watching(job) }, ticket, prepared, { repoRoot: root, base, baseCommit, project: name });
           job.draft = { project: name, base, spec: draft.spec, notes: draft.notes, removed: draft.removed };
           job.message = "The draft is ready for you to read and edit.";
         });
@@ -844,7 +882,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
             prepared.boundary,
             indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
           );
-          const draft = await writePlanDraft({ db, config, callModel: deps.callModel, tools, ...watching(job) }, ask, prepared, { repoRoot: root, base, baseCommit });
+          const draft = await writePlanDraft({ db, config, callModel: deps.callModel, tools, ...watching(job) }, ask, prepared, { repoRoot: root, base, baseCommit, project: name });
           job.plan = {
             project: name,
             base,

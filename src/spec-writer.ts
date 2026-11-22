@@ -227,7 +227,7 @@ export async function writeSpecDraft(
   deps: SpecWriterDeps,
   ticket: string,
   prepared: PreparedSpecWriter,
-  where: { repoRoot: string; base: string; baseCommit: string },
+  where: { repoRoot: string; base: string; baseCommit: string; project?: string },
 ): Promise<SpecDraft & { usage: { inputTokens: number; outputTokens: number; costUsd: number }; toolCalls: string[] }> {
   const { db, config } = deps;
   const started = Date.now();
@@ -253,6 +253,8 @@ export async function writeSpecDraft(
   const log = (ok: boolean, usage: { inputTokens: number; outputTokens: number; costUsd: number }, detail: Record<string, unknown>) =>
     logRun(db, {
       kind: "implement-spec",
+      // The project, so spending can be counted per project.
+      repo: where.project,
       durationMs: Date.now() - started,
       ...usage,
       ok,

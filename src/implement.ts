@@ -306,7 +306,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     let review: ReviewResult | undefined;
     let tests: TestOutcome | undefined;
     try {
-      note("Building the change and running the code checks.", true);
+      note("Putting the change in a copy of the project and running the code checks.", true);
       const built = await withProposal(planned.repoRoot, planned.baseCommit, edits.files, async (proposal) => {
         const contract = await runContract(spec, edits.files, readBase);
         note(`Code checks: ${contract.checks.filter((c) => c.passed).length} of ${contract.checks.length} passed.`);
@@ -513,7 +513,10 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     status === "ready"
       ? `Ready for you to look at${after}: ${plural(edits!.files.size, "file", "files")} changed, ` +
         `all ${contract!.checks.length} code checks passed, no blocker in the review` +
-        (tests ? `, and the project's tests ${tests.verdict === "passed" ? "pass" : "show nothing new failing"}.` : ".")
+        (tests
+          ? `, and the project's tests ${tests.verdict === "passed" ? "pass" : "show nothing new failing"}.`
+          : // Without tests, nothing was built or run: say so, so "ready" is not read as "works".
+            ". Nothing was built or run: this project has no tests DevCrew can run.")
       : status === "failed"
         ? `Failed: ${reasons.join("; ")}`
         : `Not ready${after}${keptRound < rounds.length ? ` (round ${keptRound}'s proposal kept)` : ""}: ${reasons.join("; ")}.`;

@@ -66,7 +66,7 @@ async function draft(reply: unknown, theTicket = ticket, extra: Partial<ModelRes
       };
     };
     const prepared = await prepareSpecWriter({ db, config, toolNames: ["read_file"] }, theTicket, repo, base);
-    const where = { repoRoot: repo, base: "main", baseCommit: base };
+    const where = { repoRoot: repo, base: "main", baseCommit: base, project: "shop" };
     const result = writeSpecDraft({ db, config, callModel, tools: [fakeReadFile] }, theTicket, prepared, where);
     return { result, runs, requests, prepared };
   } finally {
@@ -102,8 +102,8 @@ test("a good draft keeps the ticket as received, and implement refuses it until 
   assert.equal(request!.tools?.maxCalls, prepared.plan.toolCalls);
 
   assert.equal(runs.length, 1);
-  const [kind, , , tokensIn, tokensOut, cost, ok] = runs[0]!;
-  assert.deepEqual([kind, tokensIn, tokensOut, cost, ok], ["implement-spec", 900, 250, 0.03, true]);
+  const [kind, project, , tokensIn, tokensOut, cost, ok] = runs[0]!;
+  assert.deepEqual([kind, project, tokensIn, tokensOut, cost, ok], ["implement-spec", "shop", 900, 250, 0.03, true], "logged with its project");
 });
 
 test("a draft that is not a valid spec fails loudly with every problem, and is logged with its cost", async () => {

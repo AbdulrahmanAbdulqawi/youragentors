@@ -156,7 +156,7 @@ test("a run says what it is doing as it goes, and what it has spent so far (the 
     { text: "Changed src/checkout.js" },
     { text: "Created test/checkout.test.js" },
     { text: "The implementer is done: it changed 2 files." },
-    { text: "Building the change and running the code checks.", stage: true },
+    { text: "Putting the change in a copy of the project and running the code checks.", stage: true },
     { text: "Code checks: 2 of 2 passed." },
     { text: "The three reviewers are reading the change.", stage: true },
     { text: "The review is done: 0 must fix, 0 worth fixing, 0 minor." },
@@ -168,7 +168,7 @@ test("a run says what it is doing as it goes, and what it has spent so far (the 
 test("a ready proposal: built, checked, reviewed, logged as one run, and the target untouched", async () => {
   const { outcome, runs, requests, planned, files } = await implement({ edits: goodEdits, handoff: "Unknown codes now charge the full price." });
   assert.equal(outcome.status, "ready");
-  assert.equal(outcome.headline, "Ready for you to look at: 2 files changed, all 2 code checks passed, no blocker in the review.");
+  assert.equal(outcome.headline, "Ready for you to look at: 2 files changed, all 2 code checks passed, no blocker in the review. Nothing was built or run: this project has no tests DevCrew can run.");
   assert.deepEqual(outcome.reasons, []);
   assert.match(outcome.patch!, /^\+  const coupon = coupons\.find\(\(c\) => c\.code === code\);$/m);
   assert.match(outcome.patch!, /^\+\+\+ b\/test\/checkout\.test\.js$/m);
@@ -235,7 +235,7 @@ test("a file outside the spec is built and reviewed, and every record says a per
   assert.equal(outcome.status, "ready", "outside files do not make it not ready: they wait for a person");
   assert.equal(
     outcome.headline,
-    "Ready for you to look at: 3 files changed, all 2 code checks passed, no blocker in the review. 1 file is outside the spec and needs your OK before a pull request.",
+    "Ready for you to look at: 3 files changed, all 2 code checks passed, no blocker in the review. Nothing was built or run: this project has no tests DevCrew can run. 1 file is outside the spec and needs your OK before a pull request.",
   );
   assert.match(outcome.patch!, /^\+\/\/ Unknown codes are expected\.$/m);
   assert.equal(requests.length, 4, "the whole change, the outside file too, is reviewed");
@@ -430,7 +430,7 @@ test("a failed check goes back to the implementer, and round 2 makes it ready", 
   ]);
   const { outcome, runs, files } = await withRounds(model);
   assert.equal(outcome.status, "ready");
-  assert.equal(outcome.headline, "Ready for you to look at after 2 rounds: 2 files changed, all 2 code checks passed, no blocker in the review.");
+  assert.equal(outcome.headline, "Ready for you to look at after 2 rounds: 2 files changed, all 2 code checks passed, no blocker in the review. Nothing was built or run: this project has no tests DevCrew can run.");
   assert.match(outcome.patch!, /^\+  const coupon = coupons\.find\(\(c\) => c\.code === code\) \?\? null;$/m, "both rounds' edits, round 2's on top of round 1's");
   assert.match(outcome.patch!, /^\+\+\+ b\/test\/checkout\.test\.js$/m);
 

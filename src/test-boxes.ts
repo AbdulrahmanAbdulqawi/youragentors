@@ -232,6 +232,25 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
   };
 }
 
+/**
+ * A fingerprint of DevCrew's recipe alone, without the project's dependency files. Stored with each box: when a
+ * DevCrew update changes the recipe, a box built from the old one is out of date until the project is refreshed.
+ */
+export function recipeHash(recipe: BoxRecipe): string {
+  return createHash("sha256").update(`recipe ${RECIPE_VERSION}\n${recipe.dockerfile}\n${recipe.runScript}\n`).digest("hex").slice(0, 16);
+}
+
+/** The recipe fingerprint each suite would be built with now, at `commit`, by suite key. A suite with no recipe is left out. */
+export async function currentRecipes(project: string, root: string, commit: string, suites: readonly FoundSuite[]): Promise<Map<string, string>> {
+  const files = (await gitRead(root, ["ls-tree", "-r", "--name-only", "-z", commit])).split("\0").filter(Boolean);
+  const out = new Map<string, string>();
+  for (const suite of suites) {
+    const recipe = recipeFor(project, suite, files);
+    if (!("why" in recipe)) out.set(suiteKey(suite), recipeHash(recipe));
+  }
+  return out;
+}
+
 /** The box's tag: a hash of the recipe and the dependency files, so a change in either builds a new box. */
 export function boxTag(recipe: BoxRecipe, contents: ReadonlyMap<string, string>): string {
   const hash = createHash("sha256").update(`recipe ${RECIPE_VERSION}\n${recipe.dockerfile}\n${recipe.runScript}\n`);
@@ -285,13 +304,24 @@ async function runCapture(spawner: Spawner, program: string, args: string[], tim
   return { code: timedOut ? null : code, tail: Buffer.concat(kept).subarray(-LOG_KEEP_BYTES).toString("utf8"), timedOut };
 }
 
-async function record(db: Db, repo: string, suite: string, image: string, state: BoxState, detail: string | null, commit: string, durationMs: number | null): Promise<void> {
+async function record(
+  db: Db,
+  repo: string,
+  suite: string,
+  image: string,
+  state: BoxState,
+  detail: string | null,
+  commit: string,
+  durationMs: number | null,
+  recipe: string | null,
+): Promise<void> {
   await db.query(
-    `INSERT INTO test_boxes (repo, suite, image, state, detail, commit_sha, duration_ms, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+    `INSERT INTO test_boxes (repo, suite, image, state, detail, commit_sha, duration_ms, recipe_hash, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
      ON CONFLICT (repo, suite) DO UPDATE SET image = EXCLUDED.image, state = EXCLUDED.state, detail = EXCLUDED.detail,
-       commit_sha = EXCLUDED.commit_sha, duration_ms = COALESCE(EXCLUDED.duration_ms, test_boxes.duration_ms), updated_at = now()`,
-    [repo, suite, image, state, detail, commit, durationMs],
+       commit_sha = EXCLUDED.commit_sha, duration_ms = COALESCE(EXCLUDED.duration_ms, test_boxes.duration_ms),
+       recipe_hash = EXCLUDED.recipe_hash, updated_at = now()`,
+    [repo, suite, image, state, detail, commit, durationMs, recipe],
   );
 }
 
@@ -333,7 +363,10 @@ export async function buildBoxes(
       const finish = async (image: string, state: BoxState, built: boolean, detail?: string) => {
         const durationMs = Date.now() - started;
         // A box that was already there keeps the time its build took; only a build records a new one.
-        await record(deps.db, project.name, key, image, state, detail ?? null, project.commit, built || state === "failed" ? durationMs : null);
+        await record(
+          deps.db, project.name, key, image, state, detail ?? null, project.commit, built || state === "failed" ? durationMs : null,
+          "why" in recipe ? null : recipeHash(recipe),
+        );
         await logRun(deps.db, { kind: "box-build", repo: project.name, durationMs, ok: state === "ready", detail: { suite: key, image, built, state } });
         log(`test box ${key}: ${state}${built ? " (built)" : state === "ready" ? " (already built)" : ""}${detail && state === "failed" ? `: ${detail.split("\n").filter(Boolean).at(-1)?.slice(0, 200)}` : ""}`);
         results.push({ suite: key, image, state, built, ...(detail ? { detail } : {}), durationMs });
@@ -353,7 +386,7 @@ export async function buildBoxes(
         await finish(image, "ready", false);
         continue;
       }
-      await record(deps.db, project.name, key, image, "building", null, project.commit, null);
+      await record(deps.db, project.name, key, image, "building", null, project.commit, null, recipeHash(recipe));
       log(`test box ${key}: building ${image}`);
 
       const dir = await mkdtemp(path.join(deps.scratchRoot ?? tmpdir(), BUILD_PREFIX));

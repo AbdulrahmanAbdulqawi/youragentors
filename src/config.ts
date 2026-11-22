@@ -347,6 +347,15 @@ export const ADJUSTABLE = [
     read: (c: Config) => c.budget.maxUsdPerReview,
   },
   {
+    key: "DEVCREW_MAX_USD_PER_IMPLEMENT",
+    label: "Limit per change",
+    help: "The most one implement run may cost: half for the implementer, the rest for the review and any fix rounds. A big feature across many files needs more.",
+    unit: "usd",
+    min: 0.5,
+    max: 30,
+    read: (c: Config) => c.budget.maxUsdPerImplement,
+  },
+  {
     key: "DEVCREW_MAX_USD_PER_RUN",
     label: "Limit per question",
     help: "The most one question to the Librarian (ask), one spec draft or one plan may cost. Planning a big feature reads more of the project, so it needs more than a question.",
@@ -550,6 +559,13 @@ export function keySettings(envFile = ".env", started: Record<string, string | u
   const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
   const current = parseConfig({ ...fromFile, ...started });
   const overridden = Boolean(started.DEVCREW_ANTHROPIC_API_KEY?.trim() || fromFile.DEVCREW_ANTHROPIC_API_KEY?.trim());
+  // The read-only token and the pull-request token must be two tokens: when they are one, the token DevCrew promises
+  // never to write with can write. Compared here, never shown.
+  const valueOf = (key: KeyName) => started[key]?.trim() || fromFile[key]?.trim() || undefined;
+  const readToken = valueOf("DEVCREW_GITHUB_TOKEN");
+  const sameToken = readToken !== undefined && readToken === valueOf("DEVCREW_GITHUB_PR_TOKEN");
+  const sameTokenNote =
+    "This is the same token as the one for pull requests, so it can write to GitHub too. Make a second token with read-only access and save it here.";
   return {
     auth: current.auth.mode,
     keys: KEYS.map((k) => {
@@ -566,6 +582,7 @@ export function keySettings(envFile = ".env", started: Record<string, string | u
         ...(k.key === "ANTHROPIC_API_KEY" && overridden
           ? { note: "DEVCREW_ANTHROPIC_API_KEY is also set in .env or the shell, and DevCrew uses it instead of this one." }
           : {}),
+        ...((k.key === "DEVCREW_GITHUB_TOKEN" || k.key === "DEVCREW_GITHUB_PR_TOKEN") && sameToken ? { note: sameTokenNote } : {}),
       };
     }),
   };

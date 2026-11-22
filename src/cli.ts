@@ -461,6 +461,7 @@ async function main(argv: string[]): Promise<number> {
         repoRoot,
         base: values.base,
         baseCommit,
+        project: repo,
       });
       await mkdir(values.out);
       for (const [name, text] of Object.entries(planFiles(draft))) await writeFile(path.join(values.out, name), text, { flag: "wx" });
@@ -563,6 +564,7 @@ async function main(argv: string[]): Promise<number> {
         repoRoot,
         base: values.base,
         baseCommit,
+        project: repo,
       });
       await writeFile(values.out, draft.fileText, { flag: "wx" });
 

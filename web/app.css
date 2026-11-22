@@ -322,6 +322,10 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .lede { font-size: 15px; color: var(--muted); }
 .title { font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.025em; overflow-wrap: anywhere; }
 .body { font-size: 16px; color: var(--text-2); max-width: 760px; overflow-wrap: anywhere; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.check-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.prose-list { margin: 0; padding-left: 1.3em; display: flex; flex-direction: column; gap: 8px; }
+.prose-list strong { color: var(--text); font-weight: 600; }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -666,8 +670,9 @@ code.inline.cmd { display: block; padding: 10px 12px; border: 1px solid var(--li
 
 @media (max-width: 720px) {
   .top { padding: 8px 16px; gap: 6px 12px; }
-  .nav { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; }
-  .nav a { flex: 0 0 auto; }
+  /* Every tab stays in sight on a phone: the menu takes its own row and wraps, instead of scrolling sideways unseen. */
+  .nav { flex: 1 1 100%; flex-wrap: wrap; order: 5; }
+  .nav a { flex: 0 0 auto; padding: 0 10px; min-height: 40px; }
   .spend { min-width: 0; flex: 1 1 140px; }
   .view { padding: 20px 16px 40px; gap: 16px; }
   .display { font-size: 26px; }

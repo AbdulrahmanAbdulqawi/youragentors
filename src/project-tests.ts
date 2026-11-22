@@ -6,7 +6,7 @@
 import type { Db } from "./db.ts";
 import { type FoundSuite, suiteName } from "./detect-tests.ts";
 import { BOX_RUN_SCRIPT, checkRequest, SandboxError } from "./sandbox.ts";
-import { suiteKey } from "./test-boxes.ts";
+import { currentRecipes, suiteKey } from "./test-boxes.ts";
 
 export interface ProjectTests {
   image: string;
@@ -75,20 +75,41 @@ export interface TestSuiteSetup extends ProjectTests {
 export async function getTestSuites(db: Db, project: string): Promise<TestSuiteSetup[]> {
   const manual = await getProjectTests(db, project);
   if (manual) return [{ name: "your test setup", ...manual }];
-  const found = await db.query("SELECT detected_tests FROM repos WHERE name = $1", [project]);
-  const suites = ((found.rows[0] as { detected_tests: { suites?: FoundSuite[] } | null } | undefined)?.detected_tests?.suites ?? []) as FoundSuite[];
+  const found = await db.query("SELECT root, detected_tests FROM repos WHERE name = $1", [project]);
+  const row = found.rows[0] as { root: string; detected_tests: { suites?: FoundSuite[] } | null } | undefined;
+  const suites = (row?.detected_tests?.suites ?? []) as FoundSuite[];
   if (suites.length === 0) return [];
-  const rows = await db.query("SELECT suite, image, state FROM test_boxes WHERE repo = $1", [project]);
-  const boxes = new Map((rows.rows as { suite: string; image: string; state: string }[]).map((b) => [b.suite, b]));
+  const rows = await db.query("SELECT suite, image, state, commit_sha, recipe_hash FROM test_boxes WHERE repo = $1", [project]);
+  const boxes = new Map(
+    (rows.rows as { suite: string; image: string; state: string; commit_sha: string | null; recipe_hash: string | null }[]).map((b) => [b.suite, b]),
+  );
+  // What DevCrew's recipes are now, at the commit the boxes were built from: a box from an older recipe is not used.
+  const commit = [...boxes.values()].find((b) => b.commit_sha)?.commit_sha;
+  let current: Map<string, string> | undefined;
+  let unchecked: string | undefined;
+  if (row && commit) {
+    try {
+      current = await currentRecipes(project, row.root, commit, suites);
+    } catch (error) {
+      // Not known to be current, so not used: said, never assumed.
+      unchecked = `DevCrew could not compare its test box with the current recipe: ${(error as Error).message.split("\n")[0]}`;
+    }
+  }
   return suites.map((suite) => {
-    const box = boxes.get(suiteKey(suite));
+    const key = suiteKey(suite);
+    const box = boxes.get(key);
     const base = { name: suiteName(suite), image: box?.image ?? "", command: [BOX_RUN_SCRIPT] };
-    if (box?.state === "ready" && box.image) return base;
+    const outdated = box?.state === "ready" && current !== undefined && box.recipe_hash !== current.get(key);
+    if (box?.state === "ready" && box.image && !outdated && !unchecked) return base;
     const why = !box
       ? "its test box was never built (refresh the project)"
-      : box.state === "building"
-        ? "its test box is still being built"
-        : "its test box failed to build (see the Projects page)";
+      : box.state === "ready" && unchecked
+        ? unchecked
+        : outdated
+        ? "its test box was built from an older DevCrew recipe (refresh the project to rebuild it)"
+        : box.state === "building"
+          ? "its test box is still being built"
+          : "its test box failed to build (see the Projects page)";
     return { ...base, unavailable: why };
   });
 }

@@ -65,6 +65,8 @@ export async function migrate(db: Db): Promise<void> {
       updated_at  timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (repo, suite)
     );
+    -- DevCrew's recipe the box was built from (a fingerprint): a box from an older recipe is out of date.
+    ALTER TABLE test_boxes ADD COLUMN IF NOT EXISTS recipe_hash text;
 
     -- One row per command run: the audit log and the basis of the monthly cap.
     CREATE TABLE IF NOT EXISTS runs (

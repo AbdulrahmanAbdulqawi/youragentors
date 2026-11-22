@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import type { Db } from "./db.ts";
+import type { FoundSuite } from "./detect-tests.ts";
 import { checkProjectTests, getProjectTests, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { SandboxError } from "./sandbox.ts";
+import { currentRecipes } from "./test-boxes.ts";
 
 test("a test command is plain words or a JSON array, never shell syntax", () => {
   assert.deepEqual(parseTestCommand("  dotnet test   --logger trx;LogFileName=r.trx "), ["dotnet", "test", "--logger", "trx;LogFileName=r.trx"]);
@@ -51,7 +57,7 @@ test("the suites a change is tested with (v5, E3): a person's setup wins; else e
   const db = {
     query: async (sql: string) => {
       if (sql.startsWith("SELECT test_image")) return { rowCount: 1, rows: [state.manual ?? { test_image: null, test_command: null }] };
-      if (sql.startsWith("SELECT detected_tests")) return { rowCount: 1, rows: [{ detected_tests: state.found }] };
+      if (sql.startsWith("SELECT root, detected_tests")) return { rowCount: 1, rows: [{ root: "/not/read", detected_tests: state.found }] };
       if (sql.includes("FROM test_boxes")) return { rowCount: state.boxes.length, rows: state.boxes };
       throw new Error(`unexpected ${sql}`);
     },
@@ -84,4 +90,42 @@ test("the suites a change is tested with (v5, E3): a person's setup wins; else e
 
   state.manual = { test_image: "devcrew-test/shop", test_command: ["node", "--test"] };
   assert.deepEqual(await getTestSuites(db, "shop"), [{ name: "your test setup", image: "devcrew-test/shop", command: ["node", "--test"] }], "a person's setup wins");
+});
+
+test("a ready box built from an older DevCrew recipe is not used: the change is not called tested by an out-of-date box", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "devcrew-recipes-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "core.autocrlf=false", ...args], { encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    mkdirSync(path.join(root, "Shop.Tests"));
+    writeFileSync(path.join(root, "Shop.Tests", "Shop.Tests.csproj"), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>');
+    mkdirSync(path.join(root, "web"));
+    writeFileSync(path.join(root, "web", "package.json"), "{}");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base");
+    const commit = git("rev-parse", "HEAD").trim();
+    const suites: FoundSuite[] = [
+      { kind: "dotnet", runner: "xunit", path: "Shop.Tests/Shop.Tests.csproj", version: "8.0", testFiles: 1, needsBrowser: false, services: [] },
+      { kind: "node", runner: "jest", path: "web", testFiles: 1, needsBrowser: false, services: [] },
+    ];
+    const now = await currentRecipes("shop", root, commit, suites);
+    assert.equal(now.size, 2, "both suites have a recipe");
+    const boxes = [
+      { suite: "dotnet-shop.tests", image: "devcrew-test/shop-dotnet-shop.tests:aaaa", state: "ready", commit_sha: commit, recipe_hash: now.get("dotnet-shop.tests") },
+      { suite: "node-web", image: "devcrew-test/shop-node-web:bbbb", state: "ready", commit_sha: commit, recipe_hash: "0123456789abcdef" },
+    ];
+    const db = {
+      query: async (sql: string) => {
+        if (sql.startsWith("SELECT test_image")) return { rowCount: 1, rows: [{ test_image: null, test_command: null }] };
+        if (sql.startsWith("SELECT root, detected_tests")) return { rowCount: 1, rows: [{ root, detected_tests: { suites } }] };
+        if (sql.includes("FROM test_boxes")) return { rowCount: boxes.length, rows: boxes };
+        throw new Error(`unexpected ${sql}`);
+      },
+    } as unknown as Db;
+    const got = await getTestSuites(db, "shop");
+    assert.equal(got[0]!.unavailable, undefined, "built from today's recipe: used");
+    assert.match(got[1]!.unavailable ?? "", /older DevCrew recipe .*refresh the project/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

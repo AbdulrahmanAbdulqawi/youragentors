@@ -207,6 +207,13 @@ test("settings are saved to .env only when valid, and a reset brings back the de
     assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 3 }, started), /DEVCREW_MAX_USD_PER_REVIEW cannot be larger/);
     assert.equal(readFileSync(file, "utf8"), before, "a refused change writes nothing");
 
+    // The per-change (implement) limit is on the screen too, so a big feature's budget is not hidden in .env.
+    const perChange = (views: ReturnType<typeof adjustableSettings>) => views.find((s) => s.key === "DEVCREW_MAX_USD_PER_IMPLEMENT")!;
+    assert.deepEqual([perChange(adjustableSettings(file, started)).value, perChange(adjustableSettings(file, started)).default], [3, 3]);
+    assert.equal(perChange(updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: 6 }, started)).value, 6);
+    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: 300 }, started), /between 0.5 and 30/);
+    updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: null }, started);
+
     const reset = updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: null, DEVCREW_MAX_USD_PER_REVIEW: null }, started);
     assert.deepEqual([month(reset).value, month(reset).source], [20, "default"]);
     assert.equal(readFileSync(file, "utf8"), "ANTHROPIC_API_KEY=sk-secret\n");
@@ -245,6 +252,14 @@ test("keys are saved write-only: set, replaced and removed in .env, never shown 
     const prToken = "github_pat_22BBBB0prsecretprsecret0PQRS";
     const pr = updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", prToken, started).keys.find((k) => k.key === "DEVCREW_GITHUB_PR_TOKEN")!;
     assert.deepEqual([pr.set, pr.shown, pr.label], [true, "…PQRS", "GitHub token for pull requests"]);
+    assert.equal(pr.note, undefined, "two different tokens: no warning");
+    // One token in both places means the read-only one can write: both cards say so, without showing it.
+    const same = updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", "ghp_replaced000000000000000000000ABCD", started);
+    for (const key of ["DEVCREW_GITHUB_TOKEN", "DEVCREW_GITHUB_PR_TOKEN"]) {
+      assert.match(same.keys.find((k) => k.key === key)!.note ?? "", /same token .* can write/, key);
+    }
+    assert.ok(!JSON.stringify(same).includes("replaced000"), "the warning never shows the token");
+    updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", prToken, started);
     const both = parseConfig({ DEVCREW_GITHUB_TOKEN: token, DEVCREW_GITHUB_PR_TOKEN: prToken });
     assert.deepEqual([both.github.token, both.github.prToken], [token, prToken]);
     const printed = JSON.stringify(redactConfig(both));

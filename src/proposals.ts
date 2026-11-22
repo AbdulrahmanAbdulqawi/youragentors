@@ -105,6 +105,8 @@ interface StoredResult {
   review?: {
     counts?: { blocker?: number; "should-fix"?: number; nit?: number };
     issues?: unknown[];
+    /** Findings the synthesizer did not raise: below the confidence bar, or the same reviewer saying it twice. */
+    leftOut?: Array<{ reason?: string; finding?: unknown }>;
     reviewers?: Array<{ reviewer: string; ok: boolean; error?: string; findings?: number | unknown[] }>;
   };
 }
@@ -153,7 +155,18 @@ function summary(id: string, result: StoredResult, started: string) {
   };
 }
 
-export type ProposalSummary = ReturnType<typeof summary>;
+export type ProposalSummary = ReturnType<typeof summary> & { title: string; pullRequest: boolean };
+
+/** The spec's title, or "" when there is no spec, no title or the file cannot be read. */
+function specTitle(specText: string | undefined): string {
+  if (specText === undefined) return "";
+  try {
+    const title = (JSON.parse(specText) as { title?: unknown }).title;
+    return typeof title === "string" ? title.trim().slice(0, 120) : "";
+  } catch {
+    return "";
+  }
+}
 
 /** Every proposal folder that holds a result.json, newest first. Folders without one are skipped. */
 export async function listProposals(proposalsDir: string): Promise<ProposalSummary[]> {
@@ -176,11 +189,19 @@ export async function listProposals(proposalsDir: string): Promise<ProposalSumma
     if (!stat.isDirectory()) continue;
     const raw = await readText(folder, "result.json");
     if (raw === undefined) continue;
+    let parsed: StoredResult;
     try {
-      out.push(summary(id, JSON.parse(raw) as StoredResult, startedAt(id, stat.mtime)));
+      parsed = JSON.parse(raw) as StoredResult;
     } catch {
       continue; // an unreadable result.json is not a proposal the screen can show
     }
+    out.push({
+      ...summary(id, parsed, startedAt(id, stat.mtime)),
+      // The spec's short title, so the list can show a name instead of the whole goal; empty when the spec has none.
+      title: specTitle(await readText(folder, "spec.json")),
+      // Whether a draft pull request was opened from it, so the list does not still say "Ready to look at".
+      pullRequest: (await readText(folder, "pr.json")) !== undefined,
+    });
   }
   return out.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
@@ -223,6 +244,9 @@ export async function readProposal(proposalsDir: string, id: string) {
       ? {
           counts: result.review.counts ?? {},
           issues: result.review.issues ?? [],
+          // The findings a reviewer was not sure of: shown apart, as on the review page, never hidden. A duplicate
+          // is the same finding said twice, so it is not shown again.
+          unsure: (result.review.leftOut ?? []).filter((l) => l.reason === "low confidence" && l.finding).map((l) => l.finding),
           reviewers: (result.review.reviewers ?? []).map((r) => ({
             reviewer: r.reviewer,
             ok: r.ok,

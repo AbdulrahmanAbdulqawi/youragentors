@@ -83,6 +83,36 @@ function withCode(text) {
   return out.filter((part) => part !== "");
 }
 
+/** A sentence with its **bold** spans and `code` spans shown as such. Every piece stays text, never HTML. */
+function withMarks(text) {
+  const parts = String(text ?? "").split("**");
+  // An odd number of ** pairs: the last one has no partner, so it stays as written.
+  const tail = parts.length % 2 === 0 ? `**${parts.pop()}` : "";
+  const out = parts.flatMap((part, i) => (i % 2 === 1 ? [h("strong", {}, withCode(part))] : withCode(part)));
+  if (tail) out.push(...withCode(tail));
+  return out;
+}
+
+/**
+ * Short Markdown as a model writes it (paragraphs, "- " lists, **bold**, `code`) as page elements. Only those
+ * marks are read; everything stays text, never HTML.
+ */
+function prose(text) {
+  return String(text ?? "").split(/\n\s*\n/).filter((block) => block.trim() !== "").map((block) => {
+    const lines = block.split("\n");
+    if (lines.every((line) => /^\s*[-*] /.test(line) || (line.trim() !== "" && /^\s{2,}/.test(line)))) {
+      // A list: each "- " starts an item; an indented line continues the item before it.
+      const entries = [];
+      for (const line of lines) {
+        if (/^\s*[-*] /.test(line)) entries.push(line.replace(/^\s*[-*] /, ""));
+        else entries[entries.length - 1] += ` ${line.trim()}`;
+      }
+      return h("ul", { class: "body prose-list" }, entries.map((entry) => h("li", {}, withMarks(entry))));
+    }
+    return h("p", { class: "body" }, withMarks(lines.join(" ")));
+  });
+}
+
 const listed = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 async function api(path, body) {
@@ -190,7 +220,7 @@ async function startView() {
       h("li", { class: "on" }, h("span", { class: "n" }, "1"), h("span", {}, h("span", { class: "t" }, "Pick a change"), h("span", { class: "d" }, "Choose a project and the branch you worked on."))),
       h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, h("span", { class: "t" }, "Reviewers read it"), h("span", { class: "d" }, "One looks for bugs, one for security, one for tests."))),
       h("li", {}, h("span", { class: "n" }, "3"), h("span", {}, h("span", { class: "t" }, "You decide"), h("span", { class: "d" }, "Go through each problem, one at a time.")))),
-    h("p", { class: "note lock small muted" }, "DevCrew only reads your code. It never changes it."));
+    h("p", { class: "note lock small muted" }, "A review only reads your code. DevCrew never changes your project's files."));
 
   if (projects.length === 0) {
     return [side, h("section", { class: "main" },
@@ -212,8 +242,8 @@ async function startView() {
     const mine = ++request;
     go.disabled = true;
     fill(plan, h("p", { class: "muted" }, "Measuring the change…"));
-    if (!head.value || !base.value) return fill(plan, h("div", { class: "notice" }, "This project has no branches to compare."));
-    if (head.value === base.value) return fill(plan, h("div", { class: "notice" }, "Pick two different branches."));
+    if (!head.value || !base.value) return fill(plan, h("div", { class: "notice" }, "This project has no branches yet."));
+    if (head.value === base.value) return fill(plan, h("div", { class: "notice" }, "Pick two different branches, or the change's last commits."));
     try {
       const p = await api("/api/plan", { project: project.value, base: base.value, head: head.value });
       if (mine !== request) return;
@@ -226,27 +256,48 @@ async function startView() {
         p.toolCalls === 0 && h("p", { class: "small muted" }, "This is a large change: the reviewers will read the change itself but will not be able to look around the rest of the project."));
       go.disabled = false;
     } catch (error) {
-      if (mine === request) fill(plan, failure(error));
+      if (mine !== request) return;
+      // Too big for the limit: the limit can be raised on the Settings page.
+      fill(plan, failure(error), /PER_REVIEW/.test(error.message) &&
+        h("p", { class: "small" }, "Pick fewer commits under \"Compared with\", or raise ", h("a", { href: "#/settings" }, "Limit per review in Settings"), "."));
     }
+  }
+
+  // The last few commits of the change, as a choice beside the branches: "main~3" compares with three commits back.
+  const RECENT = [[1, "Its last commit only"], [3, "Its last 3 commits"], [10, "Its last 10 commits"]];
+  let known = { branches: [], trunk: null, ahead: null };
+
+  /** "Compared with": the last few commits of the chosen change first, then every other branch. */
+  function fillBase(wanted) {
+    const others = known.branches.filter((b) => b !== head.value);
+    fill(base,
+      h("optgroup", { label: "Recent work on this branch" }, RECENT.map(([n, label]) => h("option", { value: `${head.value}~${n}` }, label))),
+      others.length > 0 && h("optgroup", { label: "Another branch" }, others.map((b) => h("option", { value: b }, b))));
+    // Against the main branch when the change has commits it lacks; otherwise its last commit, so there is something to read.
+    const ahead = known.ahead?.[head.value];
+    base.value = wanted ?? (known.trunk && known.trunk !== head.value && ahead !== 0 ? known.trunk : `${head.value}~1`);
   }
 
   async function loadBranches() {
     fill(head);
     fill(base);
     try {
-      const { branches, current } = await api(`/api/projects/${encodeURIComponent(project.value)}/branches`);
-      for (const b of branches) {
-        head.append(h("option", { value: b }, b));
-        base.append(h("option", { value: b }, b));
-      }
-      // The change is the branch being worked on, unless that is itself a
-      // trunk: then it is the most recently committed other branch.
+      const { branches, current, trunk, ahead } = await api(`/api/projects/${encodeURIComponent(project.value)}/branches`);
+      known = { branches, trunk, ahead };
+      // Branches with commits the main branch lacks come first; merged ones (nothing new to review) go last, apart.
+      const hasWork = (b) => !ahead || b === trunk || (ahead[b] ?? 1) > 0;
+      const merged = branches.filter((b) => !hasWork(b));
+      fill(head,
+        branches.filter(hasWork).map((b) => h("option", { value: b }, b)),
+        merged.length > 0 && h("optgroup", { label: `Nothing new compared with ${trunk}` }, merged.map((b) => h("option", { value: b }, b))));
+      // The change is the branch being worked on, unless that is itself a trunk or has nothing new: then the most
+      // recently committed branch that has work of its own, and the trunk itself when there is none.
       const trunks = ["main", "master", "dev", "develop"];
-      const working = branches.includes(current) && !trunks.includes(current) ? current : branches.find((b) => !trunks.includes(b));
-      head.value = working ?? branches[0] ?? "";
-      // Branches come newest first, so this is the main branch updated most recently.
-      const usual = branches.find((b) => trunks.includes(b) && b !== head.value);
-      base.value = usual ?? branches.find((b) => b !== head.value) ?? "";
+      const working = branches.includes(current) && !trunks.includes(current) && hasWork(current)
+        ? current
+        : branches.find((b) => !trunks.includes(b) && hasWork(b));
+      head.value = working ?? trunk ?? branches[0] ?? "";
+      fillBase();
       await loadPlan();
     } catch (error) {
       fill(plan, failure(error));
@@ -254,7 +305,12 @@ async function startView() {
   }
 
   project.addEventListener("change", loadBranches);
-  head.addEventListener("change", loadPlan);
+  head.addEventListener("change", () => {
+    // The recent-commit choices follow the change; another branch stays chosen.
+    const other = known.branches.includes(base.value) ? base.value : undefined;
+    fillBase(other !== head.value ? other : undefined);
+    loadPlan();
+  });
   base.addEventListener("change", loadPlan);
   go.addEventListener("click", async () => {
     go.disabled = true;
@@ -303,8 +359,18 @@ async function jobView(id) {
   const showActivity = (job) => {
     const lines = job.activity ?? [];
     if (typeof job.spentSoFarUsd === "number") spentLine.textContent = `${money(job.spentSoFarUsd)} so far`;
-    if (lines.length === 0) return;
+    if (lines.length === 0) {
+      // Before the first look or edit the model is thinking, which can take half a minute: show a clock, not a still page.
+      if (job.state !== "running") return;
+      activityCard.hidden = false;
+      fill(activity, h("li", {},
+        h("span", { class: "at" }, sinceStart(job.startedAt, new Date().toISOString())),
+        h("span", { class: "what muted" }, "Thinking before its first step…")));
+      return;
+    }
     activityCard.hidden = false;
+    // The "thinking" line goes once real lines arrive.
+    if (shown === 0) activity.replaceChildren();
     // The server keeps the last lines only: when it has dropped some, start the list again.
     if (lines.length < shown || activity.children.length > lines.length) {
       activity.replaceChildren();
@@ -493,10 +559,12 @@ async function doneView(id, loaded) {
         h("h1", { class: "display" }, all.length === 0 ? headline(review) : open === 0 ? "All decided." : `${open} still to decide.`),
         h("p", { class: "lede" }, all.length === 0
           ? `The reviewers read ${plural(review.files, "file")} and raised nothing. It took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`
-          : "Here is what you chose. Open any of them to change your mind.")),
+          : open > 0
+            ? "Open one to decide it. Your decisions show DevCrew which findings are useful."
+            : "Here is what you chose. Open any of them to change your mind.")),
       all.length > 0 && h("div", { class: "list" }, all.map((item, i) => {
         const choice = CHOICE[review.decisions[`${item.file}:${item.line}`]];
-        return h("a", { href: `#/review/${id}/item/${i}` },
+        return h("a", { href: `#/review/${id}/item/${i}`, "aria-label": `${item.title}. ${item.tag.label}. ${choice?.label ?? "Not decided"}.` },
           h("span", { class: "grow" }, h("span", { class: "t" }, item.title), h("span", { class: "d" }, item.tag.label)),
           h("span", { class: `tag ${choice?.tone ?? ""}` }, choice?.label ?? "Not decided"));
       }))),
@@ -535,6 +603,8 @@ function testBlock(t) {
 /** A suite's test box (v5): built by DevCrew from its own recipe on each scan. */
 function boxState(box, building) {
   if (!box) return h("span", { class: "state" }, building ? "Box waiting to be built" : "No box yet: refresh to build it");
+  // Built from an older DevCrew recipe: not used for tests until a refresh rebuilds it.
+  if (box.state === "ready" && box.outdated) return h("span", { class: "state warn" }, "Box out of date: DevCrew's recipe changed, refresh to rebuild it");
   if (box.state === "ready") return h("span", { class: "state good" }, `Box ready${box.durationMs ? ` · built in ${seconds(box.durationMs)}` : ""}`);
   if (box.state === "building") return h("span", { class: "state warn" }, box.interrupted ? "Box build was cut off: refresh to build it" : "Building its box…");
   return h("span", { class: "state bad" }, "Box failed");
@@ -652,9 +722,37 @@ async function projectsView() {
 
 // ---------------------------------------------------------------- history
 
+/** The golden-set runs are DevCrew testing itself, not your work: kept apart in History. */
+const GOLDEN_PROJECT = "review-golden";
+
+/** A review's name for a person: the branch, or "the last 3 commits of main" for a range picked on the Review page. */
+function reviewName(r) {
+  const recent = /^(.+)~(\d+)$/.exec(r.base ?? "");
+  if (recent && recent[1] === r.head) return recent[2] === "1" ? `The last commit of ${r.head}` : `The last ${recent[2]} commits of ${r.head}`;
+  if (/^[0-9a-f]{7,40}(\^\d*)?$/.test(r.head ?? "")) return `Commit ${r.head.slice(0, 8)}`;
+  return r.head ? (r.base ? `${r.head}, compared with ${r.base}` : r.head) : "A change";
+}
+
 async function historyView() {
-  const reviews = await api("/api/reviews");
+  const all = await api("/api/reviews");
+  // Which project to show, and whether DevCrew's own golden-set runs are included: kept in the address, so Back works.
+  const query = new URLSearchParams(location.hash.split("?")[1] ?? "");
+  const only = query.get("project") ?? "";
+  const golden = query.get("golden") === "1";
+  const reviews = all.filter((r) => (golden || r.project !== GOLDEN_PROJECT) && (!only || r.project === only));
   const total = reviews.reduce((sum, r) => sum + r.costUsd, 0);
+  const projects = [...new Set(all.map((r) => r.project).filter((p) => p !== GOLDEN_PROJECT))].sort();
+  const goTo = (changes) => {
+    const next = new URLSearchParams({ ...(only ? { project: only } : {}), ...(golden ? { golden: "1" } : {}), ...changes });
+    for (const [k, v] of [...next]) if (!v) next.delete(k);
+    location.hash = `#/history${next.size > 0 ? `?${next}` : ""}`;
+  };
+  const pick = h("select", { id: "h-project", onchange: (e) => goTo({ project: e.target.value }) },
+    h("option", { value: "" }, "All projects"), projects.map((p) => h("option", { value: p }, p)));
+  pick.value = only;
+  const goldenBox = h("input", { id: "h-golden", type: "checkbox", checked: golden, onchange: (e) => goTo({ golden: e.target.checked ? "1" : "" }) });
+  const hidden = all.filter((r) => r.project === GOLDEN_PROJECT).length;
+  const undecided = reviews.filter((r) => r.decided < r.toDecide).length;
   const result = (r) => {
     if (!r.ok) return h("span", { class: "state bad" }, "Did not finish");
     const n = r.counts.blocker + r.counts.shouldFix + r.counts.nit;
@@ -665,12 +763,20 @@ async function historyView() {
       h("h1", { class: "title" }, "History"),
       h("div", { class: "spacer" }),
       h("span", { class: "kicker" }, `${plural(reviews.length, "review")} · ${money(total)} spent on them`)),
+    h("div", { class: "row" },
+      h("label", { class: "sr-only", for: "h-project" }, "Project"), pick,
+      hidden > 0 && h("label", { class: "small muted check-label", for: "h-golden" }, goldenBox, ` Show DevCrew's own test runs (${hidden})`),
+      h("div", { class: "spacer" }),
+      h("a", { class: "small", href: "#/implement" }, "Proposed changes are under Implement")),
+    undecided > 0 && h("p", { class: "small muted" },
+      `${plural(undecided, "review has", "reviews have")} problems nobody has decided on yet. Your decisions show which findings are useful.`),
     reviews.length === 0
-      ? h("div", { class: "card" }, h("p", { class: "body" }, "No reviews yet."))
+      ? h("div", { class: "card" }, h("p", { class: "body" }, all.length === 0 ? "No reviews yet." : "No reviews match."))
       : h("div", { class: "list history" }, reviews.map((r) =>
-          h("a", { href: `#/review/${r.id}/done` },
+          // Opens the first problem still to decide; the summary when all are decided.
+          h("a", { href: `#/review/${r.id}` },
             h("span", { class: "grow" },
-              h("span", { class: "t" }, r.head || "A change"),
+              h("span", { class: "t" }, reviewName(r)),
               h("span", { class: "d" }, `${r.project} · ${when(r.startedAt)} · ${plural(r.files, "file")} · ${r.decided} of ${r.toDecide} decided`)),
             result(r),
             h("span", { class: "cost" }, money(r.costUsd))))))];
@@ -950,7 +1056,7 @@ function prBox(p) {
         h("div", {}, h("span", { class: "muted" }, "Title"), h("span", { class: "strong break" }, plan.title))),
       plan.fix && h("div", { class: "notice" }, `A fix for DevCrew's pull request on ${plan.baseBranch}. It goes into that branch as a draft of its own; merging it there updates that pull request. DevCrew never pushes to ${plan.baseBranch} itself.`),
       plan.baseMoved && h("div", { class: "notice" }, `${plan.baseBranch} has changed on GitHub since this proposal was made, so the pull request may show conflicts.`),
-      h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch and opens a draft pull request with your git and gh sign-ins. It never merges: you review it, let CI run and merge it on GitHub."),
+      h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch, with your own git sign-in, and opens a draft pull request with the GitHub token for pull requests from Settings. It never merges: you review it, let CI run and merge it on GitHub."),
       h("div", { class: "field" }, h("label", { for: "pr-yes" }, "Type yes to push the branch and open the draft"), typed),
       h("div", { class: "row" }, go, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Cancel")),
       status);
@@ -1096,7 +1202,7 @@ async function newChangeView() {
             h("div", { class: "row" }, prNumber, readPr), prResult)))),
     status,
     h("div", { class: "row" }, draft, split, own),
-    h("p", { class: "small muted" }, "Drafting a spec is one short model call (usually a few cents), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project."))];
+    h("p", { class: "small muted" }, "Drafting a spec is one model call that reads the project (usually $0.10 to $0.50), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project."))];
 }
 
 /** Step 2: the spec, editable. Opens from a finished spec job, or from "write it myself". */
@@ -1176,7 +1282,10 @@ async function editorView({ project, base, spec, notes, removed, onApprove, back
         h("div", { class: "facts" },
           h("div", {}, h("div", { class: "k" }, "Costs at most"), h("div", { class: "v" }, money(p.allowanceUsd))),
           h("div", {}, h("div", { class: "k" }, "Implementer"), h("div", { class: "v" }, p.toolCalls > 0 ? `${money(p.implementerUsd)} · up to ${plural(p.toolCalls, "step")}` : money(p.implementerUsd))),
-          h("div", {}, h("div", { class: "k" }, "Review"), h("div", { class: "v" }, `up to ${money(p.reviewCapUsd)}`))),
+          h("div", {}, h("div", { class: "k" }, "Review"), h("div", { class: "v" }, `up to ${money(p.reviewCapUsd)}`)),
+          // What the first round does not use pays for fix rounds; say so, or the parts do not add up to the total.
+          p.allowanceUsd - p.implementerUsd - p.reviewCapUsd >= 0.01 &&
+            h("div", {}, h("div", { class: "k" }, "Fix rounds"), h("div", { class: "v" }, `what is left, from ${money(p.allowanceUsd - p.implementerUsd - p.reviewCapUsd)}`))),
         h("p", { class: "small muted" }, "Usually far less than the most it may cost. The result is a proposal for you to read; nothing is applied."),
         h("div", { class: "row" }, run));
     } catch (error) {
@@ -1348,21 +1457,25 @@ async function proposalsView() {
       : h("div", { class: "list" }, proposals.map((p) =>
           h("a", { href: `#/proposal/${encodeURIComponent(p.id)}` },
             h("span", { class: "grow" },
-              h("span", { class: "t" }, p.goal || "A change"),
+              // The spec's short title when it has one; the goal (which can run to several lines) otherwise.
+              h("span", { class: "t" }, p.title || p.goal || "A change"),
               h("span", { class: "d" }, [
                 p.project,
                 when(p.startedAt),
                 p.files > 0 ? plural(p.files, "file") : "no change",
                 p.checksTotal > 0 ? `${p.checksPassed} of ${p.checksTotal} checks passed` : "",
               ].filter(Boolean).join(" · "))),
-            h("span", { class: `state ${statusOf(p.status).tone}` }, statusOf(p.status).label),
+            p.pullRequest
+              ? h("span", { class: "state good" }, "Pull request open")
+              : h("span", { class: `state ${statusOf(p.status).tone}` }, statusOf(p.status).label),
             h("span", { class: "cost" }, money(p.costUsd))))))];
 }
 
 async function proposalView(id) {
   const p = await api(`/api/proposals/${encodeURIComponent(id)}`);
   const status = statusOf(p.status);
-  const findings = p.review ? items({ issues: p.review.issues, unsure: [] }) : [];
+  // Raised issues first, then what a reviewer was not sure of: both are shown, so the counts and the list agree.
+  const findings = p.review ? items({ issues: p.review.issues, unsure: p.review.unsure ?? [] }) : [];
 
   const side = h("section", { class: "side stack wide" },
     h("div", { class: "card" },
@@ -1413,8 +1526,7 @@ async function proposalView(id) {
             p.tests.suites.map((s) => h("div", { class: "suite" }, h("h3", { class: "card-title" }, s.suite), testBlock(s))),
           ]
         : testBlock(p.tests)),
-    p.handoff && section("What the implementer says",
-      p.handoff.split(/\n\s*\n/).map((para) => h("p", { class: "body" }, withCode(para.replace(/^- /gm, "• "))))),
+    p.handoff && section("What the implementer says", prose(p.handoff)),
     p.review && section("What the reviewers found",
       reviewerRows(p.review),
       findings.length === 0
@@ -1452,12 +1564,20 @@ async function refreshSpend() {
 }
 
 async function route() {
-  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  // A page's own choices (History's filters) ride after "?" and are not part of the route.
+  const parts = location.hash.replace(/^#\/?/, "").split("?")[0].split("/").filter(Boolean);
   const [section = "review", id, sub, n] = parts;
   for (const link of document.querySelectorAll("[data-nav]")) {
     const on = link.dataset.nav === (section === "job" ? "" : section === "proposal" ? "implement" : section);
     if (on) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
+  }
+  // The header's button starts what this part of the screen is for: a change under Implement, a review elsewhere.
+  const start = document.getElementById("start");
+  if (start) {
+    const implementing = section === "implement" || section === "proposal";
+    start.textContent = implementing ? "New change" : "New review";
+    start.setAttribute("href", implementing ? "#/implement/new" : "#/review");
   }
   const here = location.hash;
   let content;
