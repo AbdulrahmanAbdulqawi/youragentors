@@ -258,3 +258,22 @@ test("specs that build on others run as their own agents on the proposals they w
     rmSync(stacks, { recursive: true, force: true });
   }
 });
+
+test("two specs that start together stack on the same new copy without colliding", async () => {
+  // ReelHub's WhatsApp plan, 2026-11-22: specs 2 and 3 both build on spec 1 and started at once; both ran "git init"
+  // on the new copy, and spec-2 stopped with "File exists". Stacking now takes turns per copy.
+  const repo = makeTarget();
+  const stacks = mkdtempSync(path.join(tmpdir(), "devcrew-stacks-"));
+  try {
+    const baseCommit = execFileSync("git", ["rev-parse", "main"], { cwd: repo, encoding: "utf8" }).trim();
+    const patch = execFileSync("git", ["diff", "--no-index", "--", "src/f1.js", "src/f1.js"], { cwd: repo, encoding: "utf8" });
+    const all = await Promise.all(
+      [1, 2, 3, 4].map(() => stackProposals(repo, baseCommit, [{ name: "spec-1.json", patch }], { dir: stacks })),
+    );
+    assert.equal(new Set(all.map((s) => s.repoRoot)).size, 1, "one copy");
+    for (const s of all) assert.equal(s.commit, baseCommit, "an empty patch adds nothing");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(stacks, { recursive: true, force: true });
+  }
+});

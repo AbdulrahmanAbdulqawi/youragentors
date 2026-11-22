@@ -176,6 +176,22 @@ export async function stackProposals(
   }
   const key = createHash("sha256").update(target.toLowerCase()).digest("hex").slice(0, 10);
   const copy = path.resolve(options.dir ?? STACKS_DIR, `${path.basename(target).replace(/[^A-Za-z0-9._-]/g, "_")}-${key}.git`);
+  // One stacking at a time per copy: two specs of a plan start together, and two "git init" of the same new copy
+  // collided (ReelHub's WhatsApp plan, 2026-11-22: spec-2 stopped with "File exists" while spec-3 went on).
+  const before = stacking.get(copy) ?? Promise.resolve();
+  const mine = before.then(() => stackInto(copy, objects, shallow, baseCommit, patches));
+  const settled = mine.catch(() => undefined);
+  stacking.set(copy, settled);
+  void settled.then(() => {
+    if (stacking.get(copy) === settled) stacking.delete(copy);
+  });
+  return mine;
+}
+
+/** The stacking running or waiting for each copy, newest last: the next one starts when it ends. */
+const stacking = new Map<string, Promise<unknown>>();
+
+async function stackInto(copy: string, objects: string, shallow: string, baseCommit: string, patches: readonly StackedPatch[]): Promise<{ repoRoot: string; commit: string }> {
   if (!(await stat(copy).then((s) => s.isDirectory(), () => false))) {
     await mkdir(path.dirname(copy), { recursive: true });
     await run("git", [...COPY_GIT, "init", "-q", "--bare", copy]);
