@@ -22,6 +22,8 @@ test("jobs kept on disk come back after a restart; one that was running comes ba
     const back = await loadJobs<typeof run & { plan?: unknown }>(dir, now);
     assert.deepEqual(back.map((j) => [j.id, j.state]), [["bbbbbbbbbbbb", "failed"], ["aaaaaaaaaaaa", "done"]], "newest first");
     assert.match(back[0]!.message, /DevCrew was stopped while this was running/);
+    // Marked as cut off, so the screen can offer to carry it on from its saved steps (2026-11-22); a finished one is not.
+    assert.deepEqual(back.map((j) => (j as { cutOff?: boolean }).cutOff ?? false), [true, false]);
     assert.deepEqual(back[1]!.plan, plan.plan, "the plan with the person's edits and approvals");
 
     // Old jobs, broken files and names that are not job ids are left out, never thrown on.

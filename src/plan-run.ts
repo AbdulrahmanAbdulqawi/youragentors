@@ -14,6 +14,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { ActivityLine } from "./activity.ts";
+import type { CheckpointStore } from "./checkpoint.ts";
 import type { LiveTests } from "./test-progress.ts";
 import { BudgetError, spentThisMonth } from "./budget.ts";
 import type { Config } from "./config.ts";
@@ -101,6 +102,11 @@ export interface PlanRunDeps extends Omit<ImplementDeps, "config"> {
    * A spec whose parent is neither in the run nor here is skipped.
    */
   earlier?: ReadonlyMap<string, { patch: string; proposalId: string }>;
+  /**
+   * Where each spec saves its steps, and reads those of a run that was cut off, to carry on from (src/checkpoint.ts,
+   * 2026-11-22). Without it, every spec starts from the beginning.
+   */
+  checkpointFor?: (item: PlanItem) => CheckpointStore;
   /** Told when a spec starts and ends, for the terminal. */
   log?: (line: string) => void;
   // onActivity: each line comes with its spec's name in front. onSpent: what the whole plan has spent so far.
@@ -205,7 +211,7 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
       }
       const planned = await planImplement({ ...own, searchAvailable: deps.index !== undefined }, repoPath, base, item.spec);
       cost = allowanceUsd;
-      const outcome = await runImplement(own, item.spec, planned);
+      const outcome = await runImplement({ ...own, checkpoint: deps.checkpointFor?.(item) }, item.spec, planned);
       cost = outcome.costUsd;
       let folder: string | undefined;
       try {

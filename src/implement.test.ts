@@ -14,6 +14,8 @@ import { type CallModel, ModelError, type ModelRequest } from "./agent.ts";
 import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { fakeRuns } from "./fake-runs.ts";
+import { type CheckpointStore, fromStored, toStored } from "./checkpoint.ts";
 import type { ActivityLine } from "./activity.ts";
 import { describeOutcome, feedbackOf, type ImplementDeps, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import type { Spec } from "./spec.ts";
@@ -81,12 +83,12 @@ const blocker = {
 };
 
 function fakeDb(spent = 0) {
-  const runs: unknown[][] = [];
+  // The run log as a table: a long run's row is written when it starts and updated as it spends (src/fake-runs.ts).
+  const { runs, answer } = fakeRuns();
   const db = {
     query: async (sql: string, params?: unknown[]) => {
       if (sql.includes("SUM(cost_usd)")) return { rows: [{ spent }] };
-      if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
-      return { rows: [], rowCount: 0 };
+      return answer(sql, params) ?? { rows: [], rowCount: 0 };
     },
   } as unknown as Db;
   return { db, runs };
@@ -309,7 +311,7 @@ test("an unexpected error after the implementer is still logged with its cost, t
   // had been paid, and no row was written, so the monthly cap never counted that money.
   const repo = makeTarget();
   try {
-    const runs: unknown[][] = [];
+    const { runs, answer } = fakeRuns();
     let sums = 0;
     const db = {
       query: async (sql: string, params?: unknown[]) => {
@@ -318,8 +320,7 @@ test("an unexpected error after the implementer is still logged with its cost, t
           if (++sums > 1) throw new Error("connection lost");
           return { rows: [{ spent: 0 }] };
         }
-        if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
-        return { rows: [], rowCount: 0 };
+        return answer(sql, params) ?? { rows: [], rowCount: 0 };
       },
     } as unknown as Db;
     const { callModel, requests } = fakeModel({ edits: goodEdits, handoff: "Done." });
@@ -636,4 +637,107 @@ test("a fix round gets a big changed file as its changed parts, and the build er
   assert.deepEqual([...(feedback.excerpts ?? new Map()).keys()], ["i18n/en.json"], "only the big file is cut to its changed parts");
   assert.match(feedback.excerpts!.get("i18n/en.json")!, /^diff --git a\/i18n\/en\.json[\s\S]*\+y$/);
   assert.deepEqual(feedback.tests?.errors, ["src/app/a.component.ts:12:3 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'."]);
+});
+
+// ---- a run that is cut off counts what it spent, and carries on from its last step (2026-11-22) ------------------
+
+/** A checkpoint store kept in memory, through the same plain JSON the database holds. */
+function memoryStore() {
+  let data: unknown;
+  const store: CheckpointStore & { saved: () => unknown } = {
+    load: async () => (data === undefined ? undefined : fromStored(data)),
+    save: async (d) => void (data = toStored(d)),
+    saved: () => (data === undefined ? undefined : fromStored(data)),
+  };
+  return store;
+}
+const passing = async () => ({ exitCode: 0, passed: true, timedOut: false, outputTooLarge: false, killed: false, outputTail: "ok", outputBytes: 2, durationMs: 300, reports: {} });
+const yourSetup = { name: "your test setup", image: "devcrew-test/shop", command: ["node", "--test"] };
+
+test("a run cut off in its tests has already counted what it spent, and carries on with the tests alone", async () => {
+  const repo = makeTarget();
+  try {
+    const store = memoryStore();
+    const { db, runs } = fakeDb();
+    const first = fakeModel({ edits: goodEdits, handoff: "Unknown codes now charge the full price." });
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    // The server stops while the tests run (2026-11-22): the run never gets to its end.
+    let rowAtTests: unknown[] | undefined;
+    const stopped = async () => {
+      rowAtTests = [...runs[0]!];
+      throw new Error("server stopped");
+    };
+    await assert.rejects(
+      runImplement({ db, config, callModel: first.callModel, tests: { suites: [yourSetup], run: stopped as never }, extraRounds: 0, checkpoint: store }, spec, planned),
+      /server stopped/,
+    );
+    // Before the tests began, the run's row already held what the implementer and the review cost.
+    assert.ok(Math.abs((rowAtTests![5] as number) - (0.04 + 3 * 0.05)) < 1e-9, `the row held ${rowAtTests![5]}`);
+    assert.equal((store.saved() as { stage: string }).stage, "reviewed");
+
+    // Carrying on: nothing is written or reviewed again; only the tests run.
+    const second = fakeModel({ edits: goodEdits, handoff: "Unknown codes now charge the full price." });
+    const ran: string[] = [];
+    const tests = async (request: { patch?: string }) => (ran.push(request.patch ? "changed code" : "old code"), passing());
+    const lines: string[] = [];
+    const again = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    const outcome = await runImplement(
+      { db, config, callModel: second.callModel, tests: { suites: [yourSetup], run: tests as never }, extraRounds: 0, checkpoint: store, onActivity: (l) => lines.push(l.text) },
+      spec,
+      again,
+    );
+    assert.equal(second.requests.length, 0, "no model call: the change and its review were saved");
+    assert.deepEqual(ran.sort(), ["changed code", "old code"]);
+    assert.equal(outcome.status, "ready");
+    assert.match(outcome.patch!, /coupons\.find/);
+    assert.equal(outcome.rounds.length, 1);
+    assert.match(lines[0]!, /^Carrying on where the cut-off run stopped: round 1's change was written, checked and reviewed/);
+    // The proposal's cost is the whole work's; the run log counts each dollar once, in the run that spent it.
+    assert.ok(Math.abs(outcome.costUsd - 0.19) < 1e-9, `${outcome.costUsd}`);
+    assert.equal(runs.length, 2);
+    assert.ok(Math.abs((runs[0]![5] as number) - 0.19) < 1e-9, "the cut-off run's row keeps what it spent");
+    assert.equal(runs[1]![5], 0, "the run that carried on spent nothing new");
+    assert.equal(runs[1]![6], true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a run cut off between rounds carries on with the next round, and a changed spec starts afresh", async () => {
+  const repo = makeTarget();
+  try {
+    const store = memoryStore();
+    const { db } = fakeDb();
+    // Round 1 forgets the test (a check fails); the server stops while round 2 is being written: its call never
+    // comes back, as when the process is gone (a stopped process throws nothing, it just ends).
+    let calls = 0;
+    const cut: CallModel = async (request) => {
+      if (/You are the implementer/.test(request.system) && ++calls === 2) return new Promise(() => {});
+      return roundsModel([{ edits: [checkoutFix], handoff: "Unknown codes now charge the full price." }]).callModel(request);
+    };
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    void runImplement({ db, config, callModel: cut, checkpoint: store }, spec, planned);
+    for (let waited = 0; calls < 2 && waited < 5000; waited += 20) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(calls, 2, "round 2 was being written when it stopped");
+    assert.deepEqual([(store.saved() as { stage: string }).stage, (store.saved() as { round: number }).round], ["tested", 1]);
+
+    // Carrying on: straight to round 2, with round 1's proposal and its feedback.
+    const model = roundsModel([{ edits: [testFile], handoff: "Added the missing test." }]);
+    const outcome = await runImplement({ db, config, callModel: model.callModel, checkpoint: store }, spec, await planImplement({ db, config, searchAvailable: false }, repo, "main", spec));
+    assert.equal(model.implementerCalls().length, 1, "round 1 is not written again");
+    assert.match(model.implementerCalls()[0]!.system, /This is a feedback round\./);
+    assert.equal(outcome.status, "ready");
+    assert.deepEqual(outcome.rounds.map((r) => [r.round, r.verdict, r.kept]), [[1, "not ready", false], [2, "ready", true]]);
+    assert.match(outcome.patch!, /coupons\.find/);
+    assert.match(outcome.patch!, /^\+\+\+ b\/test\/checkout\.test\.js$/m);
+
+    // Another spec (or base) is another run: its saved steps are not used.
+    const other = { ...spec, goal: "Something else." };
+    const fresh = roundsModel([{ edits: goodEdits, handoff: "Done." }]);
+    await runImplement({ db, config, callModel: fresh.callModel, checkpoint: store }, other, await planImplement({ db, config, searchAvailable: false }, repo, "main", other));
+    assert.equal(fresh.implementerCalls().length, 1);
+    assert.doesNotMatch(fresh.implementerCalls()[0]!.system, /feedback round/, "written from the start");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

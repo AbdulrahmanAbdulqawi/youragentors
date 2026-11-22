@@ -27,7 +27,7 @@ import { describePlan as describePrPlan, gitHubPullRequests, OpenPrError, openPr
 import { parsePullRequestUrl, planPost, PostError } from "./post.ts";
 import { recordPullRequest, saveProposal } from "./proposals.ts";
 import { baseRunCache, getProjectTests, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
-import { runInSandbox, SandboxError } from "./sandbox.ts";
+import { removeLeftoverSandboxes, runInSandbox, SandboxError } from "./sandbox.ts";
 import { describeReview, describeReviewers, indexSearchTool, prepareReview, reviewAsJson, runReview } from "./review.ts";
 import { GOLDEN_REPO, loadReviewGoldenFile, runRealReviewSet, runReviewGoldenSet } from "./review-golden.ts";
 import { loadSpec, SpecError } from "./spec.ts";
@@ -163,6 +163,9 @@ async function main(argv: string[]): Promise<number> {
     const config = loadConfig();
     const db = connect(config.databaseUrl);
     await migrate(db);
+    // Test containers a cut-off run left running hold memory the next run needs: removed before anything starts.
+    const leftover = await removeLeftoverSandboxes();
+    if (leftover.length > 0) console.log(`Removed ${leftover.length} test container(s) left by a run that was cut off: ${leftover.join(", ")}`);
     const { url } = await serve({
       db,
       config,

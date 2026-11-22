@@ -12,6 +12,7 @@ import type { CallModel, ModelRequest } from "./agent.ts";
 import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { fakeRuns } from "./fake-runs.ts";
 import { type PlanItem, runPlanSpecs } from "./plan-run.ts";
 import { stackProposals } from "./pr-branch.ts";
 import type { Spec } from "./spec.ts";
@@ -41,12 +42,12 @@ const specFor = (n: number): Spec => ({
 const items = (n: number): PlanItem[] => Array.from({ length: n }, (_, i) => ({ name: `spec-${i + 1}.json`, spec: specFor(i + 1) }));
 
 function fakeDb(spent = 0) {
-  const runs: unknown[][] = [];
+  // The run log as a table: a long run's row is written when it starts and updated as it spends (src/fake-runs.ts).
+  const { runs, answer } = fakeRuns();
   const db = {
     query: async (sql: string, params?: unknown[]) => {
       if (sql.includes("SUM(cost_usd)")) return { rows: [{ spent }] };
-      if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
-      return { rows: [], rowCount: 0 };
+      return answer(sql, params) ?? { rows: [], rowCount: 0 };
     },
   } as unknown as Db;
   return { db, runs };

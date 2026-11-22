@@ -12,6 +12,7 @@ import { after, before, test } from "node:test";
 import type { CallModel, ModelRequest } from "./agent.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { fakeRuns } from "./fake-runs.ts";
 import type { Embedder } from "./embed.ts";
 import { type Comment, type FailedRun, GitHubError, type Issue, type PullRequest } from "./github.ts";
 import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
@@ -110,9 +111,13 @@ test("a stored review shows its issues, and the unsure findings instead of hidin
 // ---- the server itself, with a fake database -------------------------------
 
 const queries: { sql: string; params: unknown[] }[] = [];
+// The run log as a table: a long run's row is written when it starts and updated as it spends (src/fake-runs.ts).
+const runLog = fakeRuns();
 const db = {
   query: async (sql: string, params: unknown[] = []) => {
     queries.push({ sql, params });
+    const logged = runLog.answer(sql, params);
+    if (logged) return logged;
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
     if (sql.startsWith("UPDATE repos SET test_image")) return { rowCount: params[0] === "shop" ? 1 : 0, rows: [] };
@@ -250,8 +255,16 @@ let model: CallModel = async () => {
   throw new Error("no model call in these tests");
 };
 
+// Jobs from before a restart (2026-11-22): a cut-off implement run, a cut-off job that cannot be carried on, a finished one.
+const savedJob = (id: string, fields: Record<string, unknown>) =>
+  writeFileSync(path.join(envDir, "jobs", `${id}.json`), JSON.stringify({ id, kind: "implement", project: "shop", message: "Writing.", startedAt: new Date().toISOString(), ...fields }));
+
 before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  mkdirSync(path.join(envDir, "jobs"), { recursive: true });
+  savedJob("c0ffee000001", { state: "running", request: { route: "implement", body: { project: "no-such-project", base: "main", spec: {} } } });
+  savedJob("c0ffee000002", { state: "running" });
+  savedJob("c0ffee000003", { state: "done", request: { route: "implement", body: {} } });
   port = (server.address() as AddressInfo).port;
   const handle = createApp(
     {
@@ -971,4 +984,17 @@ test("History's spending is read from the run log, for every project or the one 
   assert.equal(one.project, "shop");
   assert.equal(queries.find((q) => q.sql.includes("AS yours"))!.params[1], "shop", "only that project's runs");
   assert.equal((await call("GET", "/api/spend?project=..%2Fx")).status, 400, "not a project name");
+});
+
+test("only a run DevCrew stopped part-way, with what it was asked, can carry on, and only once", async () => {
+  const carry = (id: string) => call("POST", `/api/jobs/${id}/carry-on`, { origin: `http://127.0.0.1:${port}`, body: {} });
+  assert.equal((await carry("0123456789ab")).status, 404, "no such job");
+  assert.equal((await carry("c0ffee000003")).status, 409, "a finished job");
+  assert.equal((await carry("c0ffee000002")).status, 409, "a cut-off job that does not say what it was asked");
+  // A cut-off implement run starts again with what it was asked: here its project is gone, so it is refused as a new run
+  // would be, and the job is not marked as carried on.
+  const refused = await carry("c0ffee000001");
+  assert.ok(refused.status >= 400 && refused.status < 500, `refused: ${refused.status} ${refused.text}`);
+  const job = JSON.parse((await call("GET", "/api/jobs/c0ffee000001")).text);
+  assert.deepEqual([job.state, job.cutOff, job.carriedOnBy], ["failed", true, undefined]);
 });

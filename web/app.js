@@ -859,7 +859,30 @@ async function jobView(id) {
     title.textContent = "That did not work.";
     ended("stopped", "Stopped.");
     fill(progress);
-    fill(extra, h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back"));
+    const back = h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back");
+    // Cut off part-way (a restart, a crash, a sleeping computer): it can carry on from its saved steps, so what was
+    // already written, checked, reviewed or tested is not done or paid for again (2026-11-22).
+    if (job.carriedOnBy) {
+      message.textContent = "DevCrew was stopped while this was running. It was carried on as a new run.";
+      return void fill(extra, h("div", { class: "row" }, h("a", { class: "btn primary", href: `#/job/${job.carriedOnBy}` }, "See the run that carried it on"), back));
+    }
+    if (job.cutOff && job.request) {
+      message.textContent = "DevCrew was stopped while this was running. It can carry on from its last saved step: what was already written, checked, reviewed or tested is not done again.";
+      const status = h("div", { role: "status" });
+      const go = h("button", { class: "btn primary", type: "button" }, icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Carry on");
+      go.addEventListener("click", async () => {
+        go.disabled = true;
+        try {
+          const next = await api(`/api/jobs/${job.id}/carry-on`, {});
+          location.hash = `#/job/${next.id}`;
+        } catch (error) {
+          fill(status, failure(error));
+          go.disabled = false;
+        }
+      });
+      return void fill(extra, h("div", { class: "row" }, go, back), status);
+    }
+    fill(extra, back);
   }
   poll();
   return [page];
@@ -2345,6 +2368,9 @@ async function proposalView(id) {
             h("div", { class: "row" }, h("span", { class: `state ${p.tests.verdict === "run yourself" ? "warn" : p.tests.ok ? "good" : p.tests.suites.every((s) => s.ok || s.verdict === "could not run") ? "warn" : "bad"}` }, TEST_VERDICT[p.tests.verdict] ?? p.tests.verdict)),
             h("p", { class: "body" }, p.tests.verdict === "run yourself"
               ? `${p.tests.suites.filter((s) => s.verdict !== "run yourself").length} of ${p.tests.suites.length} test suites pass with the change. DevCrew cannot run the others: run them yourself before merging.`
+              : p.tests.ok && p.tests.suites.some((s) => s.verdict === "not affected")
+              // Some were not run, as the change cannot affect them (2026-11-22): the summary names them.
+              ? p.tests.summary
               : p.tests.ok
               ? `All ${p.tests.suites.length} test suites pass with the change, or fail only where they already failed.`
               : p.tests.suites.every((s) => s.ok || s.verdict === "could not run")

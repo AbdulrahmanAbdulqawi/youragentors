@@ -22,6 +22,8 @@ export interface StoredJob {
   state: "running" | "done" | "failed";
   message: string;
   startedAt: string;
+  /** It was running when DevCrew stopped (2026-11-22): it may carry on from its saved steps (src/checkpoint.ts). */
+  cutOff?: boolean;
 }
 
 /** Writes a job's whole state. Beside the file first, then renamed, so a crash never leaves half a job. */
@@ -59,7 +61,8 @@ export async function loadJobs<T extends StoredJob>(dir: string, now: Date = new
     if (job?.id !== id || Number.isNaN(Date.parse(job.startedAt)) || Date.parse(job.startedAt) < oldest) continue;
     if (job.state === "running") {
       job.state = "failed";
-      job.message = "DevCrew was stopped while this was running, so it did not finish. Start it again.";
+      job.cutOff = true;
+      job.message = "DevCrew was stopped while this was running, so it did not finish.";
     }
     jobs.push(job);
   }

@@ -13,7 +13,8 @@ import { allowanceForRun, BudgetError, spentThisMonth } from "./budget.ts";
 import type { Config } from "./config.ts";
 import { requireCredentials } from "./config.ts";
 import { type ContractResult, describeContract, runContract } from "./contract.ts";
-import { type Db, logRun } from "./db.ts";
+import { type Db, startRun, updateRun } from "./db.ts";
+import type { CheckpointStore } from "./checkpoint.ts";
 import { resolveCommit, resolveRepo } from "./diff.ts";
 import { baseFileReader, type CheckedEdits, type ReadBase } from "./edits.ts";
 import type { OnActivity } from "./activity.ts";
@@ -64,6 +65,55 @@ export interface ImplementDeps {
   onSpent?: (usd: number) => void;
   /** Told the test step's state as it changes: each suite's runs, counts and failing tests (src/test-progress.ts). */
   onTests?: (live: LiveTests) => void;
+  /**
+   * Where the run saves its steps, and reads those of a run that was cut off, to carry on from (src/checkpoint.ts,
+   * 2026-11-22). Without it nothing is saved and every run starts from the beginning.
+   */
+  checkpoint?: CheckpointStore;
+}
+
+/** How often, at most, the implementer's spending is written to the run's row while it works. */
+export const SPEND_WRITE_MS = 5000;
+
+/** A change built in a copy, with its code checks and review: everything but its tests. */
+export interface Built {
+  edits: CheckedEdits;
+  patch?: string;
+  contract?: ContractResult;
+  review?: ReviewResult;
+  /** Why it is not ready before any test: it could not be built, or was not reviewed. */
+  early: Reason[];
+}
+
+/**
+ * An implement run's saved steps (src/checkpoint.ts). "reviewed": round `round`'s change was written, checked and
+ * reviewed, and its tests had not finished; `kept` is then the proposal before that round. "tested": round `round` was
+ * judged and `kept` is the proposal kept so far; `done` when no further round was to come.
+ */
+export interface ImplementCheckpoint {
+  /** What it is for: carried on only for exactly this spec and base commit. */
+  spec: string;
+  baseCommit: string;
+  spent: { inputTokens: number; outputTokens: number; costUsd: number };
+  /** Round 1's implementer. */
+  implementer: ImplementerResult;
+  /** Every round finished so far. */
+  rounds: RoundRecord[];
+  stage: "reviewed" | "tested";
+  round: number;
+  kept?: Proposal;
+  done?: boolean;
+  reviewed?: { asked: string[]; result: ImplementerResult; implementerReasons: Reason[]; built: Built; costBefore: number };
+}
+
+/** A saved checkpoint, if it has the shape of one; anything else is ignored and the run starts afresh. */
+function asCheckpoint(value: unknown): ImplementCheckpoint | undefined {
+  const c = value as Partial<ImplementCheckpoint> | undefined;
+  if (!c || typeof c !== "object" || typeof c.spec !== "string" || typeof c.baseCommit !== "string" || !c.implementer || !Array.isArray(c.rounds)) return undefined;
+  if (typeof c.round !== "number" || !c.spent) return undefined;
+  if (c.stage === "tested" && c.kept) return c as ImplementCheckpoint;
+  if (c.stage === "reviewed" && c.reviewed && (c.round === 1 || c.kept)) return c as ImplementCheckpoint;
+  return undefined;
 }
 
 export interface PlannedImplement {
@@ -185,7 +235,7 @@ export const NIT_CONFIDENCE = 0.6;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-type Reason = { text: string; fixable: boolean };
+export type Reason = { text: string; fixable: boolean };
 
 /** A proposal and what was found in it. */
 export interface Proposal {
@@ -317,23 +367,53 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   if (index) tools.push(indexSearchTool(db, index, boundary, IMPLEMENTER_TOOL_BYTES));
   const extraRounds = deps.extraRounds ?? EXTRA_ROUNDS;
   const spent = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
-  const add = (u: { inputTokens: number; outputTokens: number; costUsd: number }) => {
+  // Carrying on from a run that was cut off (2026-11-22): its saved steps, used only for exactly this spec and base.
+  const specKey = JSON.stringify(spec);
+  const saved = deps.checkpoint ? asCheckpoint(await deps.checkpoint.load()) : undefined;
+  const carry = saved && saved.spec === specKey && saved.baseCommit === planned.baseCommit ? saved : undefined;
+  // What the cut-off run spent is already in the run log under its own row: this run's row counts only what it adds.
+  const carried = carry ? { ...carry.spent } : { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+  if (carry) Object.assign(spent, carry.spent);
+  const own = () => ({
+    inputTokens: spent.inputTokens - carried.inputTokens,
+    outputTokens: spent.outputTokens - carried.outputTokens,
+    costUsd: spent.costUsd - carried.costUsd,
+  });
+  // The run's row is written before the first model call and kept up to date as it spends, so a run that is cut off
+  // still counts everything it spent towards the monthly cap (2026-11-22).
+  const runId = await startRun(db, {
+    kind: "implement",
+    repo: index?.repo,
+    detail: { repoRoot: planned.repoRoot, base: planned.base, baseCommit: planned.baseCommit, model: config.model, ...(carry ? { carriedOn: { round: carry.round, stage: carry.stage } } : {}) },
+  });
+  const progress = (extraUsd = 0) => {
+    const o = own();
+    return updateRun(db, runId, { durationMs: Date.now() - started, inputTokens: o.inputTokens, outputTokens: o.outputTokens, costUsd: o.costUsd + extraUsd });
+  };
+  const add = async (u: { inputTokens: number; outputTokens: number; costUsd: number }) => {
     spent.inputTokens += u.inputTokens;
     spent.outputTokens += u.outputTokens;
     spent.costUsd += u.costUsd;
     deps.onSpent?.(spent.costUsd);
+    await progress();
   };
   const note = (text: string, stage = false, step?: string) => deps.onActivity?.(stage ? { text, stage, ...(step ? { step } : {}) } : { text });
-  // The implementer's own calls: what it spends counts on top of what the run spent before it.
-  const watch = { onActivity: deps.onActivity, onSpent: (usd: number) => deps.onSpent?.(spent.costUsd + usd) };
+  // The implementer's own calls: what it spends counts on top of what the run spent before it. Written to the run's row
+  // at most every few seconds while it works, so even a call cut off half-way is counted.
+  let written = 0;
+  const watch = {
+    onActivity: deps.onActivity,
+    onSpent: (usd: number) => {
+      deps.onSpent?.(spent.costUsd + usd);
+      if (Date.now() - written < SPEND_WRITE_MS) return;
+      written = Date.now();
+      progress(usd).catch((error: unknown) => note(`Could not write what this run has spent so far: ${(error as Error).message}`));
+    },
+  };
 
-  /** Builds the files as a proposal and checks it: contract, review within what is left, tests. */
-  const evaluate = async (edits: CheckedEdits): Promise<Proposal> => {
-    const reasons: Reason[] = [];
-    let patch: string | undefined;
-    let contract: ContractResult | undefined;
-    let review: ReviewResult | undefined;
-    let tests: TestOutcome | undefined;
+  /** Builds the files as a proposal in a copy and checks it: the contract, and the review within what is left. */
+  const build = async (edits: CheckedEdits): Promise<Built> => {
+    const early: Reason[] = [];
     try {
       note("Putting the change in a copy of the project and running the code checks.", true, "check");
       const built = await withProposal(planned.repoRoot, planned.baseCommit, edits.files, async (proposal) => {
@@ -358,20 +438,28 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
           return { patch: proposal.patch, contract, review };
         } catch (error) {
           if (!(error instanceof BudgetError)) throw error;
-          reasons.push({ text: `the proposal was not reviewed: ${error.message}`, fixable: false });
+          early.push({ text: `the proposal was not reviewed: ${error.message}`, fixable: false });
           return { patch: proposal.patch, contract, review: undefined };
         }
       });
-      ({ patch, contract, review } = built);
-      if (review) {
-        add(review);
-        const c = review.synthesis.counts;
+      if (built.review) {
+        await add(built.review);
+        const c = built.review.synthesis.counts;
         note(`The review is done: ${c.blocker} must fix, ${c["should-fix"]} worth fixing, ${c.nit} minor.`);
       }
+      return { edits, ...built, early };
     } catch (error) {
       if (!(error instanceof ProposalError)) throw error;
-      reasons.push({ text: error.message.replace(/\.$/, ""), fixable: false });
+      early.push({ text: error.message.replace(/\.$/, ""), fixable: false });
+      return { edits, early };
     }
+  };
+
+  /** Runs the project's tests on a built proposal and says what is left: the proposal, judged. */
+  const finish = async (b: Built, implementerReasons: Reason[]): Promise<Proposal> => {
+    const reasons: Reason[] = [...implementerReasons, ...b.early];
+    const { edits, patch, contract, review } = b;
+    let tests: TestOutcome | undefined;
     if (patch !== undefined && deps.tests && deps.tests.suites.length > 0) {
       const many = deps.tests.suites.length > 1;
       note(many ? `Running the project's own tests on the change: ${deps.tests.suites.length} suites, one after another.` : "Running the project's own tests on the change.", true, "tests");
@@ -405,55 +493,121 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     return { edits, patch, contract, review, tests, reasons, failed: false };
   };
 
+  const rounds: RoundRecord[] = [];
+  let implementer: ImplementerResult | undefined;
+  let kept: Proposal = { reasons: [], failed: true };
+
+  /** Saves the run's steps so far, to carry on from if it is cut off. A failure to save is said, never thrown. */
+  const saveStep = async (step: Pick<ImplementCheckpoint, "stage" | "round"> & Partial<Pick<ImplementCheckpoint, "kept" | "reviewed" | "done">>) => {
+    if (!deps.checkpoint || !implementer) return;
+    try {
+      await deps.checkpoint.save({ spec: specKey, baseCommit: planned.baseCommit, spent: { ...spent }, implementer, rounds, ...step } satisfies ImplementCheckpoint);
+    } catch (error) {
+      note(`Could not save this step to carry on from later: ${(error as Error).message}`);
+    }
+  };
+
   /** What an implementer's reply makes of the proposal so far: refused edits and an empty reply are not fixable. */
-  const afterImplementer = async (result: ImplementerResult, before: CheckedEdits | undefined): Promise<Proposal> => {
+  const afterImplementer = async (
+    result: ImplementerResult,
+    before: CheckedEdits | undefined,
+    round: { round: number; asked: string[]; costBefore: number },
+  ): Promise<Proposal> => {
     if (!result.ok) return { edits: before, reasons: [{ text: result.error, fixable: false }], failed: true };
     const own = result.edits;
     const edits = before ? mergeEdits(before, own) : own;
-    const reasons: Reason[] = [];
+    const implementerReasons: Reason[] = [];
     // Stopped before it finished (v4 item B5): what it made is still built and shown, but it is not ready.
-    if (own.unfinished) reasons.push({ text: own.unfinished, fixable: false });
-    if (own.files.size === 0) reasons.push({ text: "the implementer proposed no change; its handoff says why", fixable: false });
-    if (own.refused.length > 0) reasons.push({ text: `${plural(own.refused.length, "edit was", "edits were")} refused`, fixable: false });
-    if (edits.files.size === 0) return { edits, reasons, failed: false };
-    const checked = await evaluate(edits);
-    return { ...checked, reasons: [...reasons, ...checked.reasons] };
+    if (own.unfinished) implementerReasons.push({ text: own.unfinished, fixable: false });
+    if (own.files.size === 0) implementerReasons.push({ text: "the implementer proposed no change; its handoff says why", fixable: false });
+    if (own.refused.length > 0) implementerReasons.push({ text: `${plural(own.refused.length, "edit was", "edits were")} refused`, fixable: false });
+    if (edits.files.size === 0) return { edits, reasons: implementerReasons, failed: false };
+    const built = await build(edits);
+    // Written, checked and reviewed: saved before the tests, the longest step, so a cut-off run carries on from here.
+    await saveStep({ stage: "reviewed", round: round.round, ...(round.round > 1 ? { kept } : {}), reviewed: { asked: round.asked, result, implementerReasons, built, costBefore: round.costBefore } });
+    return finish(built, implementerReasons);
   };
 
-  const rounds: RoundRecord[] = [];
-  let implementer: ImplementerResult | undefined;
-  let kept: Proposal;
+  const record = (round: number, asked: string[], result: ImplementerResult, p: Proposal, roundStarted: number, costBefore: number): RoundRecord => ({
+    round,
+    asked,
+    changed: result.ok ? [...result.edits.files.keys()] : [],
+    handoff: result.ok ? result.edits.handoff : "",
+    verdict: p.failed ? "failed" : p.reasons.length === 0 ? "ready" : "not ready",
+    reasons: p.reasons.map((r) => r.text),
+    issues: fixableIssues(p),
+    kept: true,
+    implementer: { ok: result.ok, error: result.ok ? undefined : result.error, toolCalls: result.toolCalls, costUsd: result.costUsd },
+    costUsd: spent.costUsd - costBefore,
+    durationMs: Date.now() - roundStarted,
+  });
 
-  // From the first call on, money is spent. Whatever fails next is logged
-  // with what was spent before it is thrown, so the monthly cap counts it.
+  /**
+   * Records a round and decides which proposal is kept: round 1's always; a later round's only when it is ready, or
+   * leaves fewer problems and nothing a person must see to (the earlier proposal wins a tie). True when the loop stops.
+   */
+  const settle = (round: number, asked: string[], result: ImplementerResult, next: Proposal, changed: boolean, roundStarted: number, costBefore: number): boolean => {
+    const entry = record(round, asked, result, next, roundStarted, costBefore);
+    rounds.push(entry);
+    if (round === 1) {
+      kept = next;
+      return false;
+    }
+    const better = changed && (next.reasons.length === 0 || (next.reasons.every((r) => r.fixable) && fixableIssues(next) < fixableIssues(kept)));
+    if (!better) {
+      entry.kept = false;
+      entry.stopped = !result.ok
+        ? "the implementer failed in this round; the earlier proposal stands"
+        : !changed
+          ? "the implementer changed nothing in this round; the earlier proposal stands"
+          : next.reasons.every((r) => r.fixable)
+            ? "no progress: this round left as many problems; the earlier proposal stands"
+            : "this round left a problem only a person can settle; the earlier proposal stands";
+      return true;
+    }
+    for (const r of rounds.slice(0, -1)) r.kept = false;
+    kept = next;
+    return false;
+  };
+
+  // From the first call on, money is spent. Whatever fails next is written to the run's row with what was spent
+  // before it is thrown, so the monthly cap counts it.
   try {
-    let roundStarted = Date.now();
-    let costBefore = 0;
-    note("The implementer is reading the project and writing the change.", true, "write");
-    implementer = await runImplementer(
-      { callModel: deps.callModel, credentials, model: config.model, tools, readBase, ...watch },
-      spec,
-      planned.prepared,
-    );
-    add(implementer);
-    note(implementerLine(implementer));
-    kept = await afterImplementer(implementer, undefined);
-    const record = (round: number, asked: string[], result: ImplementerResult, p: Proposal): RoundRecord => ({
-      round,
-      asked,
-      changed: result.ok ? [...result.edits.files.keys()] : [],
-      handoff: result.ok ? result.edits.handoff : "",
-      verdict: p.failed ? "failed" : p.reasons.length === 0 ? "ready" : "not ready",
-      reasons: p.reasons.map((r) => r.text),
-      issues: fixableIssues(p),
-      kept: true,
-      implementer: { ok: result.ok, error: result.ok ? undefined : result.error, toolCalls: result.toolCalls, costUsd: result.costUsd },
-      costUsd: spent.costUsd - costBefore,
-      durationMs: Date.now() - roundStarted,
-    });
-    rounds.push(record(1, [], implementer, kept));
+    let stop = false;
+    let firstRound = 2;
+    if (carry) {
+      rounds.push(...carry.rounds);
+      implementer = carry.implementer;
+      if (carry.stage === "tested") {
+        kept = carry.kept!;
+        stop = carry.done === true;
+        firstRound = carry.round + 1;
+        note(`Carrying on where the cut-off run stopped: round ${carry.round} was done and tested.`, true, "write");
+      } else {
+        const r = carry.reviewed!;
+        note(`Carrying on where the cut-off run stopped: round ${carry.round}'s change was written, checked and reviewed; now its tests.`, true, "write");
+        if (carry.round > 1) kept = carry.kept!;
+        const next = await finish(r.built, r.implementerReasons);
+        stop = settle(carry.round, r.asked, r.result, next, true, Date.now(), r.costBefore);
+        await saveStep({ stage: "tested", round: carry.round, kept, done: stop });
+        firstRound = carry.round + 1;
+      }
+    } else {
+      const roundStarted = Date.now();
+      note("The implementer is reading the project and writing the change.", true, "write");
+      implementer = await runImplementer(
+        { callModel: deps.callModel, credentials, model: config.model, tools, readBase, ...watch },
+        spec,
+        planned.prepared,
+      );
+      await add(implementer);
+      note(implementerLine(implementer));
+      const next = await afterImplementer(implementer, undefined, { round: 1, asked: [], costBefore: 0 });
+      stop = settle(1, [], implementer, next, true, roundStarted, 0);
+      await saveStep({ stage: "tested", round: 1, kept, done: stop });
+    }
 
-    for (let round = 2; ; round++) {
+    for (let round = firstRound; !stop; round++) {
       const last = rounds.at(-1)!;
       if (kept.failed || kept.reasons.length === 0) break;
       if (kept.reasons.some((r) => !r.fixable)) {
@@ -477,8 +631,8 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
         last.stopped = `out of budget: $${left.toFixed(2)} left of the run's $${planned.allowanceUsd.toFixed(2)}`;
         break;
       }
-      roundStarted = Date.now();
-      costBefore = spent.costUsd;
+      const roundStarted = Date.now();
+      const costBefore = spent.costUsd;
       const asked = askedOf(kept);
       const current = kept.edits!;
       // The round's edits are checked against the proposal as it now stands, not the base.
@@ -488,38 +642,22 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
       };
       note(`Fix round ${round}: the implementer is fixing what was found.`, true, "fix");
       const result = await runImplementer({ callModel: deps.callModel, credentials, model: config.model, tools, readBase: readCurrent, ...watch }, spec, prepared);
-      add(result);
+      await add(result);
       note(implementerLine(result));
       const changed = result.ok && result.edits.files.size > 0;
       const next: Proposal = changed
-        ? await afterImplementer(result, current)
+        ? await afterImplementer(result, current, { round, asked, costBefore })
         : { ...kept, reasons: result.ok ? [{ text: "the implementer changed nothing in this round", fixable: false }] : [{ text: result.error, fixable: false }] };
-      const entry = record(round, asked, result, next);
-      rounds.push(entry);
-      // Kept only when it is ready, or leaves fewer problems and nothing a person must see to; the earlier proposal wins a tie.
-      const better = changed && (next.reasons.length === 0 || (next.reasons.every((r) => r.fixable) && fixableIssues(next) < fixableIssues(kept)));
-      if (!better) {
-        entry.kept = false;
-        entry.stopped = !result.ok
-          ? "the implementer failed in this round; the earlier proposal stands"
-          : !changed
-            ? "the implementer changed nothing in this round; the earlier proposal stands"
-            : next.reasons.every((r) => r.fixable)
-              ? "no progress: this round left as many problems; the earlier proposal stands"
-              : "this round left a problem only a person can settle; the earlier proposal stands";
-        break;
-      }
-      for (const r of rounds.slice(0, -1)) r.kept = false;
-      kept = next;
+      stop = settle(round, asked, result, next, changed, roundStarted, costBefore);
+      await saveStep({ stage: "tested", round, kept, done: stop });
     }
   } catch (error) {
-    await logRun(db, {
-      kind: "implement",
-      repo: index?.repo,
+    const o = own();
+    await updateRun(db, runId, {
       durationMs: Date.now() - started,
-      inputTokens: spent.inputTokens,
-      outputTokens: spent.outputTokens,
-      costUsd: spent.costUsd,
+      inputTokens: o.inputTokens,
+      outputTokens: o.outputTokens,
+      costUsd: o.costUsd,
       ok: false,
       detail: {
         status: "failed",
@@ -534,6 +672,8 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     });
     throw error;
   }
+
+  if (!implementer) throw new Error("runImplement ended without an implementer result");
 
   const reasons = kept.reasons.map((r) => r.text);
   const status: ImplementOutcome["status"] = kept.failed ? "failed" : reasons.length === 0 ? "ready" : "not ready";
@@ -576,13 +716,13 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     durationMs: Date.now() - started,
   };
 
-  await logRun(db, {
-    kind: "implement",
-    repo: index?.repo,
-    durationMs: outcome.durationMs,
-    inputTokens: outcome.inputTokens,
-    outputTokens: outcome.outputTokens,
-    costUsd: outcome.costUsd,
+  // The run's row, finished: what this run spent (not what a cut-off run before it did), and how it went.
+  const o = own();
+  await updateRun(db, runId, {
+    durationMs: Date.now() - started,
+    inputTokens: o.inputTokens,
+    outputTokens: o.outputTokens,
+    costUsd: o.costUsd,
     ok: status !== "failed",
     detail: resultJson(config, spec, planned, outcome),
   });

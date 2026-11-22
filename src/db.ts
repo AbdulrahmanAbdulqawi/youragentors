@@ -106,6 +106,16 @@ export async function migrate(db: Db): Promise<void> {
       at      timestamptz NOT NULL DEFAULT now()
     );
 
+    -- A long run's saved steps (src/checkpoint.ts, 2026-11-22): the change written, checked and reviewed, and each
+    -- round once tested, so a run that is cut off can carry on from its last step instead of starting again.
+    CREATE TABLE IF NOT EXISTS checkpoints (
+      key  text PRIMARY KEY,
+      data jsonb NOT NULL,
+      at   timestamptz NOT NULL DEFAULT now()
+    );
+    -- Kept a month, like the screen's jobs: a run older than that is not carried on.
+    DELETE FROM checkpoints WHERE at < now() - interval '30 days';
+
     -- What the person decided about each finding of a review, from the screen.
     -- One row per reviewed line; deciding again replaces the row.
     CREATE TABLE IF NOT EXISTS review_decisions (
@@ -148,6 +158,46 @@ export async function logRun(db: Db, run: RunRecord): Promise<void> {
       run.ok,
       JSON.stringify(run.detail ?? {}),
     ],
+  );
+}
+
+/**
+ * A long run's row, written when it starts and kept up to date as it spends (2026-11-22): a run that is cut off
+ * (a restart, a crash, a sleeping computer) still counts everything it spent towards the monthly cap. Returns its id.
+ */
+export async function startRun(db: Db, run: Pick<RunRecord, "kind" | "repo" | "detail">): Promise<number> {
+  const { rows } = await db.query(
+    `INSERT INTO runs (kind, repo, duration_ms, ok, detail) VALUES ($1, $2, 0, false, $3) RETURNING id`,
+    [run.kind, run.repo ?? null, JSON.stringify({ status: "running", ...run.detail })],
+  );
+  return Number(rows[0].id);
+}
+
+/** Updates a started run: what it has spent so far, and once it ends, how it went (`ok`, `detail`). */
+export async function updateRun(
+  db: Db,
+  id: number,
+  run: Pick<RunRecord, "durationMs" | "inputTokens" | "outputTokens" | "costUsd"> & { ok?: boolean; detail?: Record<string, unknown> },
+): Promise<void> {
+  await db.query(
+    `UPDATE runs SET duration_ms = $2, input_tokens = $3, output_tokens = $4, cost_usd = $5,
+            ok = COALESCE($6, ok), detail = COALESCE($7::jsonb, detail)
+      WHERE id = $1`,
+    [id, Math.round(run.durationMs), run.inputTokens ?? 0, run.outputTokens ?? 0, run.costUsd ?? 0, run.ok ?? null, run.detail ? JSON.stringify(run.detail) : null],
+  );
+}
+
+/** A long run's saved steps (src/checkpoint.ts), by key; undefined when none. */
+export async function readCheckpoint(db: Db, key: string): Promise<unknown> {
+  const { rows } = await db.query("SELECT data FROM checkpoints WHERE key = $1", [key]);
+  return rows[0]?.data;
+}
+
+/** Saves a long run's steps under its key, replacing what was there. */
+export async function writeCheckpoint(db: Db, key: string, data: unknown): Promise<void> {
+  await db.query(
+    "INSERT INTO checkpoints (key, data) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, at = now()",
+    [key, JSON.stringify(data)],
   );
 }
 
