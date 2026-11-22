@@ -1181,3 +1181,57 @@ hr.tear { width: 100%; margin: 0; border: 0; border-top: 2px dashed var(--line-3
 .page .main { flex: none; border-radius: 3px; }
 .side.ledger-aside { flex: none; min-width: 0; }
 .side.ledger-aside > .card { border-radius: 3px; }
+
+/* ---------------------------------------------------------------- the header as on the canvas (2026-11-22) */
+/* The line of work as a route: four stations on a dashed line, the page you are on in gold; then Settings, a dashed
+   square apart. */
+.top { min-height: 84px; }
+.route { display: flex; align-items: center; gap: 14px; }
+.stations { list-style: none; margin: 0; padding: 0; display: flex; align-items: flex-start; }
+.stations li { position: relative; }
+.stations li:not(:last-child)::after { content: ""; position: absolute; top: 19px; left: calc(50% + 19px); width: calc(100% - 38px); border-top: 2px dashed #5b8078; }
+.route a { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 86px; padding: 4px 4px 2px; border-radius: 10px; color: #eef5f2; font-size: 13px; font-weight: 600; text-decoration: none; }
+.route a:hover { color: #fbfaf4; }
+.route .dot { width: 30px; height: 30px; border-radius: 50%; border: 2px solid #7da49b; background: var(--header-bg); display: grid; place-items: center; color: #eef5f2; transition: border-color 0.15s ease; }
+.route a:hover .dot { border-color: #f6d77a; }
+.route a[aria-current="page"] { color: #f6d77a; font-weight: 700; }
+.route a[aria-current="page"] .dot { background: #f6d77a; border-color: #f6d77a; box-shadow: 0 0 0 4px rgba(246, 215, 122, 0.22); color: #1f3b36; }
+.route .settings-stop .dot { border-radius: 7px; border-style: dashed; }
+.route-sep { width: 1px; height: 40px; background: #335a52; }
+.route a::after { display: none; }
+
+/* The crew on duty: six stamps; those at work ringed in gold. It opens the running job, or History at rest. */
+.crew-duty { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px 6px; border-radius: 10px; color: #a9c2bb; text-decoration: none; }
+.crew-duty:hover { color: #eef5f2; background: rgba(238, 245, 242, 0.06); }
+.crew-stamps { display: flex; align-items: center; }
+.crew-stamps > span { display: flex; border-radius: 50%; opacity: 0.8; }
+.crew-stamps > span + span { margin-left: -6px; }
+.crew-duty.busy .crew-stamps > span { opacity: 0.45; }
+.crew-duty.busy .crew-stamps > span.at-work { opacity: 1; box-shadow: 0 0 0 2px #f6d77a, 0 0 0 5px rgba(246, 215, 122, 0.25); position: relative; z-index: 1; }
+.crew-caption { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); }
+.crew-duty.busy .crew-caption { color: #f6d77a; }
+/* You, in gold: how many reviews wait for your decisions. */
+.to-decide { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px 0 4px; border-radius: 24px; background: #f6d77a; color: #1f3b36; font-weight: 700; text-decoration: none; white-space: nowrap; }
+.to-decide:hover { color: #1f3b36; filter: brightness(1.05); }
+.top .spend { min-width: 130px; }
+@media (max-width: 1240px) { .crew-caption { display: none; } .route a { min-width: 74px; } }
+@media (max-width: 1100px) { .top .spend { display: none; } }
+@media (max-width: 720px) {
+  .route { order: 5; flex: 1 1 100%; justify-content: space-between; gap: 6px; }
+  .stations { flex: 1; justify-content: space-between; }
+  .route a { min-width: 0; font-size: 12px; }
+  .route-sep { display: none; }
+  .crew-duty { display: none; }
+}
+/* Fitting it all on one line at a laptop's width: smaller stamps, tighter gaps, the spend in short. */
+.top { gap: 10px 14px; }
+.route a { min-width: 76px; }
+.crew-stamps .icon { width: 26px; height: 26px; }
+.top .spend { min-width: 104px; }
+@media (max-width: 1400px) { .crew-caption { display: none; } }
+.to-decide strong { font-weight: 700; }
+.to-decide-words { white-space: pre; }
+@media (max-width: 1180px) { .to-decide-words { display: none; } .to-decide { padding-right: 12px; } }
+@media (max-width: 1000px) { .crew-duty { display: none; } }
+/* Narrower than a laptop: the header's New button goes; each page keeps its own (Proposals, the Review form). */
+@media (max-width: 1100px) { .top #start { display: none; } }

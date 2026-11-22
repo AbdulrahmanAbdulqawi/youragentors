@@ -261,7 +261,8 @@ const CHANGE_FLOW = [["crew-planner", "Spec"], ["crew-implementer", "Change"], [
 
 // The menu's icons, drawn once; they take the colour of their link.
 const NAV_ICON = { review: "station-review", implement: "station-implement", projects: "station-projects", history: "station-history", settings: "station-settings" };
-for (const link of document.querySelectorAll("[data-nav]")) link.prepend(icon(NAV_ICON[link.dataset.nav], { size: 18, tone: "current", stamp: false }));
+// Each station's icon sits in its dot on the route; it takes the dot's colour (ink on gold for the page you are on).
+for (const link of document.querySelectorAll("[data-nav]")) link.querySelector(".dot")?.append(icon(NAV_ICON[link.dataset.nav], { size: 16, tone: "current", stamp: false }));
 
 // ---------------------------------------------------------------- start
 
@@ -2352,29 +2353,62 @@ async function proposalView(id) {
 
 // ---------------------------------------------------------------- router
 
-/** The job on duty in the header: its id, so the bot is drawn once and keeps moving between refreshes. */
-let onDuty = null;
+/** The job the header's crew shows, so its stamps are drawn once and keep moving between refreshes. */
+let onDuty;
 const JOB_WORDS = { review: "Reviewing", pr: "Opening a pull request", spec: "Drafting a spec", plan: "Planning", "plan-run": "Running a plan", implement: "Writing a change", refresh: "Reading" };
+// The crew, in the order they work; and who is at work for each kind of job.
+const CREW = [["crew-planner", "Planner"], ["crew-implementer", "Implementer"], ["crew-correctness", "Bugs reviewer"], ["crew-security", "Security reviewer"], ["crew-tests", "Tests reviewer"], ["crew-runner", "Test runner"]];
+const AT_WORK = {
+  spec: ["crew-planner"], plan: ["crew-planner"],
+  review: ["crew-correctness", "crew-security", "crew-tests"],
+  implement: ["crew-implementer", "crew-correctness", "crew-security", "crew-tests", "crew-runner"],
+  "plan-run": ["crew-implementer", "crew-correctness", "crew-security", "crew-tests", "crew-runner"],
+  pr: ["crew-implementer"], refresh: ["crew-runner"],
+};
 
-/** While a job runs: a chip in the header on every page, with the working bot, that opens the job. Hidden otherwise. */
+/**
+ * The crew on duty in the header, on every page (the canvas design): the six stamps, those at work ringed in gold and
+ * moving while a job runs. Then it is the way to that job's page; at rest it opens History.
+ */
 function showOnDuty(job) {
-  const chip = document.getElementById("on-duty");
-  if (!chip) return;
-  if (!job) {
-    chip.hidden = true;
-    onDuty = null;
-    return;
+  const crew = document.getElementById("crew-duty");
+  if (!crew) return;
+  const key = job ? `${job.id}|${job.kind}` : "";
+  if (onDuty !== key) {
+    onDuty = key;
+    const working = new Set(job ? AT_WORK[job.kind] ?? [] : []);
+    const said = job ? `${JOB_WORDS[job.kind] ?? "Working"}: ${job.project}. Open its page.` : "The crew is resting. Open History.";
+    fill(crew,
+      h("span", { class: "crew-stamps", "aria-hidden": "true" }, CREW.map(([name, who]) =>
+        h("span", { class: working.has(name) ? "at-work" : "", title: `${who}${working.has(name) ? ", at work" : ""}` },
+          icon(name, { size: 30, motion: working.has(name) ? "live" : "off", stamp: false })))),
+      h("span", { class: "crew-caption" }, job ? `${JOB_WORDS[job.kind] ?? "Working"} · ${job.project}` : "the crew, resting"),
+      h("span", { class: "sr-only" }, said));
+    crew.classList.toggle("busy", Boolean(job));
   }
-  chip.setAttribute("href", `#/job/${job.id}`);
-  chip.setAttribute("title", job.message ?? "");
-  if (onDuty !== job.id) {
-    onDuty = job.id;
-    fill(chip, bot("work", { size: 30, halo: true }), h("span", {}, `${JOB_WORDS[job.kind] ?? "Working"}: ${job.project}`));
-  }
-  chip.hidden = false;
-  // Looked at again every 10 seconds while it runs, so the chip goes when the job ends; one timer, however often called.
+  crew.setAttribute("href", job ? `#/job/${job.id}` : "#/history");
+  crew.setAttribute("title", job ? job.message ?? "" : "");
+  // Looked at again every 10 seconds while a job runs, so the crew rests when it ends; one timer, however often called.
   clearTimeout(dutyTimer);
-  dutyTimer = setTimeout(() => refreshSpend(), 10000);
+  if (job) dutyTimer = setTimeout(() => refreshSpend(), 10000);
+}
+
+/** "N to decide" in the header: reviews whose problems you have not decided on yet (not DevCrew's own test runs). */
+async function showToDecide() {
+  const pill = document.getElementById("to-decide");
+  if (!pill) return;
+  try {
+    const reviews = await api("/api/reviews");
+    const open = reviews.filter((r) => r.project !== GOLDEN_PROJECT && r.ok && r.decided < r.toDecide);
+    if (open.length === 0) return void (pill.hidden = true);
+    fill(pill, icon("crew-you", { size: 34, motion: "live", stamp: false }), h("strong", {}, String(open.length)), h("span", { class: "to-decide-words" }, " to decide"));
+    pill.setAttribute("aria-label", `${plural(open.length, "review")} to decide on`);
+    // One review: straight to its first problem; several: History, where they are listed.
+    pill.setAttribute("href", open.length === 1 ? `#/review/${open[0].id}` : "#/history");
+    pill.hidden = false;
+  } catch {
+    pill.hidden = true;
+  }
 }
 let dutyTimer;
 
@@ -2383,7 +2417,12 @@ async function refreshSpend() {
   try {
     const status = await api("/api/status");
     showOnDuty(status.job);
-    document.getElementById("spend").textContent = `${money(status.spentUsd)} of ${money(status.capUsd)} used this month`;
+    showToDecide();
+    // Short in the header, so the route and the crew fit; the whole sentence on hover and for screen readers.
+    const said = `${money(status.spentUsd)} of ${money(status.capUsd)} used this month`;
+    document.getElementById("spend").textContent = `${money(status.spentUsd)} / ${money(status.capUsd)}`;
+    box.setAttribute("title", said);
+    box.setAttribute("aria-label", said);
     const used = status.capUsd > 0 ? Math.min(100, (status.spentUsd / status.capUsd) * 100) : 0;
     // Set through the style object, not a style attribute: the page's policy blocks inline styles.
     document.getElementById("spend-fill").style.width = `${used}%`;
