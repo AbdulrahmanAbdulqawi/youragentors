@@ -251,7 +251,7 @@ test("specs that build on others run as their own agents on the proposals they w
     assert.match(second.outcome.patch ?? "", /-module\.exports = 10;\n\+module\.exports = 100;/, "its change is on top of spec 1's, not the base");
     assert.ok(lines.includes("STACK spec-2.json: on spec-1.json"));
     assert.deepEqual(summary[4], ["spec-5.json", "skipped", "it builds on spec-4.json, which did not end ready, so there is nothing sound to build on"]);
-    assert.deepEqual(summary[5], ["spec-6.json", "skipped", "it builds on spec-9.json, which is not approved in this run and has no ready proposal on this base to build on"]);
+    assert.deepEqual(summary[5], ["spec-6.json", "skipped", "it builds on spec-9.json, which is not in this run, and it has no ready proposal on this base to build on"]);
     // The target repository was only read: no new commits or refs there.
     assert.equal(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: repo, encoding: "utf8" }).trim(), "1");
   } finally {
@@ -311,8 +311,68 @@ test("a spec run on its own builds on its parent's earlier ready proposal, witho
       { db, config: configWith(20), callModel: model.callModel, repoPath: repo, base: "main", stack: (patches) => stackProposals(repo, baseCommit, patches, { dir: stacks }) },
       [{ name: "spec-2.json", spec: onTop, after: ["spec-1.json"] }],
     );
-    assert.deepEqual(none.items.map((r) => [r.state, r.state === "skipped" ? r.reason : ""]), [["skipped", "it builds on spec-1.json, which is not approved in this run and has no ready proposal on this base to build on"]]);
+    assert.deepEqual(none.items.map((r) => [r.state, r.state === "skipped" ? r.reason : ""]), [["skipped", "it builds on spec-1.json, which is not in this run, and it has no ready proposal on this base to build on"]]);
     assert.equal(none.spentUsd, 0);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(stacks, { recursive: true, force: true });
+  }
+});
+
+test("a spec built on an earlier proposal that was itself built on others stacks the whole chain, and saves its family tree (2026-11-23)", async () => {
+  // The WhatsApp plan: spec 5 builds on spec 4's ready proposal, which was built on spec 3's.
+  const repo = makeTarget();
+  const stacks = mkdtempSync(path.join(tmpdir(), "devcrew-stacks-"));
+  try {
+    const { db } = fakeDb();
+    const baseCommit = execFileSync("git", ["rev-parse", "main"], { cwd: repo, encoding: "utf8" }).trim();
+    const change = (from: string, to: string) => `diff --git a/src/f1.js b/src/f1.js\n--- a/src/f1.js\n+++ b/src/f1.js\n@@ -1 +1 @@\n-module.exports = ${from};\n+module.exports = ${to};\n`;
+    const spec3 = { spec: "spec-3.json", proposalId: "shop-aaaaaaa-2026-11-22T10-00-00-000Z", patch: change("1", "10") };
+    const onTop: Spec = { ...specFor(5), goal: "Raise f1 a third time.", files: ["src/f1.js"], checks: [{ id: "f1-third", file: "src/f1.js", pattern: "= 1000;", must: "match", why: "built on spec 4" }] };
+    const model = fakeModel({ implementer: 0.04, reviewer: 0.05 }, (n) => (n === 5 ? { edits: [{ file: "src/f1.js", find: "= 100;", replace: "= 1000;" }], handoff: "On top of spec 4." } : undefined));
+    const lines: string[] = [];
+    const saved: unknown[] = [];
+    const earlier = new Map([
+      ["spec-3.json", { patch: spec3.patch, proposalId: spec3.proposalId }],
+      ["spec-4.json", { patch: change("10", "100"), proposalId: "shop-bbbbbbb-2026-11-22T11-00-00-000Z", chain: [spec3] }],
+    ]);
+    const result = await runPlanSpecs(
+      {
+        db, config: configWith(20), callModel: model.callModel, repoPath: repo, base: "main", log: (l) => lines.push(l),
+        stack: (patches) => stackProposals(repo, baseCommit, patches, { dir: stacks }),
+        earlier,
+        save: async (_item, _planned, _outcome, builtOn) => {
+          saved.push(builtOn);
+          return "shop-ccccccc-2026-11-23T10-00-00-000Z";
+        },
+      },
+      [{ name: "spec-5.json", spec: onTop, after: ["spec-3.json", "spec-4.json"] }],
+    );
+    const only = result.items[0]!;
+    assert.ok(only.state === "done", JSON.stringify(only));
+    assert.equal(only.outcome.status, "ready", only.outcome.headline);
+    assert.match(only.outcome.patch ?? "", /-module\.exports = 100;\n\+module\.exports = 1000;/, "on top of spec 3 and spec 4, each once");
+    assert.ok(lines.some((l) => l === "STACK spec-5.json: on spec-3.json (its earlier proposal shop-aaaaaaa-2026-11-22T10-00-00-000Z), spec-4.json (its earlier proposal shop-bbbbbbb-2026-11-22T11-00-00-000Z)"), lines.join("\n"));
+    const tree = [{ spec: "spec-3.json", proposalId: spec3.proposalId }, { spec: "spec-4.json", proposalId: "shop-bbbbbbb-2026-11-22T11-00-00-000Z" }];
+    assert.deepEqual(saved, [tree], "its exact family tree, bottom first, goes to save");
+    assert.deepEqual(only.builtOn, tree);
+
+    // Two different proposals of the same spec under it cannot both be stacked: an error, not a guess.
+    const clash = new Map(earlier);
+    clash.set("spec-3.json", { patch: spec3.patch, proposalId: "shop-ddddddd-2026-11-22T12-00-00-000Z" });
+    const twice = await runPlanSpecs(
+      { db, config: configWith(20), callModel: model.callModel, repoPath: repo, base: "main", stack: (patches) => stackProposals(repo, baseCommit, patches, { dir: stacks }), earlier: clash },
+      [{ name: "spec-5.json", spec: onTop, after: ["spec-3.json", "spec-4.json"] }],
+    );
+    assert.equal(twice.items[0]!.state, "error");
+    assert.match(twice.items[0]!.state === "error" ? twice.items[0]!.error : "", /built on spec-3\.json twice, from the proposals shop-ddddddd-.* and shop-aaaaaaa-/);
+
+    // A parent with no usable proposal says why it could not be built on.
+    const none = await runPlanSpecs(
+      { db, config: configWith(20), callModel: model.callModel, repoPath: repo, base: "main", stack: (patches) => stackProposals(repo, baseCommit, patches, { dir: stacks }), earlierMissing: new Map([["spec-4.json", "its chain, rebuilt, does not give exactly the files it was tested on"]]) },
+      [{ name: "spec-5.json", spec: onTop, after: ["spec-4.json"] }],
+    );
+    assert.equal(none.items[0]!.state === "skipped" ? none.items[0]!.reason : "", "it builds on spec-4.json, which is not in this run, and its chain, rebuilt, does not give exactly the files it was tested on");
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(stacks, { recursive: true, force: true });

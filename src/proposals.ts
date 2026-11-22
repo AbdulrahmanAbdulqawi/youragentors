@@ -46,6 +46,8 @@ export interface PullRequestRecord {
   branch: string;
   commit: string;
   openedAt: string;
+  /** Joined to a GitHub stack when the person asked (2026-11-23): its number, or why it was not joined. */
+  stack?: { number: number } | { notJoined: string };
 }
 
 /** A person's OK for the files a proposal changed outside its spec (decision D10). */
@@ -243,6 +245,199 @@ export async function findReadyProposal(
   return undefined;
 }
 
+/** One proposal another was built on: its spec's name and its exact folder. */
+export interface BuiltOnLink {
+  spec: string;
+  proposalId: string;
+}
+
+/**
+ * A proposal's family tree (asked for by Abdulrahman, 2026-11-23): the exact proposals it was built on, bottom first,
+ * all the way down, and the commit it was tested on. Saved as built-on.json next to the proposal, never changed.
+ */
+export interface BuiltOnRecord {
+  builtOn: BuiltOnLink[];
+  /** The commit it was built and tested on: the last of builtOn stacked on the plan's base. */
+  testedOn: string;
+  /** "recorded" when the run that made it saved it; "worked out" when DevCrew found it later and checked it file for file. */
+  how: "recorded" | "worked out";
+  recordedAt: string;
+}
+
+/** The family tree saved for a proposal folder, or undefined when there is none. */
+export async function readBuiltOn(folder: string): Promise<BuiltOnRecord | undefined> {
+  const text = await readText(folder, "built-on.json");
+  if (text === undefined) return undefined;
+  const record = JSON.parse(text) as BuiltOnRecord;
+  if (!Array.isArray(record.builtOn) || record.builtOn.some((l) => typeof l?.spec !== "string" || !SAFE_ID.test(String(l?.proposalId)))) {
+    throw new Error(`${path.join(folder, "built-on.json")} is not a family tree DevCrew wrote.`);
+  }
+  return record;
+}
+
+/** The file content of a family tree, for saveProposal or recordBuiltOn. */
+export function builtOnFile(builtOn: readonly BuiltOnLink[], testedOn: string, how: BuiltOnRecord["how"], now: Date = new Date()): string {
+  const record: BuiltOnRecord = { builtOn: builtOn.map(({ spec, proposalId }) => ({ spec, proposalId })), testedOn, how, recordedAt: now.toISOString() };
+  return `${JSON.stringify(record, null, 2)}\n`;
+}
+
+/** One link of a chain to build on, with its patch. */
+export interface ChainLink extends BuiltOnLink {
+  patch: string;
+}
+
+/** A ready proposal to build on, and the exact proposals under it, bottom first (empty when it is built on the base alone). */
+export interface ReadyChain {
+  proposalId: string;
+  patch: string;
+  chain: ChainLink[];
+}
+
+export interface ChainDeps {
+  /** Whether a proposal's spec.json is the spec of this name in the plan now. */
+  sameSpec: (spec: string, specText: string) => boolean;
+  /** Whether these patches, stacked on the plan's base in order, give exactly the files of `testedOn`. */
+  sameFiles: (patches: readonly { name: string; patch: string }[], testedOn: string) => Promise<boolean>;
+}
+
+/**
+ * The newest ready proposal of `spec` that can be built on at `baseCommit`, with the exact proposals it was built on
+ * (2026-11-23). One built on the base alone needs nothing more. One built on others is used only when its chain is
+ * known (its built-on.json, or worked out from the specs it names, whose own ready proposals are found the same way)
+ * and the chain, rebuilt on the base, gives exactly the files it was tested on. A chain worked out and checked is
+ * saved as its built-on.json, so the next time it is known. Otherwise says why none can be used.
+ */
+export async function findReadyChain(
+  proposalsDir: string,
+  project: string,
+  baseCommit: string,
+  spec: string,
+  deps: ChainDeps,
+): Promise<{ found: ReadyChain } | { why: string }> {
+  const dir = path.resolve(proposalsDir);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    names = [];
+  }
+  // Folder names end in their time, so the newest sorts first after the reverse.
+  const mine = names.filter((n) => SAFE_ID.test(n) && FOLDER.exec(n)?.[1] === project).sort().reverse();
+  const memo = new Map<string, Promise<{ found: ReadyChain } | { why: string }>>();
+  const results = new Map<string, Promise<(StoredResult & { stackedOn?: unknown }) | undefined>>();
+  const resultOf = (id: string) => {
+    if (!results.has(id)) {
+      results.set(id, readText(path.join(dir, id), "result.json").then((t) => (t === undefined ? undefined : JSON.parse(t)), () => undefined));
+    }
+    return results.get(id)!;
+  };
+
+  const resolve = (wanted: string, path_: readonly string[]): Promise<{ found: ReadyChain } | { why: string }> => {
+    if (path_.includes(wanted)) return Promise.resolve({ why: `${wanted} is built on itself through ${path_.join(" → ")}` });
+    if (!memo.has(wanted)) memo.set(wanted, find(wanted, [...path_, wanted]));
+    return memo.get(wanted)!;
+  };
+
+  const find = async (wanted: string, trail: readonly string[]): Promise<{ found: ReadyChain } | { why: string }> => {
+    const whys: string[] = [];
+    for (const id of mine) {
+      const result = await resultOf(id);
+      if (!result || result.status !== "ready") continue;
+      const folder = path.join(dir, id);
+      const specText = await readText(folder, "spec.json");
+      const patch = await readText(folder, "change.patch");
+      if (specText === undefined || !patch || patch.trim() === "" || !deps.sameSpec(wanted, specText)) continue;
+      const parents = Array.isArray(result.stackedOn) ? (result.stackedOn as unknown[]).map(String) : [];
+      if (parents.length === 0) {
+        if (result.baseCommit === baseCommit) return { found: { proposalId: id, patch, chain: [] } };
+        whys.push(`${id} is on another base`);
+        continue;
+      }
+      if (typeof result.baseCommit !== "string") continue;
+      const chain = await chainFor(id, parents, trail);
+      if ("why" in chain) {
+        whys.push(`${id}: ${chain.why}`);
+        continue;
+      }
+      let same: boolean;
+      try {
+        same = await deps.sameFiles(chain.links.map((l) => ({ name: l.spec, patch: l.patch })), result.baseCommit);
+      } catch (error) {
+        whys.push(`${id}: its chain could not be rebuilt (${(error as Error).message.split("\n")[0]})`);
+        continue;
+      }
+      if (!same) {
+        whys.push(`${id}: its chain, rebuilt, does not give exactly the files it was tested on`);
+        continue;
+      }
+      if (chain.how === "worked out") {
+        // Worked out and checked: saved, so the next time its family tree is known.
+        await writeFile(path.join(folder, "built-on.json"), builtOnFile(chain.links, result.baseCommit, "worked out"), { flag: "wx" }).catch((error) => {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        });
+      }
+      return { found: { proposalId: id, patch, chain: chain.links } };
+    }
+    return { why: whys.length > 0 ? `no ready proposal of ${wanted} can be built on: ${whys.join("; ")}` : `${wanted} has no ready proposal of the spec as it is now` };
+  };
+
+  /** The exact chain under a stacked proposal: its saved family tree, or one worked out from the specs it names. */
+  const chainFor = async (id: string, parents: readonly string[], trail: readonly string[]): Promise<{ links: ChainLink[]; how: BuiltOnRecord["how"] } | { why: string }> => {
+    const folder = path.join(dir, id);
+    let saved: BuiltOnRecord | undefined;
+    try {
+      saved = await readBuiltOn(folder);
+    } catch (error) {
+      return { why: (error as Error).message };
+    }
+    if (saved) {
+      const links: ChainLink[] = [];
+      for (const [i, link] of saved.builtOn.entries()) {
+        const linkFolder = path.join(dir, link.proposalId);
+        const result = await resultOf(link.proposalId);
+        const patch = await readText(linkFolder, "change.patch");
+        const specText = await readText(linkFolder, "spec.json");
+        if (!result || result.status !== "ready" || !patch) return { why: `${link.spec}'s proposal ${link.proposalId} under it is gone or not ready` };
+        if (specText === undefined || !deps.sameSpec(link.spec, specText)) return { why: `${link.spec} has changed since it was built on` };
+        if (i === 0 && (result.baseCommit !== baseCommit || (Array.isArray(result.stackedOn) && result.stackedOn.length > 0))) {
+          return { why: `its chain starts on another base` };
+        }
+        links.push({ ...link, patch });
+      }
+      return { links, how: "recorded" };
+    }
+    // An older proposal, saved before family trees were kept: its chain is the union of its parents' chains, each
+    // parent's newest ready proposal found the same way. The check of the files above says whether it is the right one.
+    const links: ChainLink[] = [];
+    for (const parent of parents) {
+      const found = await resolve(parent, trail);
+      if ("why" in found) return { why: found.why };
+      for (const link of [...found.found.chain, { spec: parent, proposalId: found.found.proposalId, patch: found.found.patch }]) {
+        const same = links.find((l) => l.spec === link.spec);
+        if (same && same.proposalId !== link.proposalId) return { why: `${link.spec} would come in twice, from ${same.proposalId} and ${link.proposalId}` };
+        if (!same) links.push(link);
+      }
+    }
+    return { links, how: "worked out" };
+  };
+
+  return resolve(spec, []);
+}
+
+/** The exact chain a saved proposal was built on, with each patch, from its family tree; [] for one built on the base alone. */
+export async function chainOf(proposalsDir: string, id: string): Promise<ChainLink[]> {
+  const folder = await folderOf(proposalsDir, id);
+  const record = await readBuiltOn(folder);
+  if (!record) return [];
+  const links: ChainLink[] = [];
+  for (const link of record.builtOn) {
+    const patch = await readText(path.join(path.resolve(proposalsDir), link.proposalId), "change.patch");
+    if (!patch) throw new Error(`${id} was built on ${link.spec}'s proposal ${link.proposalId}, whose patch is gone.`);
+    links.push({ ...link, patch });
+  }
+  return links;
+}
+
 /** One proposal, with everything the page shows. */
 export async function readProposal(proposalsDir: string, id: string) {
   const folder = await folderOf(proposalsDir, id);
@@ -317,6 +512,11 @@ export async function readProposal(proposalsDir: string, id: string) {
     // checkout of the branch (applyOn), not to the copy.
     /** The specs whose proposals it was built on (decision D11): it applies only after theirs. Empty for most. */
     stackedOn: result.stackedOn ?? [],
+    /**
+     * Its family tree (2026-11-23): the exact proposals it was built on, bottom first, each with its pull request when
+     * it has one. Null for one built on other specs before family trees were kept, until DevCrew works it out.
+     */
+    builtOn: await builtOnView(proposalsDir, folder, (result.stackedOn ?? []).length > 0),
     applyCommand:
       // Built on other proposals, in DevCrew's own copy: it applies only on top of theirs, so no one command is given.
       patch === undefined || !result.repoRoot || (result.stackedOn ?? []).length > 0
@@ -329,3 +529,16 @@ export async function readProposal(proposalsDir: string, id: string) {
 }
 
 export type ProposalView = Awaited<ReturnType<typeof readProposal>>;
+
+/** The family tree a proposal page shows: [] for one built on the base alone, null when it is not known yet. */
+async function builtOnView(proposalsDir: string, folder: string, stacked: boolean) {
+  const record = await readBuiltOn(folder).catch(() => undefined);
+  if (!record) return stacked ? null : [];
+  return Promise.all(
+    record.builtOn.map(async (link) => {
+      const pr = await readText(path.join(path.resolve(proposalsDir), link.proposalId), "pr.json");
+      const parsed = pr === undefined ? null : (JSON.parse(pr) as PullRequestRecord);
+      return { ...link, pullRequest: parsed && { url: parsed.url, branch: parsed.branch } };
+    }),
+  );
+}

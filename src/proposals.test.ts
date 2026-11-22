@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { findReadyProposal, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import { builtOnFile, chainOf, findReadyChain, findReadyProposal, listProposals, ProposalNotFound, readBuiltOn, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 
 const result = (over: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -112,6 +112,64 @@ test("the newest ready proposal of a spec on a base is found to build on; others
     assert.equal(await findReadyProposal(dir, "shop", "b".repeat(40), same), undefined, "another base");
     assert.equal(await findReadyProposal(dir, "shop", base, () => false), undefined, "another spec");
     assert.equal(await findReadyProposal(path.join(dir, "missing"), "shop", base, same), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a ready proposal built on others is found with its exact chain, checked file for file, and its family tree saved (2026-11-23)", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "devcrew-proposals-"));
+  try {
+    const base = "a9be9537ee896b2c1e0806f46343a0573417a962";
+    const onSpec3 = "b".repeat(40);
+    const onSpec4 = "c".repeat(40);
+    const spec = (n: number) => `{"goal":"Spec ${n}."}`;
+    const save = (n: number, when: string, commit: string, over: Record<string, unknown> = {}, files: Record<string, string> = {}) =>
+      saveProposal(dir, "shop", commit, { "result.json": result({ baseCommit: commit, ...over }), "spec.json": spec(n), "change.patch": `diff spec-${n} ${when}\n`, ...files }, new Date(when));
+    // The WhatsApp plan's shape: spec 1 on the base, spec 3 on spec 1, spec 4 on spec 3; none saved its family tree.
+    const p1 = await save(1, "2026-11-22T19:20:00.000Z", base);
+    const p3 = await save(3, "2026-11-22T19:39:00.000Z", onSpec3, { stackedOn: ["spec-1"] });
+    const p4 = await save(4, "2026-11-22T20:19:00.000Z", onSpec4, { stackedOn: ["spec-3"] });
+    // A newer spec 4 whose chain does not rebuild to what it was tested on: passed over.
+    await save(4, "2026-11-22T21:00:00.000Z", "d".repeat(40), { stackedOn: ["spec-3"] });
+    const checked: string[] = [];
+    const deps = {
+      sameSpec: (name: string, text: string) => JSON.parse(text).goal === `Spec ${name.slice(5)}.`,
+      // What each stacked commit gives: spec 1 then 3 is what spec 4 was tested on, spec 1 alone what spec 3 was.
+      sameFiles: async (patches: readonly { name: string; patch: string }[], testedOn: string) => {
+        checked.push(`${patches.map((p) => p.name).join("+")} = ${testedOn.slice(0, 1)}`);
+        const names = patches.map((p) => p.name).join("+");
+        return (names === "spec-1" && testedOn === onSpec3) || (names === "spec-1+spec-3" && testedOn === onSpec4);
+      },
+    };
+    const found = await findReadyChain(dir, "shop", base, "spec-4", deps);
+    assert.ok("found" in found, JSON.stringify(found));
+    assert.equal(found.found.proposalId, p4.id, "the newest whose chain checks out");
+    assert.deepEqual(found.found.chain.map((l) => [l.spec, l.proposalId]), [["spec-1", p1.id], ["spec-3", p3.id]], "bottom first, each exactly");
+    assert.equal(found.found.chain[1]!.patch, "diff spec-3 2026-11-22T19:39:00.000Z\n");
+    assert.ok(checked.includes("spec-1+spec-3 = d") && checked.includes("spec-1+spec-3 = c"), checked.join(", "));
+    // Worked out and checked: saved, so next time it is known.
+    const saved = await readBuiltOn(p4.folder);
+    assert.deepEqual(saved?.builtOn, [{ spec: "spec-1", proposalId: p1.id }, { spec: "spec-3", proposalId: p3.id }]);
+    assert.equal(saved?.how, "worked out");
+    assert.equal(saved?.testedOn, onSpec4);
+    assert.deepEqual((await readBuiltOn(p3.folder))?.builtOn, [{ spec: "spec-1", proposalId: p1.id }]);
+    assert.deepEqual((await chainOf(dir, p4.id)).map((l) => l.proposalId), [p1.id, p3.id]);
+
+    // The next time the saved family tree is used, and still checked.
+    checked.length = 0;
+    const again = await findReadyChain(dir, "shop", base, "spec-4", deps);
+    assert.ok("found" in again && again.found.proposalId === p4.id);
+    assert.ok(checked.includes("spec-1+spec-3 = c"));
+
+    // Spec 1 has changed in the plan since: nothing built on its old proposal is used.
+    const changed = await findReadyChain(dir, "shop", base, "spec-4", { ...deps, sameSpec: (name, text) => name !== "spec-1" && deps.sameSpec(name, text) });
+    assert.ok("why" in changed && /spec-1 has changed since it was built on/.test(changed.why), JSON.stringify(changed));
+    // On another base, nothing.
+    const elsewhere = await findReadyChain(dir, "shop", "e".repeat(40), "spec-4", deps);
+    assert.ok("why" in elsewhere, JSON.stringify(elsewhere));
+    // A recorded family tree is kept as it was written.
+    assert.match(builtOnFile([{ spec: "spec-1", proposalId: p1.id }], base, "recorded"), /"how": "recorded"/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -228,3 +228,22 @@ async function stackInto(copy: string, objects: string, shallow: string, baseCom
   await copyGit(copy, ["update-ref", `refs/devcrew/stacks/${commit}`, commit]);
   return { repoRoot: copy, commit };
 }
+
+/**
+ * The tree of a commit: one hash for all its files and their contents. Two commits with the same tree hold exactly
+ * the same files, wherever they are and whatever their history (2026-11-23: how a rebuilt chain is checked against
+ * what a proposal was tested on). Reads only.
+ */
+export async function treeOf(repoRoot: string, commit: string): Promise<string> {
+  if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new PrBranchError(`"${commit}" is not a commit id.`);
+  try {
+    return (await gitRead(repoRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${commit}^{tree}`])).trim();
+  } catch {
+    throw new PrBranchError(`The commit ${commit.slice(0, 7)} is not in ${repoRoot}.`);
+  }
+}
+
+/** Whether two commits of one repository hold exactly the same files. */
+export async function sameTree(repoRoot: string, a: string, b: string): Promise<boolean> {
+  return (await treeOf(repoRoot, a)) === (await treeOf(repoRoot, b));
+}

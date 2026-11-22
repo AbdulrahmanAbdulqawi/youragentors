@@ -746,8 +746,8 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     assert.ok(done.activity.find((a: { text: string; stage?: boolean }) => a.text === "spec-1: Putting the change in a copy of the project and running the code checks.").stage);
     assert.ok(Math.abs(done.spentSoFarUsd - done.spentUsd) < 1e-9, `${done.spentSoFarUsd} vs ${done.spentUsd}`);
 
-    // 4. A spec that builds on another runs as its own agent on that spec's proposal (D11), and says so; on its own
-    // its patch would not apply, so it cannot become a pull request until the one it builds on is merged.
+    // 4. A spec that builds on another runs as its own agent on that spec's proposal (D11), and says so. Its exact
+    // family tree is saved (2026-11-23), and its pull request goes into that one's, so that one must be open first.
     const onTop = { name: "spec-2", spec: { ...other.spec, goal: "a is 4.", checks: [{ id: "is-4", file: "a.js", pattern: "= 4;", must: "match", why: "x" }] }, after: ["spec-1"] };
     const chained = await waitForJob(JSON.parse((await run([approved, onTop])).text).id);
     assert.equal(chained.state, "done", chained.message);
@@ -755,10 +755,11 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     const second = JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(chained.results[1].proposalId)}`)).text);
     assert.match(second.patch, /^-const a = 2;\n\+const a = 4;$/m, "built on spec-1's change, not on the base");
     assert.deepEqual([second.stackedOn, second.applyCommand], [["spec-1"], null]);
+    assert.deepEqual(second.builtOn, [{ spec: "spec-1", proposalId: chained.results[0].proposalId, pullRequest: null }], "its exact family tree");
     assert.ok(chained.activity.some((a: { text: string }) => a.text === "STACK spec-2: on spec-1"));
     const pr = await call("GET", `/api/proposals/${encodeURIComponent(chained.results[1].proposalId)}/pr`);
     assert.equal(pr.status, 400);
-    assert.match(JSON.parse(pr.text).error, /built on the proposal of spec-1/);
+    assert.match(JSON.parse(pr.text).error, /built on spec-1's proposal \(.+\), which is not a pull request yet\. Open that one first/);
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");

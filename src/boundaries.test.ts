@@ -150,7 +150,7 @@ test("only the listed files use the network", () => {
       "src/github.ts":
         "reads GitHub's REST API (decision D5): GET requests only, to the configured API host, with the read-only token from config; never writes to GitHub",
       "src/open-pr.ts":
-        "decision D13: GitHub's REST API with DEVCREW_GITHUB_PR_TOKEN from config, to the configured API host only: one GET of the repository to check the token before anything is pushed, and, after a person types yes and the branch is pushed, one POST that opens it as a draft pull request",
+        "decision D13: GitHub's REST API with DEVCREW_GITHUB_PR_TOKEN from config, to the configured API host only: one GET of the repository to check the token before anything is pushed, and, after a person types yes and the branch is pushed, one POST that opens it as a draft pull request; and, only when the person also ticked it, joins that draft to the GitHub stack of the DevCrew pull request it is built on (decided by Abdulrahman, 2026-11-23): one GET of that one's stack and one POST that makes the stack or adds the draft on top",
       "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
       "scripts/make-review-fixtures.mjs":
         "makes no network call of its own: `fetch(` is only sample code inside the planted injection case",
@@ -225,10 +225,11 @@ test("only src/open-pr.ts pushes to a target or opens a pull request", () => {
       /["'`]pr["'`]\s*,\s*["'`]create["'`]/, // gh pr create
       /\/pulls["'`]/, // the REST API's create endpoint, POST /repos/{owner}/{repo}/pulls (decision D13)
       /\bcreatePullRequest\b/, // the GraphQL mutation
+      /\}\/stacks\b/, // GitHub stacks: POST /repos/{owner}/{repo}/stacks and .../stacks/{n}/add (2026-11-23)
     ],
     allowed: {
       "src/open-pr.ts":
-        "the one write to a target (CLAUDE.md, suggest-only): a new devcrew/* branch and a draft pull request, only after the person types yes",
+        "the one write to a target (CLAUDE.md, suggest-only): a new devcrew/* branch and a draft pull request, only after the person types yes; joined to the GitHub stack of the pull request it is built on only when the person ticked that too (2026-11-23)",
     },
     instead: "Go through open-pr: it refuses anything not ready, any existing branch, and asks first.",
   });

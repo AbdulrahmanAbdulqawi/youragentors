@@ -36,7 +36,8 @@ import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implem
 import { gitHubPullRequests, OpenPrError, openPr, planOpenPr, type PullRequestApi, type Runner } from "./open-pr.ts";
 import { baseRunCache, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
-import { acceptOutsideFiles, findReadyProposal, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import { acceptOutsideFiles, builtOnFile, chainOf, findReadyChain, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import type { EarlierProposal } from "./plan-run.ts";
 import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
 import type { Finding, ReviewerResult } from "./reviewer.ts";
@@ -47,7 +48,7 @@ import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
-import { PrBranchError, type PrBranchOptions, repoForBase, stackProposals } from "./pr-branch.ts";
+import { fetchPrBranch, PrBranchError, type PrBranchOptions, repoForBase, sameTree, stackProposals } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
 import { JOBS_DIR, loadJobs, saveJob } from "./job-store.ts";
 import { estimates, type JobStep, loadStepHistory, median, plannedSteps, type Progress, progressOf, recordStepTimes, STEP_LABELS } from "./progress.ts";
@@ -516,31 +517,55 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
       return { name: label, spec: parseSpec(named.spec, `The ${label}`), ...(after.length > 0 ? { after } : {}) };
     });
     const testSuites = await getTestSuites(db, name);
-    // Specs it builds on that are not in this run: their newest ready proposal of exactly the plan's spec, on
-    // this base, is built on instead of running them again (asked for by Abdulrahman, 2026-11-22).
-    const earlier = new Map<string, { patch: string; proposalId: string }>();
+    // Specs it builds on that are not in this run: their newest ready proposal of exactly the plan's spec is built on
+    // instead of running them again (asked for by Abdulrahman, 2026-11-22), with the exact chain of proposals it was
+    // itself built on, rebuilt on this base and checked file for file against what it was tested on (2026-11-23).
+    const earlier = new Map<string, EarlierProposal>();
+    const earlierMissing = new Map<string, string>();
     await loaded;
     const planJob = typeof body.plan === "string" && /^[0-9a-f]{12}$/.test(body.plan) ? jobs.get(body.plan) : undefined;
     if (planJob?.kind === "plan" && planJob.plan) {
+      const plan = planJob.plan;
       const inRun = new Set(items.map((item) => item.name));
-      for (const parent of new Set(items.flatMap((item) => item.after ?? []))) {
-        if (inRun.has(parent)) continue;
-        const number = Number(parent.slice("spec-".length));
-        const edited = planJob.plan.saved?.specs.find((s) => s.number === number)?.spec ?? planJob.plan.specs.find((s) => s.number === number)?.spec;
-        let wanted: string;
+      // Each spec of the plan as the person approved it now; undefined for one that is not an approved spec.
+      const wanted = (spec: string): string | undefined => {
+        const number = Number(spec.slice("spec-".length));
+        const edited = plan.saved?.specs.find((s) => s.number === number)?.spec ?? plan.specs.find((s) => s.number === number)?.spec;
         try {
-          wanted = JSON.stringify(parseSpec(edited, `The ${parent}`));
+          return JSON.stringify(parseSpec(edited, `The ${spec}`));
         } catch {
-          continue; // not an approved spec now: nothing sound to build on
+          return undefined; // not an approved spec now: nothing sound to build on
         }
-        const found = await findReadyProposal(proposalsDir, name, baseCommit, (text) => {
+      };
+      const deps_ = {
+        sameSpec: (spec: string, text: string) => {
+          const want = wanted(spec);
           try {
-            return JSON.stringify(parseSpec(JSON.parse(text), "The proposal's spec")) === wanted;
+            return want !== undefined && JSON.stringify(parseSpec(JSON.parse(text), "The proposal's spec")) === want;
           } catch {
             return false;
           }
-        });
-        if (found) earlier.set(parent, { patch: found.patch, proposalId: found.id });
+        },
+        // The chain rebuilt on this base, in DevCrew's own copy, and compared with what the proposal was tested on.
+        sameFiles: async (patches: readonly { name: string; patch: string }[], testedOn: string) => {
+          const stacked = await stackProposals(root, baseCommit, patches, { dir: deps.stacksDir });
+          return sameTree(stacked.repoRoot, stacked.commit, testedOn);
+        },
+      };
+      for (const parent of new Set(items.flatMap((item) => item.after ?? []))) {
+        if (inRun.has(parent)) continue;
+        const found = await findReadyChain(proposalsDir, name, baseCommit, parent, deps_);
+        if ("why" in found) {
+          earlierMissing.set(parent, found.why);
+          continue;
+        }
+        // Built on a spec this run makes again: its old proposal and the new one cannot both be stacked.
+        const again = found.found.chain.find((l) => inRun.has(l.spec));
+        if (again) {
+          earlierMissing.set(parent, `its ready proposal was built on ${again.spec}'s older proposal, and ${again.spec} runs again in this run`);
+          continue;
+        }
+        earlier.set(parent, found.found);
       }
     }
     // Carrying on a cut-off run (2026-11-22): a spec whose proposal it saved is done, and the specs built on it use that
@@ -551,7 +576,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
         const kept = (await readCheckpoint(db, savedKey(from.id, item.name))) as { proposalId: string; status: string; headline: string; costUsd: number } | undefined;
         if (!kept) continue;
         done.push({ name: item.name, state: "done", status: kept.status, headline: kept.headline, proposalId: kept.proposalId, costUsd: kept.costUsd });
-        if (kept.status === "ready") earlier.set(item.name, { patch: (await readProposal(proposalsDir, kept.proposalId)).patch ?? "", proposalId: kept.proposalId });
+        if (kept.status === "ready") {
+          earlier.set(item.name, { patch: (await readProposal(proposalsDir, kept.proposalId)).patch ?? "", proposalId: kept.proposalId, chain: await chainOf(proposalsDir, kept.proposalId) });
+        }
       }
     }
     const left = items.filter((item) => !done.some((d) => d.name === item.name));
@@ -576,10 +603,11 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           // A spec that builds on others starts from their proposals, stacked in DevCrew's own copy (D11).
           stack: (patches) => stackProposals(root, baseCommit, patches, { dir: deps.stacksDir }),
           ...(earlier.size > 0 ? { earlier } : {}),
+          earlierMissing,
           checkpointFor: (item) => checkpointStore(db, checkpointKey(job.id, item.name), from ? checkpointKey(from.id, item.name) : undefined),
           ...watching(job),
           log: (line) => watching(job).onActivity({ text: line, stage: true }),
-          save: async (item, planned, outcome) => {
+          save: async (item, planned, outcome, builtOn) => {
             // Two runs can end in the same millisecond: the folder name is then taken, so try the next one.
             for (let ms = 0; ; ms++) {
               try {
@@ -588,6 +616,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
                 if (item.after && item.after.length > 0) {
                   files["result.json"] = `${JSON.stringify({ ...JSON.parse(files["result.json"]!), stackedOn: item.after }, null, 2)}\n`;
                 }
+                // Its family tree: the exact proposals it was built on, bottom first (2026-11-23).
+                if (builtOn.length > 0) files["built-on.json"] = builtOnFile(builtOn, planned.baseCommit, "recorded");
                 const { id } = await saveProposal(proposalsDir, name, planned.baseCommit, files, new Date(Date.now() + ms));
                 // Saved: a run that carries this one on treats the spec as done (2026-11-22).
                 await writeCheckpoint(db, savedKey(job.id, item.name), { proposalId: id, status: outcome.status, headline: outcome.headline, costUsd: outcome.costUsd });
@@ -1269,6 +1299,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           files: plan.files,
           title: plan.title,
           baseMoved: plan.remoteBaseCommit !== plan.baseCommit,
+          // Built on another spec's pull request (2026-11-23): it goes into that one's branch, and can join its stack.
+          parent: plan.parent ?? null,
+          canJoinStack: plan.parent !== undefined && plan.stackPrs !== undefined,
         };
       },
     },
@@ -1285,11 +1318,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           job.proposalId = id;
           job.branch = plan.branch;
           // The person has already typed yes; openPr's own question is answered with that.
-          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner, github: pullRequests() });
+          // Joined to the GitHub stack under it only when the person ticked it (2026-11-23).
+          const joinStack = body.joinStack === true && plan.parent !== undefined;
+          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner, github: pullRequests(), joinStack });
           if (!opened) throw new Error("Nothing was pushed.");
-          await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit });
+          await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit, ...(opened.stack ? { stack: opened.stack } : {}) });
           job.prUrl = opened.url;
-          job.message = `The draft pull request is open: ${opened.url}`;
+          const stacked = !opened.stack ? "" : "number" in opened.stack ? ` It is in GitHub stack ${opened.stack.number}.` : ` It was not joined to the GitHub stack: ${opened.stack.notJoined}`;
+          job.message = `The draft pull request is open: ${opened.url}${stacked}`;
         });
       },
     },
@@ -1307,7 +1343,12 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
   /** The open-pr plan for a proposal that exists in proposals/; refusals come back as OpenPrError. */
   async function prPlan(id: string) {
     await readProposal(proposalsDir, id); // a plain folder name inside proposals/, or a 404
-    return planOpenPr(path.join(path.resolve(proposalsDir), id), { run: deps.openPrRunner, github: pullRequests() });
+    return planOpenPr(path.join(path.resolve(proposalsDir), id), {
+      run: deps.openPrRunner,
+      github: pullRequests(),
+      // A proposal built on another goes into its pull request branch, read into DevCrew's own copy (2026-11-23).
+      fetchBranch: (root, branch) => fetchPrBranch(root, branch, deps.prBranches),
+    });
   }
 
   /** open-pr's GitHub API, with the pull-request token as the Settings page last saved it. */

@@ -1641,17 +1641,39 @@ function copyButton(label, text) {
 /** The pull request box on a proposal page: plan first, then a typed yes. */
 function prBox(p) {
   const box = h("div", { class: "form pr-box" });
+  // Its family tree (2026-11-23): the exact proposals it was built on, bottom first, each a link.
+  const tree = (p.builtOn ?? []).length > 0 && h("p", { class: "small muted" }, "Built on ",
+    p.builtOn.map((l, i) => [i > 0 && " → ", h("a", { href: `#/proposal/${encodeURIComponent(l.proposalId)}` }, l.spec.replace(/\.json$/, ""))]), ".");
   if (p.pullRequest) {
     const url = /^https:\/\/github\.com\//.test(p.pullRequest.url) ? p.pullRequest.url : null;
+    const stack = p.pullRequest.stack;
     fill(box,
       h("h2", { class: "subtitle" }, "Already a pull request"),
       h("p", { class: "small muted" }, `Opened ${when(p.pullRequest.openedAt)} from branch ${p.pullRequest.branch}.`),
+      tree,
+      stack && h("p", { class: "small muted" }, "number" in stack ? `In GitHub stack ${stack.number}: GitHub moves it down after each merge.` : `Not joined to a GitHub stack: ${stack.notJoined}`),
       url ? h("div", { class: "row" }, h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub")) : h("p", {}, p.pullRequest.url));
     return box;
   }
   if (p.status !== "ready") {
     fill(box, h("p", { class: "small muted" }, "Only a ready proposal can become a pull request."));
     return box;
+  }
+  // Built on other specs: it goes into the pull request of the one right under it, so that one comes first.
+  if ((p.stackedOn ?? []).length > 0) {
+    const under = (p.builtOn ?? []).at(-1);
+    if (!under) {
+      fill(box, h("h2", { class: "subtitle" }, "A draft pull request"),
+        h("div", { class: "notice" }, `This is built on ${p.stackedOn.join(" and ")}, but DevCrew does not know yet exactly which of their proposals. Run a spec of its plan that builds on it, or run it again: DevCrew then works them out and checks them file for file.`));
+      return box;
+    }
+    if (!under.pullRequest) {
+      const name = under.spec.replace(/\.json$/, "");
+      fill(box, h("h2", { class: "subtitle" }, "A draft pull request"), tree,
+        h("div", { class: "notice" }, `This is built on ${name}'s proposal, which is not a pull request yet. Open that one first: this one then goes into its branch and shows only its own change.`),
+        h("div", { class: "row" }, h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(under.proposalId)}` }, `Open ${name}'s proposal`)));
+      return box;
+    }
   }
   // Files outside the spec (decision D10): the pull request waits for a person's OK on exactly these.
   if ((p.outside ?? []).length > 0 && !p.outsideAccepted) {
@@ -1691,11 +1713,14 @@ function prBox(p) {
     const typed = h("input", { id: "pr-yes", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "yes" });
     const go = h("button", { class: "btn primary", type: "button", disabled: true }, "Push and open the draft");
     const status = h("div", { role: "status" });
+    // Off unless the person ticks it (2026-11-23): GitHub then moves it down by itself after each merge.
+    const joinBox = plan.canJoinStack ? h("input", { id: "pr-stack", type: "checkbox" }) : null;
+    const parentName = plan.parent?.spec.replace(/\.json$/, "");
     typed.addEventListener("input", () => (go.disabled = typed.value !== "yes"));
     go.addEventListener("click", async () => {
       go.disabled = true;
       try {
-        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`, { confirm: typed.value });
+        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`, { confirm: typed.value, joinStack: Boolean(joinBox?.checked) });
         location.hash = `#/job/${job.id}`;
       } catch (error) {
         fill(status, failure(error));
@@ -1709,6 +1734,10 @@ function prBox(p) {
         h("div", {}, h("span", { class: "muted" }, "New branch"), h("span", { class: "strong break" }, plan.branch)),
         h("div", {}, h("span", { class: "muted" }, "Into"), h("span", { class: "strong" }, `${plan.baseBranch}, as a draft`)),
         h("div", {}, h("span", { class: "muted" }, "Title"), h("span", { class: "strong break" }, plan.title))),
+      tree,
+      plan.parent && h("div", { class: "notice" }, `Built on ${parentName}'s pull request: it goes into that branch, so it shows only its own change. Merge ${parentName}'s first.`),
+      joinBox && h("label", { class: "small check-label", for: "pr-stack" }, joinBox,
+        ` Also join it to ${parentName}'s GitHub stack. GitHub then moves it down by itself after each merge. A stack is a straight line: if ${parentName} already has another pull request on top, this one stays a plain one.`),
       plan.fix && h("div", { class: "notice" }, `A fix for DevCrew's pull request on ${plan.baseBranch}. It goes into that branch as a draft of its own; merging it there updates that pull request. DevCrew never pushes to ${plan.baseBranch} itself.`),
       plan.baseMoved && h("div", { class: "notice" }, `${plan.baseBranch} has changed on GitHub since this proposal was made, so the pull request may show conflicts.`),
       h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch, with your own git sign-in, and opens a draft pull request with the GitHub token for pull requests from Settings. It never merges: you review it, let CI run and merge it on GitHub."),
