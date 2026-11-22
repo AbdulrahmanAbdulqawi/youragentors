@@ -191,6 +191,62 @@ export function dockerRunArgs(
   ];
 }
 
+/** The memory a throwaway database may use (v5, E4). */
+export const DATABASE_MEMORY_MB = 768;
+/** Docker's memory left for everything but test runs: DevCrew's own database, Langfuse, Docker itself. */
+export const DOCKER_HEADROOM_MB = 3072;
+
+/** Test runs share Docker's memory: what is taken now, and the runs waiting their turn, first come first served. */
+const memory = { inUse: 0, waiting: [] as { mb: number; go: () => void }[] };
+/** Docker's memory for test runs, read once per spawner (each fake Docker in the tests has its own). */
+const budgets = new WeakMap<Spawner, Promise<number>>();
+
+/**
+ * Docker's total memory minus the headroom. When it cannot be read, 0: runs then go one at a time, which is
+ * slower but never starves them (found 2026-11-22: ReelHub's .NET suite took 4 minutes alone, and timed out
+ * at 10 when the base and the change ran side by side, each with its database, in 8 GB).
+ */
+function memoryBudget(spawner: Spawner): Promise<number> {
+  let budget = budgets.get(spawner);
+  if (!budget) {
+    budget = capture(spawner, "docker", ["info", "--format", "{{.MemTotal}}"]).then(
+      (text) => (/^\d+$/.test(text) ? Math.max(0, Math.floor(Number(text) / 1024 / 1024) - DOCKER_HEADROOM_MB) : 0),
+      () => 0,
+    );
+    budgets.set(spawner, budget);
+  }
+  return budget;
+}
+
+/**
+ * Waits until `mb` of Docker's memory is free for a test run, then takes it; the returned function gives it back.
+ * A run always starts when no other is running, even if it needs more than the budget.
+ */
+export async function reserveMemory(spawner: Spawner, mb: number): Promise<() => void> {
+  const budget = await memoryBudget(spawner);
+  const fits = () => memory.inUse === 0 || memory.inUse + mb <= budget;
+  if (memory.waiting.length > 0 || !fits()) {
+    // The run that gives its memory back takes this run's share for it, then lets it go.
+    await new Promise<void>((resolve) => memory.waiting.push({ mb, go: resolve }));
+  } else {
+    memory.inUse += mb;
+  }
+  let given = false;
+  return () => {
+    if (given) return;
+    given = true;
+    memory.inUse -= mb;
+    // Starts the waiting runs in order, as long as the next one fits.
+    while (memory.waiting.length > 0) {
+      const next = memory.waiting[0]!;
+      if (!(memory.inUse === 0 || memory.inUse + next.mb <= budget)) break;
+      memory.waiting.shift();
+      memory.inUse += next.mb;
+      next.go();
+    }
+  };
+}
+
 /** A throwaway database's image: one DevCrew made from the official Postgres image when the box was built (E4). */
 const DATABASE_IMAGE = /^devcrew-test\/service-postgres:\d{1,2}$/;
 /** A user, password or database name passed to the throwaway database: plain characters only. */
@@ -224,7 +280,7 @@ export function databaseRunArgs(name: string, db: DatabaseRequest): string[] {
   return [
     "run", "-d", "--name", name, "--pull", "never",
     "--network", "none",
-    "--memory", "768m", "--memory-swap", "768m", "--cpus", "2", "--pids-limit", "256",
+    "--memory", `${DATABASE_MEMORY_MB}m`, "--memory-swap", `${DATABASE_MEMORY_MB}m`, "--cpus", "2", "--pids-limit", "256",
     "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "FOWNER", "--cap-add", "DAC_OVERRIDE",
     "--security-opt", "no-new-privileges",
     "--tmpfs", "/var/lib/postgresql/data:rw,size=1g", "--tmpfs", "/var/run/postgresql:rw",
@@ -355,6 +411,8 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
   // The box's run script lives beside the copy, never inside it: the tests cannot change it, and it is mounted read-only.
   /** The throwaway database's container, once started; always removed at the end. */
   let databaseContainer: string | undefined;
+  /** Gives back this run's share of Docker's memory, once it is taken. */
+  let release: (() => void) | undefined;
   const scriptDir = request.script === undefined ? undefined : await mkdtemp(path.join(request.scratchRoot ?? tmpdir(), `${SANDBOX_PREFIX}script-`));
   try {
     if (scriptDir) {
@@ -373,6 +431,8 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
     await openUp(copyDir);
 
     const name = `devcrew-sandbox-${path.basename(copyDir).slice(SANDBOX_PREFIX.length).toLowerCase().replace(/[^a-z0-9]/g, "")}-${Date.now()}`;
+    // Waits until Docker has the memory this run needs; the wait is not part of its time limit.
+    release = await reserveMemory(spawner, limits.memoryMb + (request.database ? DATABASE_MEMORY_MB : 0));
     // v5 item E4: the tests' database, started first and ready before they run. Its start-up time is not the tests'.
     if (request.database) {
       databaseContainer = `${name}-db`;
@@ -436,5 +496,6 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
     if (scriptDir) await rm(scriptDir, { recursive: true, force: true });
     // Nothing of the database is kept: its data lived in memory, and the container goes.
     if (databaseContainer) await capture(spawner, "docker", ["rm", "-f", databaseContainer]).catch(() => undefined);
+    release?.();
   }
 }

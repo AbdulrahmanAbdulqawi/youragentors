@@ -12,10 +12,13 @@ import { test } from "node:test";
 import {
   BOX_RUN_SCRIPT,
   checkRequest,
+  DATABASE_MEMORY_MB,
+  DOCKER_HEADROOM_MB,
   DEFAULT_LIMITS,
   databaseRunArgs,
   dockerRunArgs,
   RESULTS_DIR,
+  reserveMemory,
   runInSandbox,
   SandboxError,
   type Spawner,
@@ -71,6 +74,8 @@ function fakeDocker(options: {
   notReady?: number;
   /** The exit code of docker volume inspect: 0, the packages volume is there. */
   volume?: number;
+  /** What docker info says Docker's memory is, in bytes (none: it cannot be read). */
+  memTotal?: string;
   run?: (copyDir: string, write: (text: string) => void) => Promise<number | null> | number | null;
 }): Fake {
   const calls: string[][] = [];
@@ -81,6 +86,10 @@ function fakeDocker(options: {
     if (args[0] === "version") return { done: Promise.resolve(options.version ?? 0), kill: () => {} };
     if (args[0] === "image") return { done: Promise.resolve(options.inspect ?? 0), kill: () => {} };
     if (args[0] === "kill") return { done: Promise.resolve(0), kill: () => {} };
+    if (args[0] === "info") {
+      write(options.memTotal ?? "");
+      return { done: Promise.resolve(0), kill: () => {} };
+    }
     if (args[0] === "volume") return { done: Promise.resolve(options.volume ?? 0), kill: () => {} };
     if (args[0] === "rm" || args[0] === "logs" || (args[0] === "run" && args[1] === "-d")) return { done: Promise.resolve(0), kill: () => {} };
     if (args[0] === "exec") return { done: Promise.resolve((options.notReady = (options.notReady ?? 0) - 1) >= 0 ? 2 : 0), kill: () => {} };
@@ -158,7 +167,7 @@ test("the proposal's copy is the commit plus the patch; reports come back; the t
     assert.deepEqual(result.reports, { "r.xml": "<testsuites tests=\"1\" failures=\"0\"/>" });
     assert.deepEqual(snapshot(t.repo), before, "the target, .git included, is unchanged");
     assert.deepEqual(readdirSync(t.scratch), [], "every copy and scratch repository is removed");
-    assert.deepEqual(fake.calls.map((c) => c[0]), ["version", "image", "run"]);
+    assert.deepEqual(fake.calls.map((c) => c[0]), ["version", "image", "info", "run"]);
 
     // The base run: the commit alone.
     const base = fakeDocker({ run: (copyDir) => (readFileSync(path.join(copyDir, "a.js"), "utf8") === "module.exports = 1;\n" ? 1 : 99) });
@@ -297,11 +306,11 @@ test("a database run: started and ready before the tests, removed after them, an
     const result = await runInSandbox(request(t, { database: DB }), { spawner: fake.spawner });
     assert.equal(result.passed, true);
     const kinds = fake.calls.map((c) => (c[0] === "run" && c[1] === "-d" ? "run-db" : c[0]));
-    assert.deepEqual(kinds, ["version", "image", "run-db", "exec", "exec", "exec", "run", "rm"], "waits until ready, then tests, then removes it");
-    const dbName = fake.calls[2]![3]!;
-    const testRun = fake.calls[6]!;
+    assert.deepEqual(kinds, ["version", "image", "info", "run-db", "exec", "exec", "exec", "run", "rm"], "waits until ready, then tests, then removes it");
+    const dbName = fake.calls[3]![3]!;
+    const testRun = fake.calls[7]!;
     assert.equal(testRun[testRun.indexOf("--network") + 1], `container:${dbName}`);
-    assert.deepEqual(fake.calls[7], ["rm", "-f", dbName]);
+    assert.deepEqual(fake.calls[8], ["rm", "-f", dbName]);
     assert.deepEqual(readdirSync(t.scratch), []);
 
     // Removed even when the tests fail to start.
@@ -349,4 +358,39 @@ test("a Node box's packages sit at the project's own node_modules, read-only, an
   } finally {
     rmSync(t.root, { recursive: true, force: true });
   }
+});
+
+test("test runs share Docker's memory: a run waits until what it needs is free, first come first served", async () => {
+  // 8 GB Docker: 8192 - 3072 headroom = 5120 MB for test runs. A .NET run with its database takes 2048 + 768.
+  const fake = fakeDocker({ memTotal: String(8192 * 1024 * 1024) });
+  const order: string[] = [];
+  const net = 2048 + DATABASE_MEMORY_MB;
+  const a = await reserveMemory(fake.spawner, net);
+  order.push("a");
+  const b = reserveMemory(fake.spawner, net).then((give) => (order.push("b"), give));
+  const c = reserveMemory(fake.spawner, 1024).then((give) => (order.push("c"), give));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(order, ["a"], "the second database run does not fit beside the first; the small one waits its turn behind it");
+  a();
+  const giveB = await b;
+  const giveC = await c;
+  assert.deepEqual(order, ["a", "b", "c"], "then both fit: 2816 + 1024 <= 5120");
+  a();
+  giveB();
+  giveC();
+  assert.equal(DOCKER_HEADROOM_MB, 3072);
+
+  // Docker's memory cannot be read: one run at a time, and a run alone always starts.
+  const unknown = fakeDocker({});
+  const one = await reserveMemory(unknown.spawner, 100);
+  let second = false;
+  const two = reserveMemory(unknown.spawner, 100).then((give) => ((second = true), give));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(second, false);
+  one();
+  (await two)();
+  assert.equal(second, true);
+  const big = await reserveMemory(fake.spawner, 999_999);
+  big();
+  assert.equal(fake.calls.filter((c) => c[0] === "info").length, 1, "Docker's memory is read once");
 });
