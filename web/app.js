@@ -2081,40 +2081,96 @@ async function proposalsView() {
       : h("ol", { class: "ledger-rows", "aria-label": `${plural(proposals.length, "proposal")}, newest first` }, rows))];
 }
 
+/** A commit for a person: its first 7 characters; a branch name as it is. */
+const shortRef = (ref) => (/^[0-9a-f]{12,40}$/.test(ref ?? "") ? ref.slice(0, 7) : ref ?? "");
+
 async function proposalView(id) {
   const p = await api(`/api/proposals/${encodeURIComponent(id)}`);
   const status = statusOf(p.status);
   // Raised issues first, then what a reviewer was not sure of: both are shown, so the counts and the list agree.
   const findings = p.review ? items({ issues: p.review.issues, unsure: p.review.unsure ?? [] }) : [];
+  const name = p.title || String(p.goal ?? "").split("\n")[0] || "A change";
+  const outside = new Set((p.outside ?? []).map((o) => o.file));
+  const created = new Set(p.createdFiles ?? []);
+  const sq = (f) => (outside.has(f) ? "sq-outside" : created.has(f) ? "sq-new" : "sq-changed");
 
-  const side = h("section", { class: "side stack wide" },
-    h("div", { class: "card" },
-      h("div", { class: "kicker" }, `${p.project} · into ${p.base} · ${when(p.startedAt)}`),
-      h("div", { class: "hero-row" },
-        bot(status.tone === "good" ? "cheer" : status.tone === "bad" ? "stopped" : "wave", { size: 76, live: false }),
-        h("h1", { class: "display" }, status.label + ".")),
-      h("p", { class: "lede" }, p.headline),
-      h("div", { class: "facts" },
-        h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(p.costUsd))),
-        h("div", {}, h("div", { class: "k" }, "Took"), h("div", { class: "v" }, seconds(p.durationMs))),
-        h("div", {}, h("div", { class: "k" }, "Files"), h("div", { class: "v" }, String(p.changedFiles.length))))),
-    prBox(p),
-    p.applyCommand && h("div", { class: "card" },
-      h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
-      h("code", { class: "inline cmd" }, p.applyCommand),
-      h("p", { class: "small muted" }, p.applyOn
-        ? `DevCrew does not run this. It is a fix on top of ${p.applyOn}: run it yourself in a checkout of that branch if you want it there.`
-        : "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project.")),
-    h("a", { class: "btn", href: "#/implement" }, "All proposals"));
+  // The head, on the desk: where it goes, its name, and how it came out (the bot, a stamp, the cost).
+  const pose = p.pullRequest || status.tone === "good" ? "cheer" : status.tone === "bad" ? "stopped" : "wave";
+  const stamp = p.pullRequest ? ["good", "PR open", "Pull request open"]
+    : status.tone === "good" ? ["good", "Ready", status.label] : status.tone === "bad" ? ["bad", "Stopped", status.label] : ["warn", "Not ready", status.label];
+  const head = h("div", { class: "page-head proposal-head" },
+    h("div", { class: "proposal-name" },
+      h("span", { class: "ledger-row-meta" }, h("span", { class: "chip" }, p.project), `into ${shortRef(p.base)} · ${when(p.startedAt)} · took ${seconds(p.durationMs)}`),
+      h("h1", { class: "proposal-title" }, name),
+      h("p", { class: "lede" }, p.headline)),
+    h("div", { class: "proposal-verdict" },
+      bot(pose, { size: 84, live: false, halo: true }),
+      ledgerStamp(...stamp),
+      h("span", { class: "cost-box" }, h("span", {}, "Cost"), h("strong", {}, money(p.costUsd)))));
 
-  const section = (title, ...children) => h("div", { class: "section" }, h("h2", { class: "subtitle" }, title), ...children);
-  const main = h("section", { class: "main" },
-    section("The goal", h("p", { class: "body" }, withCode(p.goal))),
+  // How it went, as four receipt columns: what was written, the checks, the review and the tests.
+  const files = p.changedFiles;
+  const written = h("div", { class: "receipt-col" },
+    h("span", { class: "receipt-k" }, h("strong", {}, "Written"), h("span", {}, String(files.length))),
+    h("span", { class: "squares", role: "img", "aria-label": `${plural(files.length, "file")}: ${created.size} new, ${files.length - created.size} changed${outside.size ? `, ${outside.size} outside the spec` : ""}` },
+      files.map((f) => h("i", { class: sq(f), title: f }))),
+    h("span", { class: "legend", "aria-hidden": "true" },
+      h("span", {}, h("i", { class: "sq-new" }), `new ${created.size}`),
+      h("span", {}, h("i", { class: "sq-changed" }), `changed ${files.length - created.size - [...outside].filter((f) => !created.has(f)).length}`),
+      outside.size > 0 && h("span", {}, h("i", { class: "sq-outside" }), `outside ${outside.size}`)));
+  const passed = p.checks.filter((c) => c.passed).length;
+  const checks = h("div", { class: "receipt-col" },
+    h("span", { class: "receipt-k" }, h("strong", {}, "Checks"), h("span", {}, `${passed}/${p.checks.length}`)),
+    p.checks.length > 0
+      ? h("span", { class: "ticks", role: "img", "aria-label": `${passed} of ${p.checks.length} checks passed` }, p.checks.map((c) => h("i", { class: c.passed ? "pass" : "fail", title: `${c.id}: ${c.passed ? "passed" : "failed"}` })))
+      : h("span", { class: "small muted" }, "none"));
+  const count = (severity) => (p.review?.issues ?? []).filter((i) => (i.severity ?? "nit") === severity).length;
+  const kinds = [["must fix", count("blocker"), "bad"], ["worth it", count("should-fix"), "warn"], ["minor", count("nit") + (p.review?.unsure?.length ?? 0), "muted"]];
+  const most = Math.max(1, ...kinds.map((k) => k[1]));
+  const review = h("div", { class: "receipt-col" },
+    h("span", { class: "receipt-k" }, h("strong", {}, "Review"), h("span", {}, p.review ? kinds.map((k) => k[1]).join(" · ") : "none")),
+    p.review && h("span", { class: "mini-bars", role: "img", "aria-label": kinds.map((k) => `${k[1]} ${k[0]}`).join(", ") },
+      kinds.map(([label, n, tone]) => {
+        const bar = h("i", { class: tone });
+        bar.style.width = `${(n / most) * 100}%`;
+        return [h("span", { "aria-hidden": "true" }, label), h("span", { class: "mini-track", "aria-hidden": "true" }, bar), h("strong", { "aria-hidden": "true" }, String(n))];
+      })));
+  const suites = p.tests ? (p.tests.suites?.length ? p.tests.suites : [p.tests]) : [];
+  const fresh = suites.reduce((n, s) => n + (s.newFailures?.length ?? 0), 0);
+  const tests = h("div", { class: "receipt-col" },
+    h("span", { class: "receipt-k" }, h("strong", {}, "Tests"), h("span", {}, p.tests ? `${fresh} new` : "not run")),
+    suites.length > 0 && h("span", { class: "mini-bars suites", role: "img", "aria-label": suites.map((s) => `${s.suite ?? "Tests"}: ${TEST_VERDICT[s.verdict] ?? s.verdict}`).join("; ") },
+      suites.map((s) => {
+        const tone = s.ok ? "good" : s.verdict === "run yourself" || s.verdict === "could not run" ? "warn" : "bad";
+        const bar = h("i", { class: tone });
+        bar.style.width = "100%";
+        const said = `${TEST_VERDICT[s.verdict] ?? s.verdict}${s.proposal ? ` · ${testLine(s.proposal)}` : ""}`;
+        return [h("span", { "aria-hidden": "true", title: s.suite }, (s.suite ?? "Tests").split(/[\\/ ]/)[0]), h("span", { class: "mini-track", "aria-hidden": "true", title: said }, bar), h("span", { "aria-hidden": "true" }, "")];
+      })));
+
+  const section = (title, ...children) => h("section", { class: "sheet section" }, h("h2", { class: "sheet-k" }, title), ...children);
+  // The files, each marked new, changed or outside the spec; the whole change behind one click.
+  const fileList = section("Files",
+    h("ul", { class: "file-list" }, files.map((f) => {
+      const cut = f.lastIndexOf("/");
+      return h("li", {},
+        h("i", { class: sq(f), "aria-hidden": "true" }),
+        h("span", { class: "file-path" }, h("span", { class: "dir" }, cut >= 0 ? f.slice(0, cut + 1) : ""), h("strong", {}, cut >= 0 ? f.slice(cut + 1) : f)),
+        h("span", { class: "sr-only" }, outside.has(f) ? " (outside the spec)" : created.has(f) ? " (new)" : " (changed)"),
+        outside.has(f) && h("span", { class: "tag warn" }, "Outside the spec"));
+    })),
+    p.patch
+      ? h("details", { class: "diff-box" }, h("summary", { class: "linkbtn" }, "Show the change, line by line"), diffView(p.patch))
+      : h("p", { class: "body" }, "No change was proposed."));
+
+  const details = h("div", { class: "proposal-main" },
     p.implementerError && h("div", { class: "notice bad" }, p.implementerError),
+    section("The goal", h("p", { class: "body" }, withCode(p.goal))),
+    fileList,
     (p.outside ?? []).length > 0 && section("Changed outside the spec",
       h("p", { class: "body" }, p.outsideAccepted
         ? `You accepted ${p.outside.length === 1 ? "this file" : "these files"} ${when(p.outsideAccepted.acceptedAt)}.`
-        : "The spec did not name these files. The implementer changed them anyway and says why. Look at them in the change below: a pull request needs your OK for them first."),
+        : "The spec did not name these files. The implementer changed them anyway and says why. Look at them in the change: a pull request needs your OK for them first."),
       h("div", { class: "rows" }, p.outside.map((o) =>
         h("div", {},
           h("span", { class: "grow" }, h("span", { class: "strong break" }, o.file), h("br"), h("span", { class: "small muted" }, o.why)),
@@ -2154,12 +2210,26 @@ async function proposalView(id) {
               h("p", { class: "body" }, withCode(item.why)),
               item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix)))))),
     p.refused.length > 0 && section("Edits refused by DevCrew",
-      h("div", { class: "rows" }, p.refused.map((r) => h("div", {}, h("span", { class: "strong" }, r.file), h("span", { class: "small muted" }, r.reason))))),
-    section("The change",
-      p.patch
-        ? [h("p", { class: "small muted" }, `${plural(p.changedFiles.length, "file")}: ${p.changedFiles.join(", ")}`), diffView(p.patch)]
-        : h("p", { class: "body" }, "No change was proposed.")));
-  return [side, main];
+      h("div", { class: "rows" }, p.refused.map((r) => h("div", {}, h("span", { class: "strong" }, r.file), h("span", { class: "small muted" }, r.reason))))));
+
+  // What you can do next, on the right: the pull request (after your OK on outside files), or apply it yourself.
+  const next = h("aside", { class: "proposal-next", "aria-label": "What you can do next" },
+    h("section", { class: "sheet" },
+      h("h2", { class: "sheet-k with-icon" }, icon("rule-merge", { size: 32 }), "Draft pull request"),
+      prBox(p)),
+    p.applyCommand && h("section", { class: "sheet" },
+      h("h2", { class: "sheet-k" }, "Apply it yourself"),
+      h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
+      h("code", { class: "inline cmd" }, p.applyCommand),
+      h("p", { class: "small muted" }, p.applyOn
+        ? `DevCrew does not run this. It is a fix on top of ${p.applyOn}: run it yourself in a checkout of that branch if you want it there.`
+        : "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project.")),
+    h("a", { class: "btn", href: "#/implement" }, "All proposals"));
+
+  return [h("section", { class: "page" },
+    head,
+    h("section", { class: "sheet receipt", "aria-label": "How it went" }, written, checks, review, tests),
+    h("div", { class: "proposal-cols" }, details, next))];
 }
 
 // ---------------------------------------------------------------- router

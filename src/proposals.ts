@@ -255,6 +255,8 @@ export async function readProposal(proposalsDir: string, id: string) {
   const pr = await readText(folder, "pr.json");
   return {
     ...summary(id, result, startedAt(id, (await lstat(folder)).mtime)),
+    // The spec's short title, so the proposal's page is headed by a name and not the whole goal ("" without one).
+    title: specTitle(specText),
     reasons: result.reasons ?? [],
     repoRoot: result.repoRoot ?? "",
     baseCommit: result.baseCommit ?? "",

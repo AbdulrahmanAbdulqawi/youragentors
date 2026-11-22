@@ -54,6 +54,7 @@ test("a saved proposal is listed newest first and read back whole; nothing is ov
 
     const one = await readProposal(dir, older.id);
     assert.equal(one.handoff, "Done.");
+    assert.equal(one.title, "Raise a to 2", "the page is headed by the spec's title");
     assert.equal(one.patch, "diff --git a/a.js b/a.js\n");
     assert.equal(one.applyCommand, `git -C "/code/shop" apply "${path.join(dir, older.id, "change.patch")}"`);
     assert.deepEqual(one.checks[0], { id: "c1", file: "a.js", must: "match", pattern: "2", why: "w", passed: true, line: 1, text: "a = 2", reason: undefined });
