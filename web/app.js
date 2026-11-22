@@ -638,15 +638,16 @@ function chapterCounts(steps) {
 }
 
 async function jobView(id) {
-  const message = h("p", { class: "body" }, "");
-  const title = h("h2", { class: "title" }, "Working…");
+  const message = h("p", { class: "lede" }, "");
+  const title = h("h1", { class: "job-title" }, "Working…");
+  const kicker = h("p", { class: "ledger-row-meta" }, "");
   const extra = h("div", {});
   const progress = h("div", { class: "progress-block" }, progressBar(null, "In progress"));
   // What it is doing, as it goes: each stage and each look or edit, newest last.
   const spentLine = h("span", { class: "mono" }, "");
   const filters = h("div", { class: "activity-filter", role: "group", "aria-label": "Show the work of" });
   const activity = h("ol", { class: "activity", "aria-live": "polite", "aria-label": "What it is doing" });
-  const activityCard = h("div", { class: "card activity-card", hidden: true },
+  const activityCard = h("section", { class: "sheet activity-card", hidden: true, "aria-label": "What it is doing" },
     h("div", { class: "row between" }, h("div", { class: "caps" }, "What it is doing"), spentLine),
     filters,
     activity);
@@ -738,23 +739,37 @@ async function jobView(id) {
     if (focusedKey !== undefined) activity.querySelector(`[data-key="${CSS.escape(focusedKey)}"] > summary`)?.focus();
   };
   // Beside the bar: where this job is in the whole journey, from the ticket to the proposal.
-  const journeyCard = h("div", { class: "card", hidden: true });
-  // The bot from the logo works while the job runs: the one figure on the page that keeps moving.
-  const figure = h("div", { class: "job-bot" }, bot("work", { size: 112, label: "Working" }));
-  const heading = h("h1", { class: "display" }, "One moment.");
-  const lede = h("p", { class: "lede" }, "You can leave this page; the work carries on.");
-  /** Once the job has ended: the bot in its last pose, and the side says how it ended. */
+  const journeyCard = h("section", { class: "sheet", hidden: true, "aria-label": "Where this is" });
+  // The bot from the logo works while the job runs: the one figure on the page that keeps moving. On the desk it
+  // wears its paper outline, as in the logo.
+  const figure = h("div", { class: "job-bot" }, bot("work", { size: 96, label: "Working", halo: true }));
+  const stamp = h("span", { class: "ledger-stamp warn" }, "Working");
+  const lede = h("p", { class: "small job-leave" }, "You can leave this page; the work carries on.");
+  // What it has spent so far and how long it has run, like the total at the foot of a receipt.
+  const spent = h("strong", {}, "");
+  const spentOf = h("span", { class: "spent-of" }, "");
+  const ranFor = h("span", { class: "spent-of" }, "");
+  /** Once the job has ended: the bot in its last pose, and the stamp says how it ended. */
   const ended = (pose, words) => {
-    fill(figure, bot(pose, { size: 112, label: words, live: false }));
-    heading.textContent = words;
+    fill(figure, bot(pose, { size: 96, label: words, live: false, halo: true }));
+    stamp.textContent = words.replace(/\.$/, "");
+    stamp.className = `ledger-stamp ${pose === "cheer" ? "good" : "bad"}`;
     lede.hidden = true;
   };
-  const side = h("section", { class: "side stack" },
-    h("div", { class: "card job-hero" }, figure, heading, lede),
-    journeyCard);
-  const main = h("section", { class: "main" },
-    h("div", { class: "card big" }, title, message, progress, extra),
-    activityCard);
+  const KIND = { review: "review", pr: "pull request", spec: "spec draft", plan: "plan", "plan-run": "plan run", implement: "change", refresh: "project read" };
+  const head = h("div", { class: "page-head job-head" },
+    h("div", { class: "job-name" }, kicker, title, message, lede),
+    h("div", { class: "proposal-verdict" },
+      figure,
+      stamp,
+      h("span", { class: "cost-box" }, h("span", {}, "Spent"), spent, spentOf, ranFor)));
+  const page = h("section", { class: "page" },
+    head,
+    h("div", { class: "proposal-cols" },
+      h("div", { class: "proposal-main" },
+        h("section", { class: "sheet", "aria-label": "Progress" }, progress, extra),
+        activityCard),
+      h("aside", { class: "proposal-next" }, journeyCard)));
 
   async function poll() {
     if (location.hash !== `#/job/${id}`) return;
@@ -774,11 +789,16 @@ async function jobView(id) {
               : job.kind === "implement" ? "Writing and checking the change."
                 : `Reading ${job.project}.`;
     message.textContent = job.message;
+    kicker.textContent = `${job.project} · ${KIND[job.kind] ?? job.kind} · started ${when(job.startedAt)}`;
+    const usd = typeof job.spentUsd === "number" ? job.spentUsd : job.spentSoFarUsd;
+    spent.textContent = typeof usd === "number" ? money(usd) : "—";
+    spentOf.textContent = typeof job.totalUsd === "number" ? `of ${money(job.totalUsd)} limit` : "";
+    ranFor.textContent = job.state === "running" ? `running ${duration(Date.now() - Date.parse(job.startedAt))}` : "";
     showActivity(job);
     // The bar, the step it is on and the time left; drawn again on every poll.
     fill(progress, job.state === "running" ? [progressBlock(job), job.kind === "plan-run" && agentsBlock(job), testsOfJob(job)] : []);
     journeyCard.hidden = false;
-    fill(journeyCard, h("div", { class: "caps" }, "Where this is"), timeline(job));
+    fill(journeyCard, h("h2", { class: "sheet-k" }, "Where this is"), timeline(job));
     if (job.state === "running") return void setTimeout(poll, 1500);
     if (job.kind === "pr") {
       fill(progress);
@@ -808,7 +828,7 @@ async function jobView(id) {
     fill(extra, h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back"));
   }
   poll();
-  return [side, main];
+  return [page];
 }
 
 // ---------------------------------------------------------------- decide
@@ -2332,10 +2352,37 @@ async function proposalView(id) {
 
 // ---------------------------------------------------------------- router
 
+/** The job on duty in the header: its id, so the bot is drawn once and keeps moving between refreshes. */
+let onDuty = null;
+const JOB_WORDS = { review: "Reviewing", pr: "Opening a pull request", spec: "Drafting a spec", plan: "Planning", "plan-run": "Running a plan", implement: "Writing a change", refresh: "Reading" };
+
+/** While a job runs: a chip in the header on every page, with the working bot, that opens the job. Hidden otherwise. */
+function showOnDuty(job) {
+  const chip = document.getElementById("on-duty");
+  if (!chip) return;
+  if (!job) {
+    chip.hidden = true;
+    onDuty = null;
+    return;
+  }
+  chip.setAttribute("href", `#/job/${job.id}`);
+  chip.setAttribute("title", job.message ?? "");
+  if (onDuty !== job.id) {
+    onDuty = job.id;
+    fill(chip, bot("work", { size: 30, halo: true }), h("span", {}, `${JOB_WORDS[job.kind] ?? "Working"}: ${job.project}`));
+  }
+  chip.hidden = false;
+  // Looked at again every 10 seconds while it runs, so the chip goes when the job ends; one timer, however often called.
+  clearTimeout(dutyTimer);
+  dutyTimer = setTimeout(() => refreshSpend(), 10000);
+}
+let dutyTimer;
+
 async function refreshSpend() {
   const box = document.getElementById("spend-box");
   try {
     const status = await api("/api/status");
+    showOnDuty(status.job);
     document.getElementById("spend").textContent = `${money(status.spentUsd)} of ${money(status.capUsd)} used this month`;
     const used = status.capUsd > 0 ? Math.min(100, (status.spentUsd / status.capUsd) * 100) : 0;
     // Set through the style object, not a style attribute: the page's policy blocks inline styles.
@@ -2345,6 +2392,26 @@ async function refreshSpend() {
     document.getElementById("spend").textContent = "";
     box.hidden = true;
   }
+}
+
+/**
+ * A page drawn as the old two columns (a side, then the main column) laid out the Ledger way, as the canvas pages
+ * are (asked for by Abdulrahman, 2026-11-22): the side's first card (its title and words) on the desk as the page's
+ * head, the main column as a sheet, and what else the side held in a narrow column beside it. Pages already laid
+ * out as a Ledger page pass through as they are.
+ */
+function ledgerLayout(content) {
+  const [side, main, ...more] = content;
+  if (!side?.classList?.contains("side") || !main) return content;
+  const [hero, ...rest] = [...side.children];
+  const words = hero ? [...hero.children] : [];
+  for (const el of words) if (el.classList.contains("display")) el.className = "page-title";
+  side.classList.add("ledger-aside");
+  side.replaceChildren(...rest);
+  return [h("section", { class: "page" },
+    h("div", { class: "page-head ledger-head" }, h("div", { class: "job-name" }, words)),
+    h("div", { class: rest.length > 0 ? "ledger-cols" : "ledger-one" }, main, rest.length > 0 && side),
+    more)];
 }
 
 async function route() {
@@ -2383,7 +2450,7 @@ async function route() {
     content = [h("section", { class: "main" }, h("h1", { class: "title" }, "Something went wrong."), failure(error))];
   }
   if (location.hash !== here) return; // the person moved on while this loaded
-  fill(view, ...content);
+  fill(view, ...ledgerLayout(content));
   refreshSpend();
 }
 
