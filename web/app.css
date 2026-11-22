@@ -1295,3 +1295,42 @@ hr.tear { width: 100%; margin: 0; border: 0; border-top: 2px dashed var(--line-3
 .to-decide-words { white-space: nowrap; }
 /* Inside the drawer the parts keep the order they are written in (the bar's order is for wide screens). */
 @media (max-width: 720px) { .top .drawer .crew-duty, .top .drawer .spend, .top .drawer .route { order: 0; } }
+
+/* ---------------------------------------------------------------- dropdowns (asked for by Abdulrahman, 2026-11-22) */
+/* Open, a dropdown is a small sheet of the page it is on: paper on paper, the panel green on the desk; rows split by
+   dashed lines, the chosen one in bold with an ink tick, group names in small mono capitals. Browsers that cannot
+   style a dropdown's list (customizable select, Chrome 135 and later) keep their own list; the closed box looks the
+   same either way. */
+select option { background-color: var(--field); color: var(--text); }
+@supports (appearance: base-select) {
+  select, ::picker(select) { appearance: base-select; }
+  .field select, .view select:not(.field select) { appearance: base-select; -webkit-appearance: base-select; display: flex; align-items: center; gap: 10px; background-image: none; padding-right: 14px; cursor: pointer; }
+  select::picker-icon {
+    content: ""; flex: none; width: 7px; height: 7px; margin-left: auto;
+    border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+    transform: translateY(-2px) rotate(45deg); transition: transform 0.15s ease;
+  }
+  select:open::picker-icon { transform: translateY(2px) rotate(225deg); }
+  select:hover, select:open { border-color: var(--strong); }
+  ::picker(select) {
+    margin-top: 6px; padding: 6px; max-height: min(380px, 70vh);
+    border: 1px solid var(--line-3); border-radius: 3px; background: var(--panel); color: var(--text);
+    box-shadow: var(--sheet-shadow);
+    opacity: 1; transition: opacity 0.12s ease, translate 0.12s ease, display 0.12s allow-discrete, overlay 0.12s allow-discrete;
+  }
+  @starting-style { ::picker(select):popover-open { opacity: 0; translate: 0 -4px; } }
+  select option {
+    display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 8px 12px; border-radius: 2px;
+    background: transparent; color: var(--text); font: 400 15px var(--sans); cursor: pointer;
+  }
+  select option + option { border-top: 1px dashed var(--line); }
+  select option:hover, select option:focus-visible { background: var(--active); outline: none; }
+  select option:focus-visible { box-shadow: inset 3px 0 0 var(--strong); }
+  select option:checked { font-weight: 600; }
+  select option::checkmark { order: 1; margin-left: auto; color: var(--strong); font-weight: 700; }
+  select option:disabled { color: var(--faint); cursor: not-allowed; }
+  select optgroup { display: block; padding-top: 6px; font: 600 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+  select optgroup + optgroup { margin-top: 6px; border-top: 2px dashed var(--line-3); }
+  select optgroup option { letter-spacing: 0; text-transform: none; }
+  @media (prefers-reduced-motion: reduce) { ::picker(select) { transition: none; } }
+}
