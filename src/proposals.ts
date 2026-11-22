@@ -208,6 +208,41 @@ export async function listProposals(proposalsDir: string): Promise<ProposalSumma
   return out.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
+/**
+ * The newest ready proposal of a spec, to build another spec on without running it again: same project, the same
+ * base commit, built on nothing else (no stackedOn), and a spec `sameSpec` says is the one wanted. Undefined when none.
+ */
+export async function findReadyProposal(
+  proposalsDir: string,
+  project: string,
+  baseCommit: string,
+  sameSpec: (specText: string) => boolean,
+): Promise<{ id: string; patch: string } | undefined> {
+  let names: string[];
+  try {
+    names = await readdir(path.resolve(proposalsDir));
+  } catch {
+    return undefined;
+  }
+  // Folder names end in their time, so the newest sorts last.
+  const mine = names.filter((n) => SAFE_ID.test(n) && FOLDER.exec(n)?.[1] === project && FOLDER.exec(n)?.[2] === baseCommit.slice(0, 7)).sort().reverse();
+  for (const id of mine) {
+    const folder = path.join(path.resolve(proposalsDir), id);
+    let result: StoredResult & { stackedOn?: unknown };
+    try {
+      result = JSON.parse((await readText(folder, "result.json")) ?? "null") as StoredResult & { stackedOn?: unknown };
+    } catch {
+      continue;
+    }
+    if (!result || result.status !== "ready" || result.baseCommit !== baseCommit || result.stackedOn !== undefined) continue;
+    const spec = await readText(folder, "spec.json");
+    const patch = await readText(folder, "change.patch");
+    if (spec === undefined || !patch || patch.trim() === "" || !sameSpec(spec)) continue;
+    return { id, patch };
+  }
+  return undefined;
+}
+
 /** One proposal, with everything the page shows. */
 export async function readProposal(proposalsDir: string, id: string) {
   const folder = await folderOf(proposalsDir, id);

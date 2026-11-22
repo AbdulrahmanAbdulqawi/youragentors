@@ -1703,6 +1703,8 @@ async function planView(jobId) {
       const started = await api("/api/plans/run", {
         project,
         base,
+        // The plan itself: a spec built on one not approved now starts from that one's earlier ready proposal.
+        plan: jobId,
         // Each spec with the specs it builds on: the server runs them in waves, each on its parents' proposals.
         specs: ready.map((s) => ({ name: `spec-${s.number}`, spec: s.spec, after: s.after.map((n) => `spec-${n}`) })),
       });
@@ -1727,10 +1729,13 @@ async function planView(jobId) {
     h("div", { class: "field" }, h("span", { class: "label" }, "The request, as received"), h("p", { class: "quote" }, state.specs[0]?.spec.ticket ?? "")),
     ...state.specs.map(card),
     status,
-    // A spec whose parent is not approved would only be skipped: said before anything is spent.
+    // A spec whose parent is not approved starts from that parent's earlier ready proposal, or is skipped: said first.
     (() => {
       const orphans = ready.filter((s) => s.after.some((n) => !state.approved.has(n)));
-      return orphans.length > 0 && h("div", { class: "notice" }, orphans.map((s) => `Spec ${s.number} builds on spec ${s.after.filter((n) => !state.approved.has(n)).join(", ")}, which is not approved: it will be skipped.`).join(" "));
+      return orphans.length > 0 && h("div", { class: "notice" }, orphans.map((s) => {
+        const missing = s.after.filter((n) => !state.approved.has(n)).join(", ");
+        return `Spec ${s.number} builds on spec ${missing}, which is not approved in this run. It starts from spec ${missing}'s earlier ready proposal on this base, if DevCrew has one; if not, it is skipped and nothing is spent on it.`;
+      }).join(" "));
     })(),
     h("div", { class: "row" }, run))];
 }

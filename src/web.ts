@@ -35,7 +35,7 @@ import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implem
 import { gitHubPullRequests, OpenPrError, openPr, planOpenPr, type PullRequestApi, type Runner } from "./open-pr.ts";
 import { getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
-import { acceptOutsideFiles, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import { acceptOutsideFiles, findReadyProposal, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
 import type { Finding, ReviewerResult } from "./reviewer.ts";
@@ -1057,6 +1057,33 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
           return { name: label, spec: parseSpec(named.spec, `The ${label}`), ...(after.length > 0 ? { after } : {}) };
         });
         const testSuites = await getTestSuites(db, name);
+        // Specs it builds on that are not in this run: their newest ready proposal of exactly the plan's spec, on
+        // this base, is built on instead of running them again (asked for by Abdulrahman, 2026-11-22).
+        const earlier = new Map<string, { patch: string; proposalId: string }>();
+        await loaded;
+        const planJob = typeof body.plan === "string" && /^[0-9a-f]{12}$/.test(body.plan) ? jobs.get(body.plan) : undefined;
+        if (planJob?.kind === "plan" && planJob.plan) {
+          const inRun = new Set(items.map((item) => item.name));
+          for (const parent of new Set(items.flatMap((item) => item.after ?? []))) {
+            if (inRun.has(parent)) continue;
+            const number = Number(parent.slice("spec-".length));
+            const edited = planJob.plan.saved?.specs.find((s) => s.number === number)?.spec ?? planJob.plan.specs.find((s) => s.number === number)?.spec;
+            let wanted: string;
+            try {
+              wanted = JSON.stringify(parseSpec(edited, `The ${parent}`));
+            } catch {
+              continue; // not an approved spec now: nothing sound to build on
+            }
+            const found = await findReadyProposal(proposalsDir, name, baseCommit, (text) => {
+              try {
+                return JSON.stringify(parseSpec(JSON.parse(text), "The proposal's spec")) === wanted;
+              } catch {
+                return false;
+              }
+            });
+            if (found) earlier.set(parent, { patch: found.patch, proposalId: found.id });
+          }
+        }
         return start("plan-run", name, `Implementing ${items.length} approved spec${items.length === 1 ? "" : "s"}, two at a time.`, async (job) => {
           job.results = [];
           const result = await runPlanSpecs(
@@ -1070,6 +1097,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
               base,
               // A spec that builds on others starts from their proposals, stacked in DevCrew's own copy (D11).
               stack: (patches) => stackProposals(root, baseCommit, patches, { dir: deps.stacksDir }),
+              ...(earlier.size > 0 ? { earlier } : {}),
               ...watching(job),
               log: (line) => watching(job).onActivity({ text: line, stage: true }),
               save: async (item, planned, outcome) => {

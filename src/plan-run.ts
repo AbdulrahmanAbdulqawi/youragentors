@@ -95,6 +95,12 @@ export interface PlanRunDeps extends Omit<ImplementDeps, "config"> {
    * DevCrew's own copy (src/pr-branch.ts stackProposals). Without it, such a spec cannot run.
    */
   stack?: (patches: StackedPatch[]) => Promise<{ repoRoot: string; commit: string }>;
+  /**
+   * Ready proposals of specs this run builds on but does not run, by name: each of exactly that spec, on this base,
+   * built on nothing else (asked for by Abdulrahman, 2026-11-22: re-run spec 2 without paying for spec 1 again).
+   * A spec whose parent is neither in the run nor here is skipped.
+   */
+  earlier?: ReadonlyMap<string, { patch: string; proposalId: string }>;
   /** Told when a spec starts and ends, for the terminal. */
   log?: (line: string) => void;
   // onActivity: each line comes with its spec's name in front. onSpent: what the whole plan has spent so far.
@@ -179,18 +185,23 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
     try {
       // A spec that builds on others starts from their proposals, stacked in DevCrew's own copy (decision D11).
       const chain = ancestors(i);
+      const before = earlierOf(i);
       let repoPath = deps.repoPath;
       let base = deps.base;
-      if (chain.length > 0) {
+      if (chain.length + before.length > 0) {
         if (!deps.stack) throw new Error("it builds on other specs, and this run cannot stack proposals");
-        const patches = chain.map((j) => {
-          const r = results[j];
-          return { name: items[j]!.name, patch: r?.state === "done" ? (r.outcome.patch ?? "") : "" };
-        });
+        // Earlier proposals first: each was built on the base alone, so nothing of this run comes under them.
+        const patches = [
+          ...before.map((name) => ({ name, patch: deps.earlier!.get(name)!.patch })),
+          ...chain.map((j) => {
+            const r = results[j];
+            return { name: items[j]!.name, patch: r?.state === "done" ? (r.outcome.patch ?? "") : "" };
+          }),
+        ];
         const stacked = await deps.stack(patches);
         repoPath = stacked.repoRoot;
         base = stacked.commit;
-        log(`STACK ${item.name}: on ${chain.map((j) => items[j]!.name).join(", ")}`);
+        log(`STACK ${item.name}: on ${[...before.map((n) => `${n} (its earlier proposal ${deps.earlier!.get(n)!.proposalId})`), ...chain.map((j) => items[j]!.name)].join(", ")}`);
       }
       const planned = await planImplement({ ...own, searchAvailable: deps.index !== undefined }, repoPath, base, item.spec);
       cost = allowanceUsd;
@@ -202,7 +213,7 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
       } catch (error) {
         throw new Error(`its proposal could not be saved: ${(error as Error).message}`);
       }
-      const stackedOn = ancestors(i).map((j) => items[j]!.name);
+      const stackedOn = [...earlierOf(i), ...ancestors(i).map((j) => items[j]!.name)];
       results[i] = { name: item.name, state: "done", outcome, folder, allowanceUsd, ...(stackedOn.length > 0 ? { stackedOn } : {}) };
       log(`DONE ${item.name}: ${outcome.headline} ($${outcome.costUsd.toFixed(4)})`);
     } catch (error) {
@@ -240,6 +251,15 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
     visit(i);
     return [...seen].sort((a, b) => a - b);
   };
+  /** The specs not in this run that this one builds on, directly or through specs in the run: their earlier proposals, in plan order. */
+  const earlierOf = (i: number): string[] => {
+    const names = new Set<string>();
+    for (const j of [i, ...ancestors(i)]) {
+      for (const name of items[j]!.after ?? []) if (!index.has(name) && deps.earlier?.has(name)) names.add(name);
+    }
+    const number = (name: string) => Number(/(\d+)/.exec(name)?.[1] ?? 0);
+    return [...names].sort((a, b) => number(a) - number(b));
+  };
   const isReady = (j: number) => {
     const r = results[j];
     return r?.state === "done" && r.outcome.status === "ready";
@@ -253,13 +273,14 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
     let waiting = false;
     for (let i = 0; i < items.length; i++) {
       if (started.has(i)) continue;
-      const parents = (items[i]!.after ?? []).map((name) => ({ name, at: index.get(name) }));
+      // A parent not in this run counts as ready when an earlier ready proposal of it is given.
+      const parents = (items[i]!.after ?? []).filter((name) => index.has(name) || !deps.earlier?.has(name)).map((name) => ({ name, at: index.get(name) }));
       const missing = parents.find((p) => p.at === undefined);
       const failed = parents.find((p) => p.at !== undefined && results[p.at] !== undefined && !isReady(p.at));
       if (missing || failed) {
         started.add(i);
         const reason = missing
-          ? `it builds on ${missing.name}, which is not approved in this run`
+          ? `it builds on ${missing.name}, which is not approved in this run and has no ready proposal on this base to build on`
           : `it builds on ${failed!.name}, which did not end ready, so there is nothing sound to build on`;
         results[i] = { name: items[i]!.name, state: "skipped", reason };
         log(`SKIPPED ${items[i]!.name}: ${reason}`);

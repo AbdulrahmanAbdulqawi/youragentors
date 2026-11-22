@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import { findReadyProposal, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
 
 const result = (over: Record<string, unknown> = {}) =>
   JSON.stringify({
@@ -87,5 +87,31 @@ test("only a plain folder name inside proposals/ can be read", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("the newest ready proposal of a spec on a base is found to build on; others are passed over", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "devcrew-proposals-"));
+  try {
+    const base = "a9be9537ee896b2c1e0806f46343a0573417a962";
+    const spec = '{"goal":"Raise a to 2."}';
+    const save = (when: string, over: Record<string, unknown>, files: Record<string, string> = {}) =>
+      saveProposal(dir, "shop", base, { "result.json": result(over), "spec.json": spec, "change.patch": `diff ${when}\n`, ...files }, new Date(when));
+    const old = await save("2026-11-22T10:00:00.000Z", {});
+    const good = await save("2026-11-22T11:00:00.000Z", {});
+    await save("2026-11-22T12:00:00.000Z", { status: "not ready" });
+    await save("2026-11-22T13:00:00.000Z", { stackedOn: ["spec-1"] });
+    await save("2026-11-22T14:00:00.000Z", {}, { "spec.json": '{"goal":"Something else."}' });
+    await save("2026-11-22T15:00:00.000Z", {}, { "change.patch": "" });
+    await save("2026-11-22T16:00:00.000Z", { baseCommit: "a9be953" + "0".repeat(33) });
+    await saveProposal(dir, "other", base, { "result.json": result(), "spec.json": spec, "change.patch": "diff\n" }, new Date("2026-11-22T17:00:00.000Z"));
+    const same = (text: string) => JSON.parse(text).goal === "Raise a to 2.";
+    assert.deepEqual(await findReadyProposal(dir, "shop", base, same), { id: good.id, patch: "diff 2026-11-22T11:00:00.000Z\n" }, "the newest that is ready, unstacked, the same spec, on this exact base");
+    assert.notEqual(good.id, old.id);
+    assert.equal(await findReadyProposal(dir, "shop", "b".repeat(40), same), undefined, "another base");
+    assert.equal(await findReadyProposal(dir, "shop", base, () => false), undefined, "another spec");
+    assert.equal(await findReadyProposal(path.join(dir, "missing"), "shop", base, same), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

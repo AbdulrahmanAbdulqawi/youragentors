@@ -250,7 +250,7 @@ test("specs that build on others run as their own agents on the proposals they w
     assert.match(second.outcome.patch ?? "", /-module\.exports = 10;\n\+module\.exports = 100;/, "its change is on top of spec 1's, not the base");
     assert.ok(lines.includes("STACK spec-2.json: on spec-1.json"));
     assert.deepEqual(summary[4], ["spec-5.json", "skipped", "it builds on spec-4.json, which did not end ready, so there is nothing sound to build on"]);
-    assert.deepEqual(summary[5], ["spec-6.json", "skipped", "it builds on spec-9.json, which is not approved in this run"]);
+    assert.deepEqual(summary[5], ["spec-6.json", "skipped", "it builds on spec-9.json, which is not approved in this run and has no ready proposal on this base to build on"]);
     // The target repository was only read: no new commits or refs there.
     assert.equal(execFileSync("git", ["rev-list", "--all", "--count"], { cwd: repo, encoding: "utf8" }).trim(), "1");
   } finally {
@@ -272,6 +272,46 @@ test("two specs that start together stack on the same new copy without colliding
     );
     assert.equal(new Set(all.map((s) => s.repoRoot)).size, 1, "one copy");
     for (const s of all) assert.equal(s.commit, baseCommit, "an empty patch adds nothing");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(stacks, { recursive: true, force: true });
+  }
+});
+
+test("a spec run on its own builds on its parent's earlier ready proposal, without running the parent again", async () => {
+  // Asked for by Abdulrahman, 2026-11-22: re-run spec 2 of the WhatsApp plan without paying for spec 1 again.
+  const repo = makeTarget();
+  const stacks = mkdtempSync(path.join(tmpdir(), "devcrew-stacks-"));
+  try {
+    const { db } = fakeDb();
+    const baseCommit = execFileSync("git", ["rev-parse", "main"], { cwd: repo, encoding: "utf8" }).trim();
+    const spec1Patch = "diff --git a/src/f1.js b/src/f1.js\n--- a/src/f1.js\n+++ b/src/f1.js\n@@ -1 +1 @@\n-module.exports = 1;\n+module.exports = 10;\n";
+    const onTop: Spec = { ...specFor(2), goal: "Raise f1 again.", files: ["src/f1.js"], checks: [{ id: "f1-again", file: "src/f1.js", pattern: "= 100;", must: "match", why: "built on spec 1" }] };
+    const model = fakeModel({ implementer: 0.04, reviewer: 0.05 }, (n) => (n === 2 ? { edits: [{ file: "src/f1.js", find: "= 10;", replace: "= 100;" }], handoff: "On top of spec 1." } : undefined));
+    const lines: string[] = [];
+    const result = await runPlanSpecs(
+      {
+        db, config: configWith(20), callModel: model.callModel, repoPath: repo, base: "main", log: (l) => lines.push(l),
+        stack: (patches) => stackProposals(repo, baseCommit, patches, { dir: stacks }),
+        earlier: new Map([["spec-1.json", { patch: spec1Patch, proposalId: "shop-abc1234-2026-11-22T10-00-00-000Z" }]]),
+      },
+      [{ name: "spec-2.json", spec: onTop, after: ["spec-1.json"] }],
+    );
+    const only = result.items[0]!;
+    assert.ok(only.state === "done", JSON.stringify(only));
+    assert.equal(only.outcome.status, "ready", only.outcome.headline);
+    assert.deepEqual(only.stackedOn, ["spec-1.json"]);
+    assert.match(only.outcome.patch ?? "", /-module\.exports = 10;\n\+module\.exports = 100;/, "its change is on top of spec 1's earlier proposal");
+    assert.ok(lines.includes("STACK spec-2.json: on spec-1.json (its earlier proposal shop-abc1234-2026-11-22T10-00-00-000Z)"), lines.join("\n"));
+    assert.ok(!lines.some((l) => l.startsWith("START spec-1.json")), "spec 1 is not run again");
+
+    // Without an earlier proposal it is skipped, and nothing is spent.
+    const none = await runPlanSpecs(
+      { db, config: configWith(20), callModel: model.callModel, repoPath: repo, base: "main", stack: (patches) => stackProposals(repo, baseCommit, patches, { dir: stacks }) },
+      [{ name: "spec-2.json", spec: onTop, after: ["spec-1.json"] }],
+    );
+    assert.deepEqual(none.items.map((r) => [r.state, r.state === "skipped" ? r.reason : ""]), [["skipped", "it builds on spec-1.json, which is not approved in this run and has no ready proposal on this base to build on"]]);
+    assert.equal(none.spentUsd, 0);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     rmSync(stacks, { recursive: true, force: true });
