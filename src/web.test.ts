@@ -339,7 +339,10 @@ test("the page is served with a policy that allows no inline script", async () =
   assert.doesNotMatch(page.text, /<script>|style="/, "nothing inline: the policy would block it");
   assert.match(String(page.headers["content-security-policy"]), /script-src 'self'/);
   assert.equal((await call("GET", "/app.js")).status, 200);
-  // Only the three named files exist; a path is never joined to the folder.
+  // The icons are loaded first, because app.js draws with them.
+  assert.match(page.text, /<script src="\/icons\.js"><\/script>\s*<script src="\/app\.js">/);
+  assert.equal((await call("GET", "/icons.js")).status, 200);
+  // Only the named files exist; a path is never joined to the folder.
   assert.equal((await call("GET", "/../package.json")).status, 404);
   assert.equal((await call("GET", "/app.js/../../.env")).status, 404);
 });

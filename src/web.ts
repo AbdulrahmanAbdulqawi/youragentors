@@ -60,7 +60,7 @@ export interface WebDeps {
   /** Loads the embedding model; called once, when a job first needs it. */
   loadEmbedder: () => Promise<Embedder>;
   tracer?: ReviewTracer;
-  /** The directory holding index.html, app.js and app.css. */
+  /** The directory holding index.html, icons.js, app.js and app.css. */
   staticDir: string;
   /** The .env file the Settings page edits. Defaults to .env in the working directory. */
   envFile?: string;
@@ -287,6 +287,8 @@ const ref = (body: Record<string, unknown>, name: string): string => {
 const STATIC: Record<string, { file: string; type: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  // The icons and the bot, drawn as SVG by script (loaded before app.js).
+  "/icons.js": { file: "icons.js", type: "text/javascript; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
 };
 

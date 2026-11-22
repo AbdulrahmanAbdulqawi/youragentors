@@ -208,7 +208,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px 22px;
+  gap: 10px 18px;
   background: var(--header-bg);
   border-bottom: 1px solid #335a52;
   color: var(--text);
@@ -236,7 +236,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   display: flex;
   align-items: center;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 0 11px;
   border-radius: 9px;
   color: var(--muted);
   font-weight: 500;
@@ -246,9 +246,9 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .nav a:hover { color: var(--text); background: var(--active); }
 /* The page you are on: light words with a gold rule under them, like a ticked line. */
 .nav a[aria-current="page"] { color: var(--text); font-weight: 600; }
-.nav a[aria-current="page"]::after { content: ""; position: absolute; left: 14px; right: 14px; bottom: 5px; height: 3px; border-radius: 2px; background: #f6d77a; }
+.nav a[aria-current="page"]::after { content: ""; position: absolute; left: 11px; right: 11px; bottom: 5px; height: 3px; border-radius: 2px; background: #f6d77a; }
 .spacer { flex: 1 1 auto; }
-.spend { display: flex; flex-direction: column; gap: 6px; min-width: 170px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.spend { display: flex; flex-direction: column; gap: 6px; min-width: 150px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .spend-bar { display: block; height: 4px; border-radius: 4px; background: var(--track); overflow: hidden; }
 .spend-bar i { display: block; width: 0; height: 100%; border-radius: 4px; background: var(--strong); }
 .theme {
@@ -892,3 +892,36 @@ details:not([open]) > .chapter-head .chapter-title { font-weight: 500; color: va
 .fail-name { overflow-wrap: anywhere; min-width: 0; font-family: var(--mono); font-size: 12px; }
 .fail > summary .tag { flex: none; }
 .fail-msg { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
+
+/* ---------------------------------------------------------------- icons and the bot (web/icons.js) */
+/* Fewer words, shown instead (asked for by Abdulrahman, 2026-11-22). How things move: every icon stamps in once when
+   its page is drawn; only what is happening now keeps moving (the bot at work); the rest plays one beat when pointed at. */
+.icon, .bot-figure { flex: none; display: block; }
+.icon.stamp-in { animation: stamp-in 0.45s cubic-bezier(0.3, 0, 0.2, 1) both; }
+@keyframes stamp-in {
+  0% { transform: scale(1.28); opacity: 0; }
+  40% { opacity: 1; }
+  60% { transform: scale(0.94); }
+  100% { transform: scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .icon.stamp-in { animation: none; } }
+.nav a { gap: 8px; }
+.with-icon { display: inline-flex; align-items: center; gap: 8px; }
+.state.with-icon::before { display: none; }
+
+/* House rules as stamps beside the cards, on the desk: the icon and a few words; the sentence on hover. */
+.rules { list-style: none; margin: 0; display: flex; flex-wrap: wrap; gap: 12px 20px; }
+.side.stack > .rules.note { padding: 2px 6px; }
+.rules li { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; color: var(--text-2); cursor: help; }
+
+/* The crew in order, ending with you: stamps on a dashed line, a word under each. */
+.crew-flow { list-style: none; margin: 6px 0 0; padding: 0; display: flex; align-items: flex-start; gap: 6px; }
+.crew-flow li { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; line-height: 1.2; }
+.crew-flow li + li::before { content: ""; position: absolute; top: 22px; left: calc(-50% + 21px); width: calc(100% - 48px); border-top: 2px dashed var(--line-3); }
+.crew-flow li:last-child { color: var(--text); }
+
+/* The bot on a job's page and beside a proposal's result. */
+.job-hero { align-items: flex-start; }
+.job-bot { margin: -4px 0 2px -6px; }
+.hero-row { display: flex; align-items: center; gap: 12px; }
+.hero-row .bot-figure { margin: -6px 0 -6px -8px; }

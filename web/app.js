@@ -196,7 +196,7 @@ function headline(review) {
 function reviewerRows(review) {
   return h("div", { class: "rows" }, review.reviewers.map((r) =>
     h("div", {},
-      h("span", { class: "strong" }, REVIEWER[r.reviewer] ?? r.reviewer),
+      h("span", { class: "strong with-icon" }, REVIEWER_ICON[r.reviewer] && icon(REVIEWER_ICON[r.reviewer], { size: 30 }), REVIEWER[r.reviewer] ?? r.reviewer),
       !r.ok
         ? h("span", { class: "state bad" }, "Did not finish")
         : r.findings === 0
@@ -207,6 +207,30 @@ function reviewerRows(review) {
 
 const failure = (error) => h("div", { class: "notice bad", role: "alert" }, error.message);
 
+// ---------------------------------------------------------------- icons (web/icons.js)
+
+/**
+ * House rules as stamps beside the cards: an icon and a few words. The whole sentence shows on hover and is what a
+ * screen reader reads, so nothing said before is lost (fewer words on the page, asked for by Abdulrahman, 2026-11-22).
+ */
+function rules(list) {
+  return h("ul", { class: "rules note" }, list.map(([name, short, long]) =>
+    h("li", { title: long }, icon(name, { size: 44 }), h("span", { "aria-hidden": "true" }, short), h("span", { class: "sr-only" }, long))));
+}
+
+/** Who does the work, in order, ending with you: stamps joined by a dashed line. The sentence is its label. */
+function crewFlow(list, sentence) {
+  return h("ol", { class: "crew-flow", "aria-label": sentence, title: sentence }, list.map(([name, short]) =>
+    h("li", {}, icon(name, { size: 46 }), h("span", { "aria-hidden": "true" }, short))));
+}
+
+const REVIEWER_ICON = { correctness: "crew-correctness", security: "crew-security", tests: "crew-tests" };
+const CHANGE_FLOW = [["crew-planner", "Spec"], ["crew-implementer", "Change"], ["crew-correctness", "Checked"], ["crew-you", "You decide"]];
+
+// The menu's icons, drawn once; they take the colour of their link.
+const NAV_ICON = { review: "station-review", implement: "station-implement", projects: "station-projects", history: "station-history", settings: "station-settings" };
+for (const link of document.querySelectorAll("[data-nav]")) link.prepend(icon(NAV_ICON[link.dataset.nav], { size: 18, tone: "current", stamp: false }));
+
 // ---------------------------------------------------------------- start
 
 async function startView() {
@@ -215,12 +239,9 @@ async function startView() {
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
       h("h1", { class: "display" }, "Review a change."),
-      h("p", { class: "lede" }, "Three reviewers read your change and tell you what to fix.")),
-    h("ol", { class: "steps card" },
-      h("li", { class: "on" }, h("span", { class: "n" }, "1"), h("span", {}, h("span", { class: "t" }, "Pick a change"), h("span", { class: "d" }, "Choose a project and the branch you worked on."))),
-      h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, h("span", { class: "t" }, "Reviewers read it"), h("span", { class: "d" }, "One looks for bugs, one for security, one for tests."))),
-      h("li", {}, h("span", { class: "n" }, "3"), h("span", {}, h("span", { class: "t" }, "You decide"), h("span", { class: "d" }, "Go through each problem, one at a time.")))),
-    h("p", { class: "note lock small muted" }, "A review only reads your code. DevCrew never changes your project's files."));
+      crewFlow([["crew-correctness", "Bugs"], ["crew-security", "Security"], ["crew-tests", "Tests"], ["crew-you", "You decide"]],
+        "Three reviewers read your change: one looks for bugs, one for security, one for tests. Then you decide on each problem, one at a time.")),
+    rules([["rule-readonly", "Read-only", "A review only reads your code. DevCrew never changes your project's files."]]));
 
   if (projects.length === 0) {
     return [side, h("section", { class: "main" },
@@ -655,8 +676,18 @@ async function jobView(id) {
   };
   // Beside the bar: where this job is in the whole journey, from the ticket to the proposal.
   const journeyCard = h("div", { class: "card", hidden: true });
+  // The bot from the logo works while the job runs: the one figure on the page that keeps moving.
+  const figure = h("div", { class: "job-bot" }, bot("work", { size: 112, label: "Working" }));
+  const heading = h("h1", { class: "display" }, "One moment.");
+  const lede = h("p", { class: "lede" }, "You can leave this page; the work carries on.");
+  /** Once the job has ended: the bot in its last pose, and the side says how it ended. */
+  const ended = (pose, words) => {
+    fill(figure, bot(pose, { size: 112, label: words, live: false }));
+    heading.textContent = words;
+    lede.hidden = true;
+  };
   const side = h("section", { class: "side stack" },
-    h("div", { class: "card" }, h("h1", { class: "display" }, "One moment."), h("p", { class: "lede" }, "You can leave this page; the work carries on.")),
+    h("div", { class: "card job-hero" }, figure, heading, lede),
     journeyCard);
   const main = h("section", { class: "main" },
     h("div", { class: "card big" }, title, message, progress, extra),
@@ -691,11 +722,13 @@ async function jobView(id) {
       const back = h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(job.proposalId ?? "")}` }, "Back to the proposal");
       if (job.state === "done") {
         title.textContent = "The draft pull request is open.";
+        ended("cheer", "Done.");
         const url = /^https:\/\/github\.com\//.test(job.prUrl ?? "") ? job.prUrl : null;
         message.textContent = `Branch ${job.branch}. Review it on GitHub, let CI run, and merge it yourself when it is right.`;
         fill(extra, h("div", { class: "row" }, url && h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub"), back));
       } else {
         title.textContent = "The pull request was not opened.";
+        ended("stopped", "Stopped.");
         fill(extra, back);
       }
       return;
@@ -707,6 +740,7 @@ async function jobView(id) {
     if (job.state === "done" && job.kind === "implement" && job.proposalId) return void (location.hash = `#/proposal/${encodeURIComponent(job.proposalId)}`);
     if (job.state === "done") return void (location.hash = "#/projects");
     title.textContent = "That did not work.";
+    ended("stopped", "Stopped.");
     fill(progress);
     fill(extra, h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back"));
   }
@@ -955,9 +989,9 @@ function boxState(box, building) {
   if (!box) return h("span", { class: "state" }, building ? "Box waiting to be built" : "No box yet: refresh to build it");
   // Built from an older DevCrew recipe: not used for tests until a refresh rebuilds it.
   if (box.state === "ready" && box.outdated) {
-    return h("span", { class: "state warn" }, building ? "Box out of date: waiting its turn to be rebuilt" : "Box out of date: DevCrew's recipe changed, refresh to rebuild it");
+    return h("span", { class: "state warn with-icon" }, icon("pkg-rebuild", { size: 26, stamp: false }), building ? "Box out of date: waiting its turn to be rebuilt" : "Box out of date: DevCrew's recipe changed, refresh to rebuild it");
   }
-  if (box.state === "ready") return h("span", { class: "state good" }, `Box ready${box.durationMs ? ` · built in ${seconds(box.durationMs)}` : ""}`);
+  if (box.state === "ready") return h("span", { class: "state good with-icon" }, icon("pkg-ready", { size: 26, stamp: false }), `Box ready${box.durationMs ? ` · built in ${seconds(box.durationMs)}` : ""}`);
   if (box.state === "building" && !box.interrupted && box.expectedMs) {
     // How long this build has run, against what a build like it took before.
     const ran = Date.now() - Date.parse(box.updatedAt);
@@ -965,7 +999,7 @@ function boxState(box, building) {
     return h("span", { class: "box-progress" }, h("span", { class: "state warn" }, label), progressBar(Math.min(0.95, ran / box.expectedMs), label));
   }
   if (box.state === "building") return h("span", { class: "state warn" }, box.interrupted ? "Box build was cut off: refresh to build it" : "Building its box… (no estimate yet: no box like it was built before)");
-  return h("span", { class: "state bad" }, "Box failed");
+  return h("span", { class: "state bad with-icon" }, icon("pkg-failed", { size: 26, stamp: false }), "Box failed");
 }
 
 /**
@@ -1005,7 +1039,7 @@ function testsRow(p) {
           h("span", {}, s.text),
           " ",
           s.services?.includes("docker")
-            ? h("span", { class: "state warn" }, "Not run in the box: its tests start their own containers")
+            ? h("span", { class: "state warn with-icon" }, icon("pkg-yours", { size: 26, stamp: false }), "Not run in the box: its tests start their own containers")
             : boxState(s.box, building),
           s.box?.state === "failed" && s.box.detail && h("details", {}, h("summary", { class: "linkbtn" }, "Why the box failed (the end of its log)"), h("pre", { class: "code" }, s.box.detail)))),
         p.found.notes.map((n) => h("li", { class: "note" }, `Left out: ${n}`))));
@@ -1065,12 +1099,11 @@ async function projectsView() {
   const path = h("input", { id: "p-path", type: "text", placeholder: "C:\\code\\my-project", autocomplete: "off" });
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
-      h("h1", { class: "display" }, "Your projects."),
-      h("p", { class: "lede" }, "DevCrew reads each project once, so reviewers can look things up.")),
-    h("div", { class: "card" },
-      h("div", { class: "rows" },
-        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Refresh after big changes"), h("br"), h("span", { class: "small muted" }, "A refresh only re-reads the files that changed. It costs nothing."))),
-        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Read-only"), h("br"), h("span", { class: "small muted" }, "Nothing in your project is ever changed."))))),
+      h("h1", { class: "display" }, "Your projects.")),
+    rules([
+      ["rule-readonly", "Read-only", "Nothing in your project is ever changed. DevCrew reads each project once, so reviewers can look things up."],
+      ["pkg-rebuild", "Refresh is free", "Refresh after big changes: a refresh only re-reads the files that changed. It costs nothing."],
+    ]),
     h("div", { class: "card" },
       h("div", { class: "field" }, h("label", { for: "p-path" }, "Add a project: its folder on this computer"), path),
       h("div", {}, h("button", { class: "btn", type: "button", disabled: Boolean(busy), onclick: () => run(() => api("/api/projects", { path: path.value })) }, "Add this project"))));
@@ -1236,12 +1269,11 @@ async function settingsView() {
 
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
-      h("h1", { class: "display" }, "Settings."),
-      h("p", { class: "lede" }, "The limits that stop DevCrew before it spends, and the keys and tokens it uses. Raise the limits to test more; reset them when you are done.")),
-    h("div", { class: "card" },
-      h("div", { class: "rows" },
-        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Saved on this computer"), h("br"), h("span", { class: "small muted" }, "In DevCrew's .env file. The command line uses them too."))),
-        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Checked before every call"), h("br"), h("span", { class: "small muted" }, "A review that could cost more than its limit is refused before anything is spent."))))),
+      h("h1", { class: "display" }, "Settings.")),
+    rules([
+      ["rule-capped", "Checked first", "The limits stop DevCrew before it spends: a review that could cost more than its limit is refused before anything is spent. Raise the limits to test more; reset them when you are done."],
+      ["rule-saved", "On this computer", "The limits, keys and tokens are saved in DevCrew's .env file. The command line uses them too."],
+    ]),
     h("button", {
       class: "btn",
       type: "button",
@@ -1459,12 +1491,8 @@ async function newChangeView() {
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
       h("h1", { class: "display" }, "Ask for a change."),
-      h("p", { class: "lede" }, "Describe what should change. DevCrew drafts a spec that says what done means; you check it before anything is written.")),
-    h("ol", { class: "steps card" },
-      h("li", { class: "on" }, h("span", { class: "n" }, "1"), h("span", {}, h("span", { class: "t" }, "Write the ticket"), h("span", { class: "d" }, "What is wrong, or what is wanted, in plain words."))),
-      h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, h("span", { class: "t" }, "Check the spec"), h("span", { class: "d" }, "The goal, the files it may touch and the checks that say it is done."))),
-      h("li", {}, h("span", { class: "n" }, "3"), h("span", {}, h("span", { class: "t" }, "Read the proposal"), h("span", { class: "d" }, "Checked against the spec and read by the three reviewers.")))),
-    h("p", { class: "note lock small muted" }, "Your project is only read. Nothing is applied for you."));
+      crewFlow(CHANGE_FLOW, "Describe what should change. DevCrew drafts a spec that says what done means; you check it before anything is written. The change is then checked against the spec and read by the three reviewers.")),
+    rules([["rule-readonly", "Read-only", "Your project is only read. Nothing is applied for you."]]));
   if (projects.length === 0) {
     return [side, h("section", { class: "main" },
       h("span", { class: "caps" }, "New change"),
@@ -1858,7 +1886,11 @@ async function planView(jobId) {
     notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the planner"), h("div", { class: "v notes" }, withCode(notes))),
     shared.length > 0 && h("div", { class: "notice" }, "Specs that allow the same file cannot both be merged cleanly: ",
       shared.map((x) => `${x.entry} (specs ${x.specs.join(", ")})`).join("; ")),
-    h("p", { class: "note small muted" }, "Each approved spec runs as its own agent, two at a time, under your per-plan limit. A spec that builds on others waits for them and starts from their proposals. Nothing is applied to your project."));
+    rules([
+      ["crew-implementer", "Two at a time", "Each approved spec runs as its own agent, two at a time. A spec that builds on others waits for them and starts from their proposals."],
+      ["rule-capped", "Within your limit", "All the specs together stay under your per-plan limit."],
+      ["rule-readonly", "Nothing applied", "Nothing is applied to your project."],
+    ]));
   return [side, h("section", { class: "main" },
     h("h2", { class: "title" }, plural(state.specs.length, "spec")),
     h("div", { class: "field" }, h("span", { class: "label" }, "The request, as received"), h("p", { class: "quote" }, state.specs[0]?.spec.ticket ?? "")),
@@ -1928,11 +1960,11 @@ async function proposalsView() {
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
       h("h1", { class: "display" }, "Proposed changes."),
-      h("p", { class: "lede" }, "DevCrew writes a change from a spec, checks it against the spec and has the three reviewers read it. Then you decide.")),
-    h("div", { class: "card" },
-      h("div", { class: "rows" },
-        h("div", {}, h("span", {}, h("span", { class: "strong" }, "Never applied for you"), h("br"), h("span", { class: "small muted" }, "Your project is only read. Each proposal is a patch you can apply yourself."))),
-        h("div", {}, h("span", {}, h("span", { class: "strong" }, "A pull request only when you say so"), h("br"), h("span", { class: "small muted" }, "A ready proposal can become a draft pull request after you type yes. DevCrew never merges."))))),
+      crewFlow(CHANGE_FLOW, "DevCrew writes a change from a spec, checks it against the spec and has the three reviewers read it. Then you decide.")),
+    rules([
+      ["rule-suggest", "Never applied", "Your project is only read. Each proposal is a patch you can apply yourself."],
+      ["rule-merge", "You merge", "A ready proposal can become a draft pull request after you type yes. DevCrew never merges."],
+    ]),
     h("a", { class: "btn primary big", href: "#/implement/new" }, "New change"));
   return [side, h("section", { class: "main" },
     h("div", { class: "row" },
@@ -1967,7 +1999,9 @@ async function proposalView(id) {
   const side = h("section", { class: "side stack wide" },
     h("div", { class: "card" },
       h("div", { class: "kicker" }, `${p.project} · into ${p.base} · ${when(p.startedAt)}`),
-      h("h1", { class: `display state-dot ${status.tone}` }, status.label + "."),
+      h("div", { class: "hero-row" },
+        bot(status.tone === "good" ? "cheer" : status.tone === "bad" ? "stopped" : "wave", { size: 76, live: false }),
+        h("h1", { class: "display" }, status.label + ".")),
       h("p", { class: "lede" }, p.headline),
       h("div", { class: "facts" },
         h("div", {}, h("div", { class: "k" }, "Cost"), h("div", { class: "v" }, money(p.costUsd))),
