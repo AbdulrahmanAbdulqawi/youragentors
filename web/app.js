@@ -224,6 +224,26 @@ function crewFlow(list, sentence) {
     h("li", {}, icon(name, { size: 46 }), h("span", { "aria-hidden": "true" }, short))));
 }
 
+/**
+ * Bars of ink on paper (the canvas's shared chart): one row per item, each bar grown in once. Widths are set through
+ * the style object: the page's policy blocks style attributes. The label says every value for screen readers.
+ */
+function barChart(rows, label) {
+  const max = Math.max(...rows.map((r) => r.value), 1);
+  return h("div", { class: "chart-bars", role: "img", "aria-label": label },
+    rows.map((r, i) => {
+      const bar = h("i", { class: `tone-${r.tone}` });
+      bar.style.width = `${Math.max(1.5, (r.value / max) * 100)}%`;
+      bar.style.animationDelay = `${0.1 + i * 0.08}s`;
+      return h("div", { class: "chart-row", "aria-hidden": "true" },
+        h("span", { class: "chart-label" }, r.label), h("span", { class: "chart-track" }, bar), h("span", { class: "chart-value" }, r.text));
+    }));
+}
+
+/** A rubber stamp on a sheet: a word in a box, tilted. The full sentence on hover and for screen readers. */
+const ledgerStamp = (tone, word, said) =>
+  h("span", { class: `ledger-stamp ${tone}`, title: said }, h("span", { "aria-hidden": "true" }, word), h("span", { class: "sr-only" }, said));
+
 const REVIEWER_ICON = { correctness: "crew-correctness", security: "crew-security", tests: "crew-tests" };
 const CHANGE_FLOW = [["crew-planner", "Spec"], ["crew-implementer", "Change"], ["crew-correctness", "Checked"], ["crew-you", "You decide"]];
 
@@ -1021,6 +1041,31 @@ function boxesProgress(found) {
   return h("div", { class: "boxes-progress" }, progressBar(done / suites.length, label), h("p", { class: "small muted" }, label));
 }
 
+/**
+ * A suite's test box as a parcel (the canvas design): its state in the icon and one word, bigger for more test files.
+ * The whole line, with the box's state, on hover and for screen readers.
+ */
+function parcel(s, building) {
+  const docker = s.services?.includes("docker");
+  const b = s.box;
+  const [name, word, tone, live] = docker ? ["pkg-yours", "run yourself", "muted"]
+    : !b ? ["pkg-rebuild", building ? "waiting" : "no box yet", "warn"]
+      : b.state === "ready" && b.outdated ? ["pkg-rebuild", "rebuild", "warn"]
+        : b.state === "ready" ? ["pkg-ready", "ready", "good"]
+          : b.state === "building" && !b.interrupted ? ["pkg-rebuild", "building", "warn", true]
+            : b.state === "building" ? ["pkg-rebuild", "cut off", "warn"]
+              : ["pkg-failed", "failed", "bad"];
+  const detail = docker ? "Not run in the box: its tests start their own containers" : boxState(b, building).textContent;
+  const said = `${s.text}. ${detail}`;
+  const size = Math.round(44 + Math.min(1, (s.testFiles ?? 0) / 300) * 32);
+  const where = s.path && s.path !== "." ? s.path.split(/[\\/]/).filter(Boolean).slice(-1)[0] : "";
+  return h("li", { class: "parcel", title: said },
+    h("span", { class: "parcel-box" }, icon(name, { size, motion: live ? "live" : "hover", stamp: false, label: said })),
+    h("strong", { "aria-hidden": "true" }, s.runner),
+    where && h("span", { class: "parcel-where", "aria-hidden": "true" }, where),
+    h("span", { class: `parcel-state ${tone}`, "aria-hidden": "true" }, word));
+}
+
 /** A project's test setup: shown, set or cleared. The command is typed by the person, never read from the project. */
 function testsRow(p) {
   const box = h("div", { class: "tests" });
@@ -1032,28 +1077,19 @@ function testsRow(p) {
   const found = () => !p.found
     ? h("p", { class: "small muted" }, "Not looked for yet: refresh the project to find its tests.")
     : h("div", { class: "found-box" },
-      h("p", { class: "small muted" }, p.found.suites.length === 0 ? "No tests found when last scanned." : "Found when last scanned:"),
       building && boxesProgress(p.found.suites),
-      (p.found.suites.length > 0 || p.found.notes.length > 0) && h("ul", { class: "found" },
-        p.found.suites.map((s) => h("li", {},
-          h("span", {}, s.text),
-          " ",
-          s.services?.includes("docker")
-            ? h("span", { class: "state warn with-icon" }, icon("pkg-yours", { size: 26, stamp: false }), "Not run in the box: its tests start their own containers")
-            : boxState(s.box, building),
-          s.box?.state === "failed" && s.box.detail && h("details", {}, h("summary", { class: "linkbtn" }, "Why the box failed (the end of its log)"), h("pre", { class: "code" }, s.box.detail)))),
-        p.found.notes.map((n) => h("li", { class: "note" }, `Left out: ${n}`))));
+      p.found.suites.length > 0 && h("ul", { class: "parcels", "aria-label": "Test boxes, one per suite: every change is tested in each" }, p.found.suites.map((s) => parcel(s, building))),
+      p.found.suites.filter((s) => s.box?.state === "failed" && s.box.detail).map((s) =>
+        h("details", {}, h("summary", { class: "linkbtn" }, `Why the ${s.runner} box failed (the end of its log)`), h("pre", { class: "code" }, s.box.detail))),
+      p.found.notes.length > 0 && h("ul", { class: "found" }, p.found.notes.map((n) => h("li", { class: "note" }, `Left out: ${n}`))));
   const show = () => fill(box,
+    p.tests
+      ? h("p", { class: "small" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image), " (your setup: it is used instead of the boxes)")
+      : found(),
     h("div", { class: "row" },
-      h("span", { class: "strong" }, "Tests"),
-      p.tests
-        ? h("span", { class: "small" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image), " (your setup: it is used instead of the boxes)")
-        : auto
-          ? h("span", { class: "small muted" }, "Found by DevCrew: every change is tested with each suite below, in its own box.")
-          : h("span", { class: "small muted" }, "Not set up: proposals for this project are not tested."),
+      !p.tests && !auto && h("span", { class: "small muted" }, p.found ? "No tests found: proposals for this project are not tested." : ""),
       h("div", { class: "spacer" }),
-      h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change" : auto ? "Use my own setup instead" : "Set up tests")),
-    found());
+      h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change my test setup" : auto ? "Use my own setup instead" : "Set up tests")));
   function edit() {
     const id = `t-${p.name}`;
     const image = h("input", { id: `${id}-image`, type: "text", spellcheck: "false", class: "mono", value: p.tests?.image ?? "", placeholder: `devcrew-test/${p.name}` });
@@ -1096,34 +1132,40 @@ async function projectsView() {
     }
   };
 
-  const path = h("input", { id: "p-path", type: "text", placeholder: "C:\\code\\my-project", autocomplete: "off" });
-  const side = h("section", { class: "side stack" },
-    h("div", { class: "card" },
-      h("h1", { class: "display" }, "Your projects.")),
-    rules([
-      ["rule-readonly", "Read-only", "Nothing in your project is ever changed. DevCrew reads each project once, so reviewers can look things up."],
-      ["pkg-rebuild", "Refresh is free", "Refresh after big changes: a refresh only re-reads the files that changed. It costs nothing."],
-    ]),
-    h("div", { class: "card" },
-      h("div", { class: "field" }, h("label", { for: "p-path" }, "Add a project: its folder on this computer"), path),
-      h("div", {}, h("button", { class: "btn", type: "button", disabled: Boolean(busy), onclick: () => run(() => api("/api/projects", { path: path.value })) }, "Add this project"))));
+  const path = h("input", { id: "p-path", type: "text", placeholder: "C:\\code\\my-project", autocomplete: "off", "aria-label": "Add a project: its folder on this computer" });
+  // Adding a folder sits beside the title, on the desk (the canvas design).
+  const add = h("form", { class: "desk-form", onsubmit: (event) => { event.preventDefault(); run(() => api("/api/projects", { path: path.value })); } },
+    path,
+    h("button", { class: "btn primary", type: "submit", disabled: Boolean(busy) }, icon("ui-add", { size: 14, tone: "current", stamp: false }), "Add"));
 
+  // How big each project is, in files read: green when it is up to date, amber when it needs a refresh.
+  const chart = projects.length > 0 && h("section", { class: "sheet", "aria-label": "Size of each project" },
+    barChart(projects.map((p) => ({ label: p.name, value: p.files, text: p.files.toLocaleString(), tone: p.state === "current" ? "green" : "amber" })),
+      `Files read: ${projects.map((p) => `${p.name} ${p.files.toLocaleString()}`).join(", ")}`),
+    h("div", { class: "chart-foot" }, "files read"));
+
+  const STAMP = { current: ["good", "Ready"], stale: ["warn", "Refresh"], missing: ["bad", "Missing"] };
   const cards = projects.map((p) => {
-    const state = p.state === "current"
-      ? h("span", { class: "state good" }, `Up to date · refreshed ${when(p.refreshedAt)}`)
-      : p.state === "stale"
-        ? h("span", { class: "state warn" }, `May be out of date · refreshed ${when(p.refreshedAt)}`)
-        : h("span", { class: "state bad" }, "The folder cannot be found");
-    return h("article", { class: "card project" },
-      h("div", { class: "row" },
-        h("div", { class: "grow" }, h("h2", {}, p.name), state),
-        h("div", { class: "spacer" }),
-        h("button", { class: "btn", type: "button", disabled: Boolean(busy) || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) }, "Refresh"),
-        h("a", { class: "btn primary", href: "#/review" }, "Review a change")),
-      h("div", { class: "facts" },
-        h("div", {}, h("div", { class: "k" }, "Files read"), h("div", { class: "v" }, p.files.toLocaleString())),
-        h("div", {}, h("div", { class: "k" }, "Reviews so far"), h("div", { class: "v" }, String(p.reviews)))),
+    const [tone, word] = STAMP[p.state] ?? STAMP.missing;
+    const said = p.state === "current" ? `Up to date · refreshed ${when(p.refreshedAt)}`
+      : p.state === "stale" ? `May be out of date · refreshed ${when(p.refreshedAt)}` : "The folder cannot be found";
+    const suites = p.found?.suites.length ?? 0;
+    // One dot per review, like ticks in a ledger (at most 60; the number says the rest).
+    const dots = Math.min(p.reviews, 60);
+    return h("article", { class: "sheet project-sheet", "aria-label": p.name },
+      h("div", { class: "row between" }, h("h2", { class: "project-name" }, p.name), ledgerStamp(tone, word, said)),
+      h("hr", { class: "tear" }),
+      h("div", { class: "project-stats" },
+        h("div", {},
+          h("span", { class: "stat" }, h("strong", {}, String(p.reviews)), h("span", {}, p.reviews === 1 ? "review" : "reviews")),
+          dots > 0 && h("span", { class: "dots", "aria-hidden": "true" }, Array.from({ length: dots }, () => h("i", {})))),
+        h("div", {},
+          h("span", { class: "stat" }, h("strong", {}, String(suites)), h("span", {}, suites === 1 ? "test box" : "test boxes")))),
       testsRow(p),
+      h("div", { class: "row project-actions" },
+        h("button", { class: `btn${p.state === "stale" ? " primary" : ""}`, type: "button", disabled: Boolean(busy) || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) },
+          icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Refresh"),
+        h("a", { class: "btn dashed", href: "#/review" }, icon("station-review", { size: 14, tone: "current", stamp: false }), "Review a change")),
       h("div", { class: "kicker" }, p.root));
   });
 
@@ -1134,10 +1176,16 @@ async function projectsView() {
       if (location.hash === "#/projects" && !document.getElementById("p-path")?.value) route();
     }, 15000);
   }
-  return [side, h("section", { class: "main" },
+  return [h("section", { class: "page" },
+    h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "Projects"), add),
+    rules([
+      ["rule-readonly", "Read-only", "Nothing in your project is ever changed. DevCrew reads each project once, so reviewers can look things up."],
+      ["pkg-rebuild", "Refresh is free", "Refresh after big changes: a refresh only re-reads the files that changed. It costs nothing."],
+    ]),
     busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, `DevCrew is busy with ${busy.project}. See progress.`)),
     error,
-    cards.length > 0 ? cards : h("div", { class: "card" }, h("p", { class: "body" }, "No projects yet. Add one on the left.")))];
+    chart,
+    cards.length > 0 ? h("div", { class: "sheet-grid" }, cards) : h("div", { class: "sheet" }, h("p", { class: "body" }, "No projects yet. Add one above.")))];
 }
 
 // ---------------------------------------------------------------- history

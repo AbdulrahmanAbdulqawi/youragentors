@@ -50,7 +50,7 @@
   --mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 }
 /* The paper: every card, list and form, and the page's main column. Ink on paper, the action in bottle green. */
-:where(.main, .side:not(.stack), .side.stack > :not(.note, .btn)) {
+:where(.main, .side:not(.stack), .side.stack > :not(.note, .btn), .sheet) {
   --panel: #fbfaf4;
   --raised: #fbfaf4;
   --sunk: #f3f1e8;
@@ -90,7 +90,7 @@
 /* Dark, twice: once when chosen with the switch, once when the computer asks and nothing was chosen.
    The desk goes deeper and the paper becomes the panel green, so ink turns light everywhere. */
 :root[data-theme="dark"],
-:root[data-theme="dark"] :is(.main, .side:not(.stack), .side.stack > :not(.note, .btn)) {
+:root[data-theme="dark"] :is(.main, .side:not(.stack), .side.stack > :not(.note, .btn), .sheet) {
   color-scheme: dark;
   --panel: #1f3b36;
   --raised: #24443e;
@@ -129,7 +129,7 @@
 :root[data-theme="dark"] { --bg: #142a26; --dots: #18302b; --header-bg: #10221f; --sheet-shadow: 0 18px 40px rgba(0, 0, 0, 0.4); }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]),
-  :root:not([data-theme="light"]) :is(.main, .side:not(.stack), .side.stack > :not(.note, .btn)) {
+  :root:not([data-theme="light"]) :is(.main, .side:not(.stack), .side.stack > :not(.note, .btn), .sheet) {
     color-scheme: dark;
     --panel: #1f3b36;
     --raised: #24443e;
@@ -925,3 +925,61 @@ details:not([open]) > .chapter-head .chapter-title { font-weight: 500; color: va
 .job-bot { margin: -4px 0 2px -6px; }
 .hero-row { display: flex; align-items: center; gap: 12px; }
 .hero-row .bot-figure { margin: -6px 0 -6px -8px; }
+
+/* ---------------------------------------------------------------- Ledger pages (the canvas designs, 2026-11-22) */
+/* A page laid straight on the desk: a big title, then sheets of paper with square corners, like receipts. */
+.page { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
+.page-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px 24px; }
+.page-title { font-size: 44px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; }
+.page > .rules.note { padding: 0; }
+.desk-form { display: flex; gap: 8px; flex: 0 1 520px; min-width: 0; }
+.desk-form input {
+  flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 14px;
+  border: 1px solid var(--line-3); border-radius: 8px; background: var(--field); color: var(--text); font: 400 14px var(--mono);
+}
+.desk-form input::placeholder { color: var(--faint); }
+.sheet { min-width: 0; padding: 24px 28px; border-radius: 3px; background: var(--panel); box-shadow: var(--sheet-shadow); display: flex; flex-direction: column; gap: 16px; }
+.sheet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 540px), 1fr)); gap: 24px; align-items: start; }
+hr.tear { width: 100%; margin: 0; border: 0; border-top: 2px dashed var(--line-3); }
+/* A rubber stamp: a word in a box, inked and tilted. */
+.ledger-stamp { flex: none; display: inline-flex; padding: 5px 12px; border: 2px solid currentColor; border-radius: 4px; font: 700 13px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; transform: rotate(-4deg); cursor: help; }
+.btn.dashed { border-style: dashed; border-width: 2px; }
+.btn .icon { margin-left: -2px; }
+
+/* Projects: the name in mono, the stamp, a dot per review, the suites as parcels. */
+.project-sheet { gap: 18px; }
+.project-name { font: 700 26px var(--mono); overflow-wrap: anywhere; }
+.project-stats { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.project-stats > div { display: flex; flex-direction: column; gap: 8px; }
+.stat { display: flex; align-items: baseline; gap: 8px; }
+.stat strong { font: 700 28px var(--mono); }
+.stat span { font-size: 13px; color: var(--muted); }
+.dots { display: flex; flex-wrap: wrap; gap: 4px; max-width: 240px; }
+.dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--strong); }
+.project-sheet .tests { padding-top: 0; border-top: 0; }
+.parcels { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 14px; }
+.parcel { width: 104px; display: flex; flex-direction: column; align-items: center; gap: 3px; text-align: center; cursor: help; }
+.parcel-box { height: 78px; display: flex; align-items: flex-end; }
+.parcel strong { font-size: 13px; font-weight: 600; }
+.parcel-where { max-width: 100%; font: 400 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.parcel-state { font: 500 12px var(--mono); }
+.parcel-state.muted { color: var(--muted); }
+
+/* Charts: bars of ink on paper, each grown in once. */
+.chart-bars { display: flex; flex-direction: column; gap: 12px; font-family: var(--mono); }
+.chart-row { display: grid; grid-template-columns: minmax(70px, 150px) minmax(0, 1fr) 72px; align-items: center; gap: 12px; }
+.chart-label { font-size: 14px; overflow-wrap: anywhere; }
+.chart-track { display: block; height: 26px; }
+.chart-track i { display: block; height: 100%; background: var(--strong); transform-origin: left; animation: grow-x 0.6s cubic-bezier(0.3, 0, 0.2, 1) both; }
+.chart-track i.tone-amber { background: var(--warn); }
+.chart-track i.tone-grey { background: var(--line-3); }
+.chart-value { text-align: right; font-size: 14px; font-weight: 500; }
+.chart-foot { align-self: flex-end; font: 12px var(--mono); color: var(--muted); }
+@keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@media (prefers-reduced-motion: reduce) { .chart-track i { animation: none; } }
+@media (max-width: 720px) {
+  .page-title { font-size: 34px; }
+  .sheet { padding: 20px; }
+  .chart-row { grid-template-columns: 70px minmax(0, 1fr) 56px; gap: 8px; }
+}
+.found-box:empty { display: none; }
