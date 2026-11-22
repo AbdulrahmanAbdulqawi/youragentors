@@ -707,13 +707,81 @@ code.inline.cmd { display: block; padding: 10px 12px; border: 1px solid var(--li
 @media (max-width: 720px) { .setting-input.key { flex: 1 1 100%; } }
 
 /* What a running job is doing, as it goes (job page): stages and tool calls, newest last. */
+/* Chapters (one per stage, per spec), each with its looks and edits on a rail; what changed files stands out. */
 .activity-card { gap: 12px; }
-.activity { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; font-size: 13px; }
-.activity li { display: flex; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line-2); min-width: 0; }
-.activity li:first-child { border-top: 0; }
-.activity .at { flex: 0 0 auto; font-family: var(--mono); font-size: 12px; color: var(--faint); min-width: 40px; }
-.activity .what { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
-.activity li.stage .what { color: var(--text); font-weight: 600; }
+.activity { list-style: none; margin: 0; padding: 0 4px 0 0; max-height: 520px; overflow-y: auto; font-size: 13px; line-height: 1.45; }
+.activity ol { list-style: none; margin: 0; padding: 0; }
+.activity .at { flex: none; width: 40px; font-family: var(--mono); font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+.activity-filter { display: flex; flex-wrap: wrap; gap: 6px; }
+.activity-filter:empty { display: none; }
+.chip-btn {
+  display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--text-2);
+  font: 500 13px var(--sans); cursor: pointer;
+}
+.chip-btn:hover { border-color: var(--line-3); }
+.chip-btn[aria-pressed="true"] { background: var(--strong); border-color: var(--strong); color: var(--panel); }
+.chip-state { font-size: 12px; font-weight: 400; color: var(--faint); }
+.chip-btn[aria-pressed="true"] .chip-state { color: inherit; opacity: 0.7; }
+.chip-state.done { color: var(--good); }
+.chip-state.stopped { color: var(--bad); }
+
+.chapter { border-top: 1px solid var(--line-2); }
+.chapter:first-child { border-top: 0; }
+.chapter-head { display: flex; align-items: baseline; gap: 10px; padding: 9px 0; min-width: 0; }
+summary.chapter-head { cursor: pointer; list-style: none; border-radius: 6px; }
+summary.chapter-head::-webkit-details-marker { display: none; }
+summary.chapter-head:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.chapter-head .mark { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line-3); transform: translateY(-1px); }
+.chapter-title { min-width: 0; flex: 1; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.chapter-counts { flex: none; margin-left: auto; color: var(--faint); font-size: 12px; }
+details:not([open]) > .chapter-head .chapter-title { font-weight: 500; color: var(--text-2); }
+/* What a step came to: under its title, in from the mark and the time. */
+.chapter-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.chapter-main .chapter-title { flex: none; }
+.chapter-notes { display: flex; flex-direction: column; gap: 2px; color: var(--text-2); font-weight: 400; }
+.chapter-notes .note { overflow-wrap: anywhere; }
+.chapter.milestone .chapter-title { white-space: pre-line; }
+.agent-chip { flex: none; padding: 1px 7px; border-radius: 6px; background: var(--chip); color: var(--text-2); font: 500 12px var(--mono); }
+
+/* The step it is on now: the one place the accent is used. */
+.chapter.now > .chapter-head .mark,
+.chapter.now > details > .chapter-head .mark { background: var(--accent); box-shadow: 0 0 0 3px var(--soft), 0 0 0 4px var(--soft-line); }
+.chapter.milestone .chapter-title { font-weight: 500; color: var(--text-2); }
+.chapter.milestone.good .mark { background: var(--good); }
+.chapter.milestone.good .chapter-title { color: var(--good); }
+.chapter.milestone.bad .mark { background: var(--bad); border-radius: 2px; }
+.chapter.milestone.bad .chapter-title { color: var(--bad); }
+
+/* The looks and edits: a rail from the chapter's mark, the action first, then the file. */
+.activity .trail { margin: -2px 0 10px 3px; padding-left: 15px; border-left: 1px solid var(--line); }
+.trail-step { display: grid; grid-template-columns: 40px 64px minmax(0, 1fr); gap: 2px 10px; padding: 3px 8px 3px 0; position: relative; }
+.trail-step .verb { color: var(--faint); }
+.trail-step .what { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.trail-step .dir { color: var(--faint); font-size: 12px; }
+.trail-step .file { color: var(--text-2); }
+.trail-step .pattern { color: var(--text-2); font-family: var(--mono); font-size: 12px; }
+.trail-step .detail { margin-left: 8px; color: var(--faint); font-size: 12px; white-space: nowrap; }
+/* What it changed, said loudest: a bar on the rail and a tint. Outside the spec in amber, refused in red. */
+.trail-step.edit, .trail-step.outside, .trail-step.refused { margin: 2px 0; border-radius: 0 6px 6px 0; }
+.trail-step.edit { background: var(--good-bg); }
+.trail-step.edit::before, .trail-step.outside::before, .trail-step.refused::before { content: ""; position: absolute; left: -17px; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--good); }
+.trail-step.edit .verb, .trail-step.edit .file { color: var(--good); font-weight: 600; }
+.trail-step.outside { background: var(--warn-bg); }
+.trail-step.outside::before { background: var(--warn); }
+.trail-step.outside .verb, .trail-step.outside .file, .trail-step.outside .detail { color: var(--warn); }
+.trail-step.outside .verb, .trail-step.outside .file { font-weight: 600; }
+.trail-step.refused { background: var(--bad-bg); }
+.trail-step.refused::before { background: var(--bad); }
+.trail-step.refused .verb, .trail-step.refused .detail { color: var(--bad); }
+.trail-step.refused .detail { white-space: normal; }
+@media (max-width: 560px) {
+  .trail-step { grid-template-columns: 40px minmax(0, 1fr); }
+  .trail-step .verb { grid-column: 2; }
+  .trail-step .what { grid-column: 2; }
+  .chapter-counts { display: none; }
+}
 
 /* Where a job is in the whole journey: a vertical timeline beside the progress bar. */
 .timeline { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; }

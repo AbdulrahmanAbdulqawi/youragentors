@@ -476,6 +476,83 @@ const sinceStart = (startedAt, at) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
+/**
+ * One look or edit, from its plain-words line (src/activity.ts): the verb, what it touched, and what came back, so the
+ * page can put the action first. Kinds: look, edit, outside (an edit outside the spec), refused. Anything else stays plain.
+ * Paths and patterns came from the model and the project: text only, never markup.
+ */
+function describeStep(text) {
+  let m;
+  if ((m = /^Read (.+?)(?: \(lines (.+)\))?$/.exec(text))) return { kind: "look", verb: "Read", path: m[1], detail: m[2] ? `lines ${m[2]}` : "" };
+  if ((m = /^Could not read (.+)$/.exec(text))) return { kind: "refused", verb: "Could not read", path: m[1], detail: "" };
+  if ((m = /^Searched the code for “(.*)”(?: in (.+?))?: (.+)$/.exec(text))) {
+    return { kind: "look", verb: "Searched", quote: m[1], path: m[2] ?? "", detail: m[3].replace(/ matching lines?$/, (s) => (s.includes("lines") ? " matches" : " match")) };
+  }
+  if ((m = /^Searched the project index for “(.*)”$/.exec(text))) return { kind: "look", verb: "Searched", quote: m[1], path: "", detail: "project index" };
+  if ((m = /^Looked inside (.+)$/.exec(text))) return { kind: "look", verb: "Opened", path: m[1], detail: "folder" };
+  if ((m = /^(Changed|Created) (.+?)( \(outside the spec: it will need your OK\))?$/.exec(text))) {
+    return { kind: m[3] ? "outside" : "edit", verb: m[1], path: m[2], detail: m[3] ? "outside the spec: needs your OK" : "" };
+  }
+  if ((m = /^Refused (?:a new file|a change to) (.+?): (.+)$/.exec(text))) return { kind: "refused", verb: "Refused", path: m[1], detail: m[2] };
+  return null;
+}
+
+/** A path with its folder quiet and its file name plain: "ReelHub.Tests/Integration/" + "MetaWebhookTests.cs". */
+function pathParts(p) {
+  const at = p.lastIndexOf("/");
+  return at < 0 ? h("span", { class: "file" }, p) : [h("span", { class: "dir" }, p.slice(0, at + 1)), h("span", { class: "file" }, p.slice(at + 1))];
+}
+
+/**
+ * The activity as chapters: each stage starts one (per spec in a plan run, so two specs at once do not mix), and the
+ * looks and edits after it go under it. The plan runner's own lines (started, built on, done, stopped) are milestones.
+ */
+function activityChapters(lines) {
+  const chapters = [];
+  const latest = new Map();
+  for (const line of lines) {
+    // An error can run over several lines (git's own message): [\s\S], not ".".
+    const run = /^(START|STACK|DONE|SKIPPED|ERROR) (spec-\d+(?:\.json)?): ([\s\S]*)$/.exec(line.text);
+    if (run) {
+      const agent = run[2].replace(/\.json$/, "");
+      // Built on others: said on its "Started" line, not as a line of its own.
+      const started = chapters.findLast((c) => c.agent === agent && c.milestone === "START");
+      if (run[1] === "STACK" && started) {
+        started.title += `, built ${run[3].replace(/, ([^,]*)$/, " and $1")}`;
+        continue;
+      }
+      const text = run[1] === "START" ? `Started, with up to ${run[3].replace(/^up to /, "")}`
+        : run[1] === "STACK" ? `Built ${run[3]}` : run[1] === "ERROR" ? `Stopped: ${run[3]}` : run[3];
+      chapters.push({ agent, at: line.at, title: text, milestone: run[1], steps: [] });
+      latest.delete(agent);
+      continue;
+    }
+    const own = /^(spec-\d+(?:\.json)?): (.*)$/.exec(line.text);
+    const agent = own ? own[1].replace(/\.json$/, "") : "";
+    const text = own ? own[2] : line.text;
+    if (line.stage || !latest.has(agent)) {
+      const chapter = { agent, at: line.at, title: text, steps: [] };
+      chapters.push(chapter);
+      latest.set(agent, chapter);
+      if (line.stage) continue;
+    }
+    latest.get(agent).steps.push({ at: line.at, text, step: describeStep(text) });
+  }
+  return chapters;
+}
+
+/** A folded chapter in a few words: "14 reads and searches, 3 changes". */
+function chapterCounts(steps) {
+  const looks = steps.filter((s) => s.step?.kind === "look").length;
+  const edits = steps.filter((s) => s.step && (s.step.kind === "edit" || s.step.kind === "outside")).length;
+  const refused = steps.filter((s) => s.step?.kind === "refused").length;
+  return [
+    looks && `${looks} ${looks === 1 ? "look" : "looks"}`,
+    edits && `${edits} ${edits === 1 ? "change" : "changes"}`,
+    refused && `${refused} refused`,
+  ].filter(Boolean).join(", ");
+}
+
 async function jobView(id) {
   const message = h("p", { class: "body" }, "");
   const title = h("h2", { class: "title" }, "Working…");
@@ -483,12 +560,18 @@ async function jobView(id) {
   const progress = h("div", { class: "progress-block" }, progressBar(null, "In progress"));
   // What it is doing, as it goes: each stage and each look or edit, newest last.
   const spentLine = h("span", { class: "mono" }, "");
+  const filters = h("div", { class: "activity-filter", role: "group", "aria-label": "Show the work of" });
   const activity = h("ol", { class: "activity", "aria-live": "polite", "aria-label": "What it is doing" });
   const activityCard = h("div", { class: "card activity-card", hidden: true },
     h("div", { class: "row between" }, h("div", { class: "caps" }, "What it is doing"), spentLine),
+    filters,
     activity);
-  let shown = 0;
+  // What the person chose: one spec to follow ("" for all), and chapters they opened or folded themselves.
+  let only = "";
+  const opened = new Map();
+  let lastJob;
   const showActivity = (job) => {
+    lastJob = job;
     const lines = job.activity ?? [];
     if (typeof job.spentSoFarUsd === "number") spentLine.textContent = `${money(job.spentSoFarUsd)} so far`;
     if (lines.length === 0) {
@@ -496,27 +579,79 @@ async function jobView(id) {
       // Only for a model's work: a scan has no steps to show, and nothing is "thinking".
       if (job.state !== "running" || !["spec", "plan", "implement", "plan-run"].includes(job.kind)) return;
       activityCard.hidden = false;
-      fill(activity, h("li", {},
-        h("span", { class: "at" }, sinceStart(job.startedAt, new Date().toISOString())),
-        h("span", { class: "what muted" }, "Thinking before its first step…")));
+      fill(activity, h("li", { class: "chapter now" },
+        h("div", { class: "chapter-head" },
+          h("span", { class: "mark", "aria-hidden": "true" }),
+          h("span", { class: "at" }, sinceStart(job.startedAt, new Date().toISOString())),
+          h("span", { class: "chapter-title muted" }, "Thinking before its first step…"))));
       return;
     }
     activityCard.hidden = false;
-    // The "thinking" line goes once real lines arrive.
-    if (shown === 0) activity.replaceChildren();
-    // The server keeps the last lines only: when it has dropped some, start the list again.
-    if (lines.length < shown || activity.children.length > lines.length) {
-      activity.replaceChildren();
-      shown = 0;
+    const chapters = activityChapters(lines);
+    const agents = [...new Set(chapters.map((c) => c.agent).filter(Boolean))];
+    // Follow one spec: only when several are in the job.
+    const state = new Map(chapters.filter((c) => c.milestone).map((c) => [c.agent, c.milestone]));
+    fill(filters, agents.length > 1 && [
+      h("button", { type: "button", class: "chip-btn", "aria-pressed": String(only === ""), onclick: () => ((only = ""), showActivity(lastJob)) }, "All"),
+      agents.map((a) => h("button", { type: "button", class: "chip-btn", "aria-pressed": String(only === a), onclick: () => ((only = a), showActivity(lastJob)) },
+        a, h("span", { class: `chip-state ${state.get(a) === "DONE" ? "done" : state.get(a) === "ERROR" || state.get(a) === "SKIPPED" ? "stopped" : "working"}` },
+          state.get(a) === "DONE" ? "done" : state.get(a) === "ERROR" ? "stopped" : state.get(a) === "SKIPPED" ? "skipped" : "working"))),
+    ]);
+    const shownChapters = chapters.filter((c) => !only || c.agent === only);
+    // The chapter each spec is on now: open unless the person folded it. Earlier ones fold unless opened.
+    const current = new Set();
+    if (job.state === "running") {
+      for (const a of new Set(shownChapters.map((c) => c.agent))) {
+        const last = [...shownChapters].reverse().find((c) => c.agent === a && !c.milestone);
+        if (last && !["DONE", "ERROR", "SKIPPED"].includes(state.get(a))) current.add(last);
+      }
     }
     const atBottom = activity.scrollHeight - activity.scrollTop - activity.clientHeight < 40;
-    for (const line of lines.slice(shown)) {
-      activity.append(h("li", { class: line.stage ? "stage" : "" },
-        h("span", { class: "at" }, sinceStart(job.startedAt, line.at)),
-        h("span", { class: "what" }, line.text)));
-    }
-    shown = lines.length;
-    if (atBottom) activity.scrollTop = activity.scrollHeight;
+    const keptScroll = activity.scrollTop;
+    // Drawn again on every poll: the heading that had keyboard focus gets it back.
+    const focusedKey = activity.contains(document.activeElement) ? document.activeElement.closest("[data-key]")?.dataset.key : undefined;
+    fill(activity, shownChapters.map((c) => {
+      const key = `${c.agent}|${c.at}|${c.title}`;
+      // What a step came to ("Code checks: 4 of 4 passed.", "The review is done: …"): under its title, never folded.
+      const notes = c.steps.filter((s) => !s.step);
+      const tools = c.steps.filter((s) => s.step);
+      const head = [
+        h("span", { class: "mark", "aria-hidden": "true" }),
+        h("span", { class: "at" }, sinceStart(job.startedAt, c.at)),
+        c.agent && agents.length > 1 && !only && h("span", { class: "agent-chip" }, c.agent),
+        h("span", { class: "chapter-main" },
+          h("span", { class: "chapter-title" }, c.title),
+          notes.length > 0 && h("span", { class: "chapter-notes" }, notes.map((s) => h("span", { class: "note" }, s.text)))),
+      ];
+      if (c.milestone) {
+        const tone = c.milestone === "DONE" ? "good" : c.milestone === "ERROR" || c.milestone === "SKIPPED" ? "bad" : "";
+        return h("li", { class: `chapter milestone ${tone}` }, h("div", { class: "chapter-head" }, head));
+      }
+      const isNow = current.has(c);
+      const open = opened.has(key) ? opened.get(key) : isNow;
+      const counts = chapterCounts(tools);
+      if (tools.length === 0) return h("li", { class: `chapter${isNow ? " now" : ""}` }, h("div", { class: "chapter-head" }, head));
+      // Opened or folded by the person (a click, or Enter or Space on the heading): kept across redraws.
+      const toggle = (event) => {
+        event.preventDefault();
+        opened.set(key, !open);
+        showActivity(lastJob);
+      };
+      const details = h("details", { open, "data-key": key },
+        h("summary", { class: "chapter-head", onclick: toggle }, head, !open && counts && h("span", { class: "chapter-counts" }, counts)),
+        h("ol", { class: "trail" }, tools.map((s) =>
+          h("li", { class: `trail-step ${s.step.kind}` },
+            h("span", { class: "at" }, sinceStart(job.startedAt, s.at)),
+            h("span", { class: "verb" }, s.step.verb),
+            h("span", { class: "what" },
+              s.step.quote !== undefined && h("span", { class: "pattern" }, `“${s.step.quote}”`),
+              s.step.quote !== undefined && s.step.path && h("span", { class: "dir" }, " in "),
+              s.step.path && pathParts(s.step.path),
+              s.step.detail && h("span", { class: "detail" }, s.step.detail))))));
+      return h("li", { class: `chapter${isNow ? " now" : ""}` }, details);
+    }));
+    activity.scrollTop = atBottom ? activity.scrollHeight : keptScroll;
+    if (focusedKey !== undefined) activity.querySelector(`[data-key="${CSS.escape(focusedKey)}"] > summary`)?.focus();
   };
   // Beside the bar: where this job is in the whole journey, from the ticket to the proposal.
   const journeyCard = h("div", { class: "card", hidden: true });
