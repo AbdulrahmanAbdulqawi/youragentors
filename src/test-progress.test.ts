@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countsFromOutput, failuresFromOutput, followOutput, lastLine, type LiveRun, MAX_FAILURES, reportDetails } from "./test-progress.ts";
+import { buildErrors, countsFromOutput, failuresFromOutput, followOutput, lastLine, type LiveRun, MAX_FAILURES, reportDetails } from "./test-progress.ts";
 
 test("counts are read from each test tool's own output, the latest line winning", () => {
   // Karma redraws its progress line with terminal codes.
@@ -94,4 +94,30 @@ test("a run is followed as its output comes: counts, failing names and its last 
   assert.deepEqual(run.counts, { passed: 10, failed: 1, skipped: 0, total: 691 });
   assert.deepEqual(run.failures.map((f) => f.name), ["Cart totals"]);
   assert.equal(lastLine("a\n\n  b  \n\x1b[2K\n"), "b");
+});
+
+test("errors that stop the code building are found, once each, and listed first as failures", () => {
+  // The real Karma output of ReelHub's spec 2 (2026-11-22): one type error, and no test ran.
+  const karma = [
+    "- Generating browser application bundles (phase: setup)...",
+    "\x1b[91mError: src/app/features/settings/settings.component.ts:1132:33 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'.\x1b[0m",
+    "",
+    "1132         this.toastService.error(this.whatsAppError);",
+    "22 11 2026 20:59:13.608:ERROR [karma-server]: Error: Found 1 load error",
+    "Error: src/app/features/settings/settings.component.ts:1132:33 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'.",
+  ].join("\n");
+  assert.deepEqual(buildErrors(karma), [
+    "src/app/features/settings/settings.component.ts:1132:33 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'.",
+  ]);
+  const [first] = failuresFromOutput(karma);
+  assert.deepEqual(first, {
+    name: "Build error in src/app/features/settings/settings.component.ts:1132:33",
+    message: "src/app/features/settings/settings.component.ts:1132:33 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'.",
+  });
+  // C# and Dart too; warnings are not errors.
+  assert.deepEqual(
+    buildErrors("/work/Shop/Cart.cs(12,5): error CS0103: The name 'x' does not exist [/work/Shop/Shop.csproj]\n/work/Shop/Cart.cs(3,1): warning CS0618: old\nlib/cart.dart:4:7: Error: Undefined name 'y'."),
+    ["/work/Shop/Cart.cs(12,5): error CS0103: The name 'x' does not exist", "lib/cart.dart:4:7: Error: Undefined name 'y'."],
+  );
+  assert.deepEqual(buildErrors("All 12 tests passed"), []);
 });

@@ -107,10 +107,16 @@ export async function fileList(repoRoot: string, baseCommit: string): Promise<st
 export interface RoundFeedback {
   /** Every file the proposal changes, as it now stands after the earlier rounds. */
   current: ReadonlyMap<string, string>;
+  /**
+   * For a changed file over FEEDBACK_FULL_FILE_BYTES: only its changed parts, as a diff against the base, shown in
+   * place of the whole file (read_file shows the whole file as it now stands). A big file pasted whole made a fix
+   * round's first turn look dearer than the round could spend, so the round was refused (ReelHub, 2026-11-22).
+   */
+  excerpts?: ReadonlyMap<string, string>;
   /** The code checks that failed. */
   checks: Array<{ id: string; file: string; must: string; pattern: string; why: string; reason?: string }>;
-  /** The project's tests, when they failed because of the proposal. */
-  tests?: { verdict: string; summary: string; failing: string[]; outputTail: string };
+  /** The project's tests, when they failed because of the proposal; build errors first, when the code did not build. */
+  tests?: { verdict: string; summary: string; failing: string[]; outputTail: string; errors?: string[] };
   /** Review findings, most severe first; at most FEEDBACK_FINDINGS. */
   review: Array<{ severity: string; file: string; line: number; title: string; explanation: string; suggestion: string }>;
 }
@@ -119,6 +125,22 @@ export interface RoundFeedback {
 export const FEEDBACK_FINDINGS = 8;
 /** The most bytes of test output a feedback round is given. */
 export const FEEDBACK_OUTPUT_BYTES = 4000;
+/** A changed file bigger than this is shown to a feedback round as its changed parts only. */
+export const FEEDBACK_FULL_FILE_BYTES = 16_000;
+
+/**
+ * Each changed file's part of a unified diff, by path ("diff --git a/x b/x" up to the next file). Used to show a
+ * feedback round only the changed parts of a big file.
+ */
+export function diffByFile(patch: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const parts = patch.replace(/\r\n/g, "\n").split(/^(?=diff --git )/m);
+  for (const part of parts) {
+    const m = /^diff --git a\/(.+?) b\/(.+?)\n/.exec(part);
+    if (m) out.set(m[2]!, part.trimEnd());
+  }
+  return out;
+}
 
 /** The feedback as text for the fenced block. */
 function feedbackText(feedback: RoundFeedback): string {
@@ -135,6 +157,9 @@ function feedbackText(feedback: RoundFeedback): string {
     const t = feedback.tests;
     parts.push(
       `The project's tests: ${t.verdict}. ${t.summary}` +
+        (t.errors && t.errors.length > 0
+          ? `\nThe code does not build with the proposal, so no test could run. Fix these first:\n${t.errors.map((e) => `- ${e}`).join("\n")}`
+          : "") +
         (t.failing.length > 0 ? `\nFailing with the proposal:\n${t.failing.map((n) => `- ${n}`).join("\n")}` : "") +
         (t.outputTail ? `\nThe end of the test output:\n${t.outputTail.slice(-FEEDBACK_OUTPUT_BYTES)}` : ""),
     );
@@ -248,7 +273,14 @@ ${editsPart}`;
     ? `
 The proposal so far, as it now stands:
 
-${[...feedback.current].map(([p, text]) => `<${proposalTag} path=${JSON.stringify(p)}>\n${text.replace(/\r\n/g, "\n")}\n</${proposalTag}>`).join("\n\n")}
+${[...feedback.current]
+  .map(([p, text]) => {
+    const excerpt = feedback.excerpts?.get(p);
+    return excerpt !== undefined
+      ? `<${proposalTag} path=${JSON.stringify(p)} shown="changed parts only, as a diff against the base; read_file shows the whole file as it now stands">\n${excerpt}\n</${proposalTag}>`
+      : `<${proposalTag} path=${JSON.stringify(p)}>\n${text.replace(/\r\n/g, "\n")}\n</${proposalTag}>`;
+  })
+  .join("\n\n")}
 
 What DevCrew found in it:
 

@@ -170,11 +170,36 @@ export function countsFromOutput(output: string): TestCounts {
   return {};
 }
 
+/** Most build errors kept from one output. */
+export const MAX_BUILD_ERRORS = 10;
+
+/**
+ * Errors that stop the code from building, so no test can run: TypeScript's "error TS2345", C#'s "error CS0103",
+ * Dart's "file.dart:12:5: Error:". Each once, as the tool printed it, cut short. Found on ReelHub's spec 2
+ * (2026-11-22): one type error stopped all 691 Angular tests, and it sat in the middle of 8 KB of build log.
+ */
+export function buildErrors(output: string): string[] {
+  const out: string[] = [];
+  for (const raw of plain(output).replace(/\r/g, "").split("\n")) {
+    const line = raw.trim().replace(/^Error:\s+/, "");
+    if (!/\berror (TS|CS)\d{3,5}\b|\.dart:\d+:\d+: Error:/.test(line)) continue;
+    const text = cut(line.replace(/\s*\[[^\]]*\.(cs|fs|vb)proj\]$/, ""), 300);
+    if (!out.includes(text)) out.push(text);
+    if (out.length >= MAX_BUILD_ERRORS) break;
+  }
+  return out;
+}
+
 /** Failing tests named in a test tool's output, with the lines after each: for tools that wrote no report (Karma). */
 export function failuresFromOutput(output: string): TestFailure[] {
   const lines = plain(output).replace(/\r/g, "").split("\n");
   const failures: TestFailure[] = [];
   const seen = new Set<string>();
+  // A build error first: until it is fixed, no test runs at all.
+  for (const error of buildErrors(output)) {
+    const where = /([\w./\\-]+\.(?:ts|tsx|cs|dart):\d+(?::\d+)?)/.exec(error)?.[1];
+    failures.push({ name: `Build error${where ? ` in ${where}` : ""}`, message: error });
+  }
   for (let i = 0; i < lines.length && failures.length < MAX_FAILURES; i++) {
     const line = lines[i]!;
     // Karma: "Chrome Headless 156.0.0.0 (Linux 0.0.0) InboxComponent shows the platform FAILED"

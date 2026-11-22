@@ -20,8 +20,10 @@ import type { OnActivity } from "./activity.ts";
 import { findTools } from "./find-tools.ts";
 import type { Embedder } from "./embed.ts";
 import {
+  diffByFile,
   fileList,
   FEEDBACK_FINDINGS,
+  FEEDBACK_FULL_FILE_BYTES,
   IMPLEMENTER_TOOL_BYTES,
   type ImplementerResult,
   prepareFeedbackRound,
@@ -35,7 +37,7 @@ import { priceFor } from "./pricing.ts";
 import type { TestSuiteSetup } from "./project-tests.ts";
 import { ProposalError, withProposal } from "./proposal.ts";
 import type { SandboxRequest, SandboxResult } from "./sandbox.ts";
-import type { LiveTests } from "./test-progress.ts";
+import { buildErrors, type LiveTests, MAX_BUILD_ERRORS } from "./test-progress.ts";
 import { runTestSuites, type TestOutcome } from "./test-run.ts";
 import { indexSearchTool, type ReviewResult, reviewAsJson, runReview } from "./review.ts";
 import type { Spec } from "./spec.ts";
@@ -186,7 +188,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 type Reason = { text: string; fixable: boolean };
 
 /** A proposal and what was found in it. */
-interface Proposal {
+export interface Proposal {
   edits?: CheckedEdits;
   patch?: string;
   contract?: ContractResult;
@@ -235,17 +237,31 @@ function askedOf(p: Proposal): string[] {
   ];
 }
 
-function feedbackOf(p: Proposal): RoundFeedback {
+export function feedbackOf(p: Proposal): RoundFeedback {
   const failedChecks = p.contract?.checks.filter((c) => !c.passed) ?? [];
   const tests = p.tests && FIXABLE_TESTS.has(p.tests.verdict) ? p.tests : undefined;
+  // A big changed file is shown by its changed parts only, so the round's first turn stays within what it may spend.
+  const parts = diffByFile(p.patch ?? "");
+  const excerpts = new Map<string, string>();
+  for (const [path, text] of p.edits!.files) {
+    const part = parts.get(path);
+    if (part !== undefined && Buffer.byteLength(text, "utf8") > FEEDBACK_FULL_FILE_BYTES) excerpts.set(path, part);
+  }
+  // Errors that stop the code building, from every suite that failed: until they are fixed, no test runs.
+  const outputs = (tests?.suites ?? (tests ? [tests] : []))
+    .filter((s) => FIXABLE_TESTS.has(s.verdict))
+    .map((s) => s.proposal?.outputTail ?? "");
+  const errors = [...new Set(outputs.flatMap((o) => buildErrors(o)))].slice(0, MAX_BUILD_ERRORS);
   return {
     current: p.edits!.files,
+    ...(excerpts.size > 0 ? { excerpts } : {}),
     checks: failedChecks.map((c) => ({ id: c.id, file: c.file, must: c.must, pattern: c.pattern, why: c.why, reason: c.reason })),
     tests: tests && {
       verdict: tests.verdict,
       summary: tests.summary,
       failing: tests.newFailures,
       outputTail: tests.proposal?.outputTail ?? "",
+      ...(errors.length > 0 ? { errors } : {}),
     },
     review: reviewFindings(p, failedChecks.length > 0 || tests !== undefined)
       .slice(0, FEEDBACK_FINDINGS)

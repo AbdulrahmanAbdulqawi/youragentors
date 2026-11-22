@@ -14,6 +14,9 @@ import {
   IMPLEMENTER_TOOL_CALLS,
   implementerPrompt,
   NO_HANDOFF,
+  diffByFile,
+  FEEDBACK_FULL_FILE_BYTES,
+  prepareFeedbackRound,
   prepareImplementer,
   runImplementer,
 } from "./implementer.ts";
@@ -348,4 +351,32 @@ test("the person's answers to the spec's questions reach the implementer inside 
   assert.match(fenced, /Decided by the person:\n- Look the account ID up, or ask for it\? Answer: Typed in by the customer/);
   assert.doesNotMatch(prompt.system, /Typed in by the customer/);
   assert.doesNotMatch(implementerPrompt(spec, [], "a.js", "b0und", { names: [], maxCalls: 0 }).user, /Decided by the person/, "none asked: nothing added");
+});
+
+test("a big changed file is shown to a fix round by its changed parts, so the round fits what it may spend", async () => {
+  // ReelHub, 2026-11-22: spec 2 changed two big translation files and a 1,100-line component; pasted whole, the fix
+  // round's first turn looked dearer than its $2.12, and the round was refused with $4.25 left.
+  const prepared = await prepareImplementer(spec, readBase, { allowanceUsd: 5, price, toolNames: ["read_file"], repoFiles: "src/checkout.js" });
+  const big = Array.from({ length: 30_000 }, (_, i) => `  "key.${i}": "value ${i}",`).join("\n");
+  assert.ok(Buffer.byteLength(big) > FEEDBACK_FULL_FILE_BYTES);
+  const excerpt = "diff --git a/i18n/en.json b/i18n/en.json\n@@ -10,3 +10,4 @@\n   \"key.10\": \"value 10\",\n+  \"whatsapp.connect\": \"Connect WhatsApp\",";
+  const tests = { verdict: "failed", summary: "The tests fail with the proposal.", failing: [], outputTail: "…", errors: ["src/app/settings.component.ts:1132:33 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'."] };
+  const whole = { current: new Map([["i18n/en.json", big]]), checks: [], tests, review: [] };
+  const budget = { allowanceUsd: 2.12, price };
+  assert.throws(() => prepareFeedbackRound(spec, prepared, whole, budget), BudgetError, "pasted whole, it does not fit");
+  const round = prepareFeedbackRound(spec, prepared, { ...whole, excerpts: new Map([["i18n/en.json", excerpt]]) }, budget);
+  assert.ok(round.plan.firstTurnUsd < 2.12);
+  assert.ok(round.prompt.user.includes(excerpt), "its changed parts are shown");
+  assert.ok(!round.prompt.user.includes('"key.29999"'), "not the whole file");
+  assert.match(round.prompt.user, /shown="changed parts only, as a diff against the base; read_file shows the whole file as it now stands"/);
+  // The build error comes first, said plainly.
+  assert.match(round.prompt.user, /The code does not build with the proposal, so no test could run\. Fix these first:\n- src\/app\/settings\.component\.ts:1132:33 - error TS2345/);
+});
+
+test("a diff is split into each file's part", () => {
+  const patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b c/d.ts b/b c/d.ts\n--- a/b c/d.ts\n+++ b/b c/d.ts\n@@ -1 +1 @@\n-p\n+q\n";
+  const parts = diffByFile(patch);
+  assert.deepEqual([...parts.keys()], ["a.ts", "b c/d.ts"]);
+  assert.match(parts.get("a.ts")!, /^diff --git a\/a\.ts b\/a\.ts\n[\s\S]*\+y$/);
+  assert.ok(!parts.get("a.ts")!.includes("d.ts"));
 });

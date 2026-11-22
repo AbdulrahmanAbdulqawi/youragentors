@@ -15,7 +15,7 @@ import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { ActivityLine } from "./activity.ts";
-import { describeOutcome, type ImplementDeps, planImplement, proposalFiles, runImplement } from "./implement.ts";
+import { describeOutcome, feedbackOf, type ImplementDeps, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import type { Spec } from "./spec.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
@@ -613,4 +613,27 @@ test("with several suites (v5, E3), ready needs every one; a failing suite is it
       rmSync(repo, { recursive: true, force: true });
     }
   }
+});
+
+test("a fix round gets a big changed file as its changed parts, and the build errors of every failing suite", () => {
+  const big = "x".repeat(20_000);
+  const patch = "diff --git a/i18n/en.json b/i18n/en.json\n@@ -1 +1,2 @@\n x\n+y\ndiff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n";
+  const karmaTail = "Error: src/app/a.component.ts:12:3 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'.";
+  const suite = (name: string, verdict: string, tail: string) => ({
+    suite: name, verdict: verdict as never, ok: verdict === "passed", summary: "", image: "", command: [], newFailures: [],
+    proposal: { exitCode: verdict === "passed" ? 0 : 1, timedOut: false, durationMs: 1, outputTail: tail },
+  });
+  const feedback = feedbackOf({
+    edits: { handoff: "", accepted: [], refused: [], files: new Map([["i18n/en.json", big], ["src/a.ts", "b"]]), created: new Set(), outside: [] } as never,
+    patch,
+    tests: {
+      verdict: "failed", ok: false, summary: "1 of 2 suites are not passing", image: "", command: [], newFailures: [],
+      suites: [suite("Karma", "failed", karmaTail), suite(".NET", "passed", "error CS0103: not this one, it passed")],
+    } as never,
+    reasons: [],
+    failed: false,
+  });
+  assert.deepEqual([...(feedback.excerpts ?? new Map()).keys()], ["i18n/en.json"], "only the big file is cut to its changed parts");
+  assert.match(feedback.excerpts!.get("i18n/en.json")!, /^diff --git a\/i18n\/en\.json[\s\S]*\+y$/);
+  assert.deepEqual(feedback.tests?.errors, ["src/app/a.component.ts:12:3 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'."]);
 });
