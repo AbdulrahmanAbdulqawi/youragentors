@@ -240,6 +240,18 @@ function barChart(rows, label) {
     }));
 }
 
+/** Columns of ink on paper, oldest on the left, each grown up once; each column's own words on hover. */
+function columnChart(rows, label) {
+  const max = Math.max(...rows.map((r) => r.value), 0.01);
+  return h("div", { class: "chart-columns", role: "img", "aria-label": label },
+    rows.map((r, i) => {
+      const col = h("i", { class: `tone-${r.tone}` });
+      col.style.height = `${Math.max(2, (r.value / max) * 100)}%`;
+      col.style.animationDelay = `${0.05 + i * 0.03}s`;
+      return h("span", { class: "chart-col", title: r.title, "aria-hidden": "true" }, col);
+    }));
+}
+
 /** A rubber stamp on a sheet: a word in a box, tilted. The full sentence on hover and for screen readers. */
 const ledgerStamp = (tone, word, said) =>
   h("span", { class: `ledger-stamp ${tone}`, title: said }, h("span", { "aria-hidden": "true" }, word), h("span", { class: "sr-only" }, said));
@@ -2003,39 +2015,70 @@ const testLine = (run) => run.timedOut ? "timed out"
     : run.exitCode === 0 ? "pass" : `fail (exit ${run.exitCode})`;
 
 async function proposalsView() {
-  const proposals = await api("/api/proposals");
+  const [proposals, status] = await Promise.all([api("/api/proposals"), api("/api/status")]);
   const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
-  const side = h("section", { class: "side stack" },
-    h("div", { class: "card" },
-      h("h1", { class: "display" }, "Proposed changes."),
-      crewFlow(CHANGE_FLOW, "DevCrew writes a change from a spec, checks it against the spec and has the three reviewers read it. Then you decide.")),
+  const busy = status.job;
+  // How a proposal came out, as a colour and a stamp: ready, its pull request open, not ready, or did not finish.
+  const outcome = (p) => p.pullRequest ? { tone: "pr", stamp: "PR open", said: "Pull request open", ink: "good" }
+    : p.status === "ready" ? { tone: "ready", stamp: "Ready", said: statusOf(p.status).label, ink: "good" }
+      : p.status === "failed" ? { tone: "failed", stamp: "Stopped", said: statusOf(p.status).label, ink: "bad" }
+        : { tone: "not-ready", stamp: "Not ready", said: statusOf(p.status).label, ink: "warn" };
+  const name = (p) => p.title || p.goal || "A change";
+  const dearest = Math.max(...proposals.map((p) => p.costUsd), 0.01);
+  const oldestFirst = [...proposals].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+
+  // What is running now, if anything: one strip on the desk that opens its page.
+  const running = busy && h("a", { class: "running-strip", href: `#/job/${busy.id}` },
+    h("span", { class: "pulse-dot", "aria-hidden": "true" }),
+    h("span", { class: "running-text" }, h("strong", {}, `Running now: ${busy.project}`), busy.message && h("span", { class: "small" }, busy.message)),
+    typeof busy.spentUsd === "number" && h("span", { class: "running-cost" }, money(busy.spentUsd)));
+
+  // What each proposal cost, oldest on the left, coloured by how it came out.
+  const chart = proposals.length > 0 && h("section", { class: "sheet", "aria-label": "Cost of each proposal" },
+    h("div", { class: "row between chart-head" },
+      h("strong", { class: "chart-total" }, money(total)),
+      h("span", { class: "legend", "aria-hidden": "true" },
+        h("span", {}, h("i", { class: "tone-ready" }), "ready"),
+        h("span", {}, h("i", { class: "tone-pr" }), "pull request"),
+        h("span", {}, h("i", { class: "tone-not-ready" }), "not ready"))),
+    columnChart(oldestFirst.map((p) => ({ value: p.costUsd, tone: outcome(p).tone, title: `${name(p)}: ${money(p.costUsd)}, ${outcome(p).said}` })),
+      `${plural(proposals.length, "proposal")} by cost, oldest on the left; ${money(total)} in all, the dearest ${money(dearest)}`),
+    h("div", { class: "row between chart-axis" }, h("span", {}, when(oldestFirst[0].startedAt)), h("span", {}, when(oldestFirst.at(-1).startedAt))));
+
+  const rows = proposals.map((p) => {
+    const o = outcome(p);
+    const passed = Math.min(p.checksPassed ?? 0, p.checksTotal ?? 0);
+    const checks = p.checksTotal > 0 ? `${p.checksPassed} of ${p.checksTotal} checks passed` : "no checks";
+    const files = Math.min(p.files, 30);
+    const bar = h("i", {});
+    bar.style.width = `${Math.max(3, (p.costUsd / dearest) * 100)}%`;
+    return h("li", {},
+      h("a", { class: `ledger-row edge-${o.tone}`, href: `#/proposal/${encodeURIComponent(p.id)}` },
+        h("span", { class: "ledger-row-name" },
+          // The spec's short title when it has one; the goal (which can run to several lines) otherwise.
+          h("strong", {}, name(p)),
+          h("span", { class: "ledger-row-meta" }, h("span", { class: "chip" }, p.project), when(p.startedAt))),
+        h("span", { class: "check-dots", role: "img", "aria-label": checks, title: checks },
+          Array.from({ length: p.checksTotal ?? 0 }, (_, i) => h("i", { class: i < passed ? "pass" : "fail" }))),
+        h("span", { class: "file-squares", role: "img", "aria-label": p.files > 0 ? plural(p.files, "file") : "no change", title: p.files > 0 ? plural(p.files, "file") : "no change" },
+          p.files > 0 ? Array.from({ length: files }, () => h("i", {})) : h("span", { class: "small muted" }, "no change")),
+        h("span", { class: "row-cost" }, h("span", {}, money(p.costUsd)), h("span", { class: "cost-bar", "aria-hidden": "true" }, bar)),
+        h("span", { class: `ledger-stamp ${o.ink}`, title: o.said }, h("span", { "aria-hidden": "true" }, o.stamp), h("span", { class: "sr-only" }, o.said))));
+  });
+
+  return [h("section", { class: "page" },
+    h("div", { class: "page-head" },
+      h("h1", { class: "page-title" }, "Proposals"),
+      h("a", { class: "btn primary", href: "#/implement/new" }, icon("ui-add", { size: 14, tone: "current", stamp: false }), "New change")),
     rules([
       ["rule-suggest", "Never applied", "Your project is only read. Each proposal is a patch you can apply yourself."],
       ["rule-merge", "You merge", "A ready proposal can become a draft pull request after you type yes. DevCrew never merges."],
     ]),
-    h("a", { class: "btn primary big", href: "#/implement/new" }, "New change"));
-  return [side, h("section", { class: "main" },
-    h("div", { class: "row" },
-      h("h1", { class: "title" }, "Proposals"),
-      h("div", { class: "spacer" }),
-      h("span", { class: "kicker" }, `${plural(proposals.length, "proposal")} · ${money(total)} spent on them`)),
+    running,
+    chart,
     proposals.length === 0
-      ? h("div", { class: "card" }, h("p", { class: "body" }, "No proposals yet. They appear here after an implement run."))
-      : h("div", { class: "list" }, proposals.map((p) =>
-          h("a", { href: `#/proposal/${encodeURIComponent(p.id)}` },
-            h("span", { class: "grow" },
-              // The spec's short title when it has one; the goal (which can run to several lines) otherwise.
-              h("span", { class: "t" }, p.title || p.goal || "A change"),
-              h("span", { class: "d" }, [
-                p.project,
-                when(p.startedAt),
-                p.files > 0 ? plural(p.files, "file") : "no change",
-                p.checksTotal > 0 ? `${p.checksPassed} of ${p.checksTotal} checks passed` : "",
-              ].filter(Boolean).join(" · "))),
-            p.pullRequest
-              ? h("span", { class: "state good" }, "Pull request open")
-              : h("span", { class: `state ${statusOf(p.status).tone}` }, statusOf(p.status).label),
-            h("span", { class: "cost" }, money(p.costUsd))))))];
+      ? h("div", { class: "sheet" }, h("p", { class: "body" }, "No proposals yet. They appear here after an implement run."))
+      : h("ol", { class: "ledger-rows", "aria-label": `${plural(proposals.length, "proposal")}, newest first` }, rows))];
 }
 
 async function proposalView(id) {
