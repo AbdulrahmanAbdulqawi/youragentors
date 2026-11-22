@@ -1342,6 +1342,16 @@ async function historyView() {
 
 // ---------------------------------------------------------------- settings
 
+/** A limit's icon: the month's cap as a stamp, the others by what they limit. */
+function limitIcon(key) {
+  if (/PER_MONTH/.test(key)) return icon("rule-capped", { size: 40 });
+  if (/PER_REVIEW/.test(key)) return icon("crew-correctness", { size: 40 });
+  if (/PER_IMPLEMENT/.test(key)) return icon("crew-implementer", { size: 40 });
+  if (/PER_PLAN/.test(key)) return icon("crew-planner", { size: 40 });
+  if (/CONFIDENCE/.test(key)) return icon("rule-suggest", { size: 40 });
+  return icon("crew-you", { size: 40 });
+}
+
 async function settingsView() {
   let { settings, spentUsd } = await api("/api/settings");
   const status = h("div", { role: "status" });
@@ -1373,13 +1383,13 @@ async function settingsView() {
         value: s.value,
         disabled: locked,
       });
-      return h("article", { class: "card setting" },
-        h("div", { class: "row" },
-          h("div", { class: "grow" },
-            h("label", { class: "setting-label", for: `s-${s.key}` }, s.label),
-            h("p", { class: "small muted" }, s.help)),
-          h("div", { class: "setting-input" }, s.unit === "usd" && h("span", { class: "prefix", "aria-hidden": "true" }, "$"), input)),
-        h("div", { class: "row small" },
+      return h("article", { class: "limit-row" },
+        h("span", { class: "limit-icon", "aria-hidden": "true" }, limitIcon(s.key)),
+        h("div", { class: "limit-text" },
+          h("label", { class: "setting-label", for: `s-${s.key}` }, s.label),
+          h("p", { class: "small muted" }, s.help)),
+        h("div", { class: "setting-input" }, s.unit === "usd" && h("span", { class: "prefix", "aria-hidden": "true" }, "$"), input),
+        h("div", { class: "row small limit-state" },
           h("span", { class: s.source === "default" ? "muted" : "strong" },
             locked ? "Set outside DevCrew (shell or Docker), so it is locked here."
               : s.source === "file" && s.value === s.default ? "Written in .env, with the same value as the default."
@@ -1405,14 +1415,7 @@ async function settingsView() {
   }
   draw();
 
-  const side = h("section", { class: "side stack" },
-    h("div", { class: "card" },
-      h("h1", { class: "display" }, "Settings.")),
-    rules([
-      ["rule-capped", "Checked first", "The limits stop DevCrew before it spends: a review that could cost more than its limit is refused before anything is spent. Raise the limits to test more; reset them when you are done."],
-      ["rule-saved", "On this computer", "The limits, keys and tokens are saved in DevCrew's .env file. The command line uses them too."],
-    ]),
-    h("button", {
+  const resetAll = h("button", {
       class: "btn",
       type: "button",
       onclick: () => {
@@ -1420,13 +1423,30 @@ async function settingsView() {
         if (Object.keys(changes).length === 0) return fill(status, h("div", { class: "notice good-notice" }, "Everything is already at its default."));
         save(changes, "Every limit is back to its default.");
       },
-    }, "Reset all to defaults"));
+    }, icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Reset all to defaults");
 
-  return [side, h("section", { class: "main" },
-    h("h2", { class: "title" }, "Limits"),
+  // The house rules, as stamps: what DevCrew never does, whatever the settings (CLAUDE.md's hard boundaries).
+  const house = h("section", { class: "sheet", "aria-label": "House rules" },
+    h("h2", { class: "sheet-k" }, "House rules"),
+    h("ul", { class: "house-rules" }, [
+      ["rule-suggest", "Suggest only", "DevCrew only suggests: it never merges, deploys or changes your project. Its one write is a draft pull request, after you type yes."],
+      ["rule-merge", "You merge", "A person merges every pull request; DevCrew opens drafts only, on a new devcrew/* branch, never forced."],
+      ["rule-sealed", "Sealed tests", "Tests run in a box with no network and no secrets, on a copy of the code."],
+      ["rule-capped", "Capped spend", "Every model call goes through the per-run and per-month limits above."],
+      ["rule-secrets", "No secrets logged", "Keys and tokens are never logged or shown again once saved."],
+      ["rule-readonly", "Projects read-only", "Your projects are only read. Nothing in them is ever changed."],
+    ].map(([name, short, long]) => h("li", { title: long }, icon(name, { size: 60 }), h("strong", { "aria-hidden": "true" }, short), h("span", { class: "sr-only" }, long)))));
+
+  return [h("section", { class: "page" },
+    h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "Settings"), resetAll),
+    rules([
+      ["rule-capped", "Checked first", "The limits stop DevCrew before it spends: a review that could cost more than its limit is refused before anything is spent. Raise the limits to test more; reset them when you are done."],
+      ["rule-saved", "On this computer", "The limits, keys and tokens are saved in DevCrew's .env file. The command line uses them too."],
+    ]),
     status,
-    list,
-    await keysSection())];
+    h("section", { class: "sheet", "aria-label": "Limits" }, h("h2", { class: "sheet-k" }, "Limits"), list),
+    house,
+    h("section", { class: "sheet" }, await keysSection()))];
 }
 
 /**
