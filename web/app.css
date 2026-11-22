@@ -1,130 +1,171 @@
 /*
- * The "Graphite" look: a quiet dark or light surface, one lime accent, Geist Mono for numbers,
- * costs, branches and paths. Light is the default; dark follows the computer's setting unless the
- * header's switch saved a choice (data-theme on <html>). Colours come only from these variables.
+ * The "Ledger" look of Your Agentors (designed with Abdulrahman on the canvas, 2026-11-22): a bottle-green
+ * desk with paper sheets on it, ink on the paper, gold for "you", IBM Plex for words and numbers.
+ * The header is always the dark green. The page's own content sits on paper (the surfaces below);
+ * only notes and buttons beside the cards sit on the desk. Dark keeps the desk and turns the paper green.
+ * Colours come only from these variables; the switch in the header saves a choice (data-theme on <html>).
  */
 :root {
   color-scheme: light;
-  --bg: #f6f7f9;
-  --dots: #dcdfe5;
-  --header-bg: #ffffff;
-  --panel: #ffffff;
-  --raised: #ffffff;
-  --sunk: #fafbfc;
-  --field: #ffffff;
-  --line: #e4e6eb;
-  --line-2: #edeff2;
-  --line-3: #d9dce2;
-  --text: #0e1014;
-  --text-2: #3c414b;
-  --muted: #5d636e;
-  --faint: #6b717c;
-  --sep: #a9aeb8;
-  --active: #eef0f3;
-  --chip: #eef0f3;
-  --track: #e4e6eb;
-  --accent: #c5f25c;
-  --on-accent: #0e1014;
-  --strong: #0e1014;
-  --accent-text: #0e1014;
-  --soft: rgba(197, 242, 92, 0.17);
-  --soft-line: rgba(197, 242, 92, 0.7);
-  --ring: inset 0 0 0 1px rgba(14, 16, 20, 0.1);
-  --shadow: 0 1px 2px rgba(14, 16, 20, 0.04);
-  --bad: #b42318;
-  --bad-bg: #ffede9;
-  --bad-line: #ffccc2;
-  --warn: #9a5b00;
-  --warn-bg: #fff4e0;
-  --good: #0f7a4d;
-  --good-bg: #e6f6ee;
-  --info: #1f4fd1;
-  --info-bg: #eaf0ff;
-  --add-bg: #e9f7ef;
-  --del-bg: #ffefec;
-  --sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: "Geist Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
-}
-/* Dark, twice: once when chosen with the switch, once when the computer asks and nothing was chosen. */
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0b0c0f;
-  --dots: #1a1d23;
-  --header-bg: #0b0c0f;
-  --panel: #121419;
-  --raised: #171a20;
-  --sunk: #0e1013;
-  --field: #0e1013;
-  --line: #23262d;
-  --line-2: #1e2128;
-  --line-3: #2a2e37;
-  --text: #ecedef;
-  --text-2: #c9cdd4;
-  --muted: #a0a6b1;
-  --faint: #8c929e;
-  --sep: #5e6470;
-  --active: #1a1d24;
-  --chip: #1c1f26;
-  --track: #252932;
-  --on-accent: #0b0c0f;
-  --strong: #c5f25c;
-  --accent-text: #c5f25c;
-  --soft: rgba(197, 242, 92, 0.06);
-  --soft-line: rgba(197, 242, 92, 0.25);
+  /* The desk: what shows between the sheets. */
+  --bg: #1f3b36;
+  --dots: #23433d;
+  --header-bg: #1a332f;
+  --panel: #2a4a44;
+  --raised: #2a4a44;
+  --sunk: #1a332f;
+  --field: #1a332f;
+  --line: #335a52;
+  --line-2: #2d5049;
+  --line-3: #7da49b;
+  --text: #eef5f2;
+  --text-2: #d3e2dd;
+  --muted: #a9c2bb;
+  --faint: #9ab5ad;
+  --sep: #5b8078;
+  --active: #2a4a44;
+  --chip: #2a4a44;
+  --track: #335a52;
+  --accent: #f6d77a;
+  --on-accent: #1f3b36;
+  --strong: #f6d77a;
+  --accent-text: #f6d77a;
+  --soft: rgba(246, 215, 122, 0.12);
+  --soft-line: rgba(246, 215, 122, 0.45);
   --ring: none;
   --shadow: none;
-  --bad: #ff8b7a;
-  --bad-bg: rgba(255, 107, 87, 0.12);
-  --bad-line: rgba(255, 139, 122, 0.32);
-  --warn: #f5b451;
-  --warn-bg: rgba(245, 180, 81, 0.12);
-  --good: #6ee7b7;
-  --good-bg: rgba(110, 231, 183, 0.12);
-  --info: #8fb3ff;
-  --info-bg: rgba(143, 179, 255, 0.12);
-  --add-bg: rgba(110, 231, 183, 0.08);
-  --del-bg: rgba(255, 107, 87, 0.09);
+  --sheet-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+  --bad: #ffa396;
+  --bad-bg: rgba(255, 163, 150, 0.14);
+  --bad-line: rgba(255, 163, 150, 0.4);
+  --warn: #f6d77a;
+  --warn-bg: rgba(246, 215, 122, 0.14);
+  --good: #8ae6b0;
+  --good-bg: rgba(138, 230, 176, 0.14);
+  --info: #9fd3e0;
+  --info-bg: rgba(159, 211, 224, 0.14);
+  --add-bg: rgba(138, 230, 176, 0.1);
+  --del-bg: rgba(255, 163, 150, 0.1);
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 }
+/* The paper: every card, list and form, and the page's main column. Ink on paper, the action in bottle green. */
+:where(.main, .side:not(.stack), .side.stack > :not(.note, .btn)) {
+  --panel: #fbfaf4;
+  --raised: #fbfaf4;
+  --sunk: #f3f1e8;
+  --field: #ffffff;
+  --line: #dedbcf;
+  --line-2: #e9e6db;
+  --line-3: #b9b5a6;
+  --text: #22262a;
+  --text-2: #3d434a;
+  --muted: #5c636b;
+  --faint: #60666d;
+  --sep: #b9b5a6;
+  --active: #efece2;
+  --chip: #ebe8dc;
+  --track: #e2dfd3;
+  --accent: #1f3b36;
+  --on-accent: #fbfaf4;
+  --strong: #1f3b36;
+  --accent-text: #1f3b36;
+  --soft: rgba(246, 215, 122, 0.24);
+  --soft-line: #d9b74f;
+  --ring: none;
+  --shadow: 0 1px 2px rgba(34, 38, 42, 0.06);
+  --bad: #b42318;
+  --bad-bg: #fde8e4;
+  --bad-line: #f4c7bf;
+  --warn: #8a5a14;
+  --warn-bg: #fbefd6;
+  --good: #1d6b45;
+  --good-bg: #e3f1e8;
+  --info: #1b5e73;
+  --info-bg: #e2eff2;
+  --add-bg: #e3f1e8;
+  --del-bg: #fde8e4;
+  color: var(--text);
+}
+/* Dark, twice: once when chosen with the switch, once when the computer asks and nothing was chosen.
+   The desk goes deeper and the paper becomes the panel green, so ink turns light everywhere. */
+:root[data-theme="dark"],
+:root[data-theme="dark"] :is(.main, .side:not(.stack), .side.stack > :not(.note, .btn)) {
+  color-scheme: dark;
+  --panel: #1f3b36;
+  --raised: #24443e;
+  --sunk: #1a332f;
+  --field: #1a332f;
+  --line: #335a52;
+  --line-2: #2b4c45;
+  --line-3: #5b8078;
+  --text: #eef5f2;
+  --text-2: #d3e2dd;
+  --muted: #a9c2bb;
+  --faint: #94b0a8;
+  --sep: #5b8078;
+  --active: #2a4a44;
+  --chip: #2a4a44;
+  --track: #335a52;
+  --accent: #f6d77a;
+  --on-accent: #1f3b36;
+  --strong: #f6d77a;
+  --accent-text: #f6d77a;
+  --soft: rgba(246, 215, 122, 0.1);
+  --soft-line: rgba(246, 215, 122, 0.4);
+  --shadow: none;
+  --bad: #ffa396;
+  --bad-bg: rgba(255, 163, 150, 0.14);
+  --bad-line: rgba(255, 163, 150, 0.4);
+  --warn: #f6d77a;
+  --warn-bg: rgba(246, 215, 122, 0.14);
+  --good: #8ae6b0;
+  --good-bg: rgba(138, 230, 176, 0.14);
+  --info: #9fd3e0;
+  --info-bg: rgba(159, 211, 224, 0.14);
+  --add-bg: rgba(138, 230, 176, 0.1);
+  --del-bg: rgba(255, 163, 150, 0.1);
+}
+:root[data-theme="dark"] { --bg: #142a26; --dots: #18302b; --header-bg: #10221f; --sheet-shadow: 0 18px 40px rgba(0, 0, 0, 0.4); }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme="light"]),
+  :root:not([data-theme="light"]) :is(.main, .side:not(.stack), .side.stack > :not(.note, .btn)) {
     color-scheme: dark;
-    --bg: #0b0c0f;
-    --dots: #1a1d23;
-    --header-bg: #0b0c0f;
-    --panel: #121419;
-    --raised: #171a20;
-    --sunk: #0e1013;
-    --field: #0e1013;
-    --line: #23262d;
-    --line-2: #1e2128;
-    --line-3: #2a2e37;
-    --text: #ecedef;
-    --text-2: #c9cdd4;
-    --muted: #a0a6b1;
-    --faint: #8c929e;
-    --sep: #5e6470;
-    --active: #1a1d24;
-    --chip: #1c1f26;
-    --track: #252932;
-    --on-accent: #0b0c0f;
-    --strong: #c5f25c;
-    --accent-text: #c5f25c;
-    --soft: rgba(197, 242, 92, 0.06);
-    --soft-line: rgba(197, 242, 92, 0.25);
-    --ring: none;
+    --panel: #1f3b36;
+    --raised: #24443e;
+    --sunk: #1a332f;
+    --field: #1a332f;
+    --line: #335a52;
+    --line-2: #2b4c45;
+    --line-3: #5b8078;
+    --text: #eef5f2;
+    --text-2: #d3e2dd;
+    --muted: #a9c2bb;
+    --faint: #94b0a8;
+    --sep: #5b8078;
+    --active: #2a4a44;
+    --chip: #2a4a44;
+    --track: #335a52;
+    --accent: #f6d77a;
+    --on-accent: #1f3b36;
+    --strong: #f6d77a;
+    --accent-text: #f6d77a;
+    --soft: rgba(246, 215, 122, 0.1);
+    --soft-line: rgba(246, 215, 122, 0.4);
     --shadow: none;
-    --bad: #ff8b7a;
-    --bad-bg: rgba(255, 107, 87, 0.12);
-    --bad-line: rgba(255, 139, 122, 0.32);
-    --warn: #f5b451;
-    --warn-bg: rgba(245, 180, 81, 0.12);
-    --good: #6ee7b7;
-    --good-bg: rgba(110, 231, 183, 0.12);
-    --info: #8fb3ff;
-    --info-bg: rgba(143, 179, 255, 0.12);
-    --add-bg: rgba(110, 231, 183, 0.08);
-    --del-bg: rgba(255, 107, 87, 0.09);
+    --bad: #ffa396;
+    --bad-bg: rgba(255, 163, 150, 0.14);
+    --bad-line: rgba(255, 163, 150, 0.4);
+    --warn: #f6d77a;
+    --warn-bg: rgba(246, 215, 122, 0.14);
+    --good: #8ae6b0;
+    --good-bg: rgba(138, 230, 176, 0.14);
+    --info: #9fd3e0;
+    --info-bg: rgba(159, 211, 224, 0.14);
+    --add-bg: rgba(138, 230, 176, 0.1);
+    --del-bg: rgba(255, 163, 150, 0.1);
   }
+  :root:not([data-theme="light"]) { --bg: #142a26; --dots: #18302b; --header-bg: #10221f; --sheet-shadow: 0 18px 40px rgba(0, 0, 0, 0.4); }
 }
 
 * { box-sizing: border-box; }
@@ -151,46 +192,47 @@ button, select, input, textarea { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- header */
 
+/* Always the dark green, in both looks: ink turns light and the action turns gold. */
 .top {
-  min-height: 64px;
+  --text: #eef5f2;
+  --muted: #a9c2bb;
+  --active: rgba(238, 245, 242, 0.08);
+  --line-3: #7da49b;
+  --raised: transparent;
+  --track: #335a52;
+  --strong: #f6d77a;
+  --accent: #f6d77a;
+  --on-accent: #1f3b36;
+  min-height: 68px;
   padding: 10px 24px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px 20px;
+  gap: 10px 22px;
   background: var(--header-bg);
-  border-bottom: 1px solid var(--line-2);
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  font-weight: 600;
-  font-size: 16px;
-  letter-spacing: -0.01em;
+  border-bottom: 1px solid #335a52;
   color: var(--text);
+}
+/* The name in two words, then the bottle bot standing at the end (the chosen logo). */
+.brand {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-height: 44px;
+  padding-bottom: 8px;
+  font-weight: 700;
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: #fbfaf4;
   text-decoration: none;
+  white-space: nowrap;
 }
-.brand:hover { color: var(--text); }
-.brand .mark {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  width: 26px;
-  height: 26px;
-  padding-left: 6px;
-  border-radius: 7px;
-  background: var(--accent);
-  box-shadow: var(--ring);
-}
-.brand .mark i { display: block; height: 2.5px; border-radius: 2px; background: var(--on-accent); }
-.brand .mark i:nth-child(1) { width: 14px; }
-.brand .mark i:nth-child(2) { width: 10px; }
-.brand .mark i:nth-child(3) { width: 6px; }
+.brand:hover { color: #fbfaf4; }
+.brand .bot { flex: none; width: 27px; height: 27px; margin-bottom: -2px; overflow: visible; }
 .nav { display: flex; flex-wrap: wrap; gap: 2px; }
 .nav a {
+  position: relative;
   display: flex;
   align-items: center;
   min-height: 44px;
@@ -202,7 +244,9 @@ button, select, input, textarea { font: inherit; color: inherit; }
   text-decoration: none;
 }
 .nav a:hover { color: var(--text); background: var(--active); }
-.nav a[aria-current="page"] { color: var(--text); background: var(--active); }
+/* The page you are on: light words with a gold rule under them, like a ticked line. */
+.nav a[aria-current="page"] { color: var(--text); font-weight: 600; }
+.nav a[aria-current="page"]::after { content: ""; position: absolute; left: 14px; right: 14px; bottom: 5px; height: 3px; border-radius: 2px; background: #f6d77a; }
 .spacer { flex: 1 1 auto; }
 .spend { display: flex; flex-direction: column; gap: 6px; min-width: 170px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .spend-bar { display: block; height: 4px; border-radius: 4px; background: var(--track); overflow: hidden; }
@@ -294,7 +338,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--panel);
-  box-shadow: var(--shadow);
+  box-shadow: var(--sheet-shadow);
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -302,10 +346,11 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .side.wide { flex-basis: 440px; }
 /* A side column of separate cards, with a quiet note under them. */
 .side.stack { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; gap: 16px; }
-.side.stack > .card { padding: 26px; gap: 8px; }
+.side.stack > .card { padding: 26px; gap: 8px; box-shadow: var(--sheet-shadow); }
 .side.stack > .steps.card { padding: 10px; gap: 2px; }
 .side.stack > .card > .facts { margin-top: 10px; }
-.side.stack > .note { padding: 0 6px; }
+/* A note beside the cards sits on the desk itself. */
+.side.stack > .note { padding: 0 6px; color: var(--muted); }
 .side.stack > .note.lock { padding-left: 26px; }
 .card.big { padding: 32px; gap: 22px; border-radius: 16px; }
 .card .form, .card .facts, .card .notice { max-width: none; }
@@ -316,7 +361,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .lock::before, .lock::after { content: ""; position: absolute; top: 0.78em; }
 .lock::before { left: 8px; width: 8px; height: 7px; margin-top: -7px; border: 2px solid currentColor; border-bottom: 0; border-radius: 5px 5px 0 0; }
 .lock::after { left: 6px; width: 12px; height: 8px; margin-top: -1px; border-radius: 2px; background: currentColor; }
-.main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+/* The main column is a sheet of paper laid on the desk. */
+.main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 18px; padding: 28px; border-radius: 16px; background: var(--panel); box-shadow: var(--sheet-shadow); }
 .kicker { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .display { font-size: 30px; line-height: 1.15; font-weight: 600; letter-spacing: -0.025em; }
 .lede { font-size: 15px; color: var(--muted); }
@@ -393,6 +439,23 @@ button, select, input, textarea { font: inherit; color: inherit; }
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
 }
+/* A dropdown on its own, outside a field (History's project filter): the same box and drawn chevron. */
+.main select:not(.field select) {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 40px;
+  padding: 0 36px 0 12px;
+  border: 1px solid var(--line-3);
+  border-radius: 10px;
+  background-color: var(--field);
+  color: var(--text);
+  font-size: 14px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
 .field textarea {
   padding: 12px 14px;
   border: 1px solid var(--line-3);
@@ -448,7 +511,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 @media (max-width: 1000px) { .side.after { order: 1; } }
 .facts .k { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
 .facts .v { margin-top: 2px; font-family: var(--mono); font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
-.notice { max-width: 760px; padding: 14px 16px; border: 1px solid transparent; border-radius: 10px; background: var(--warn-bg); color: var(--text); font-weight: 500; }
+.notice { max-width: 760px; overflow-wrap: anywhere; padding: 14px 16px; border: 1px solid transparent; border-radius: 10px; background: var(--warn-bg); color: var(--text); font-weight: 500; }
 .notice.bad { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad); }
 .notice.good-notice { background: var(--good-bg); color: var(--good); }
 
@@ -476,7 +539,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .tag.bad { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad); }
 .tag.blue { background: var(--info-bg); color: var(--info); }
 .tag.ok { background: var(--good-bg); color: var(--good); }
-.fix { max-width: 760px; padding: 18px 20px; border-radius: 12px; border: 1px solid var(--soft-line); background: var(--soft); }
+/* The gold tint is laid over paper, so it reads the same on a sheet and beside one on the desk. */
+.fix { max-width: 760px; padding: 18px 20px; border-radius: 12px; border: 1px solid var(--soft-line); background: linear-gradient(var(--soft), var(--soft)), var(--panel); }
 .fix .k { font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent-text); }
 .fix .v { margin-top: 6px; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
 .code {
@@ -684,6 +748,7 @@ code.inline.cmd { display: block; padding: 10px 12px; border: 1px solid var(--li
   .view { padding: 20px 16px 40px; gap: 16px; }
   .display { font-size: 26px; }
   .title { font-size: 24px; }
+  .main { padding: 18px; }
   .main > .form, .main > .section { padding: 20px; }
   .side { padding: 20px; }
 }
