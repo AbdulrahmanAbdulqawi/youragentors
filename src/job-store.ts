@@ -29,12 +29,26 @@ export interface StoredJob {
 /** Writes a job's whole state. Beside the file first, then renamed, so a crash never leaves half a job. */
 export async function saveJob(dir: string, job: StoredJob): Promise<void> {
   if (!JOB_ID.test(job.id)) throw new Error(`"${job.id}" is not a job id`);
-  await mkdir(dir, { recursive: true });
   const file = path.join(dir, `${job.id}.json`);
-  const temporary = `${file}.tmp`;
-  await writeFile(temporary, JSON.stringify(job));
-  await rename(temporary, file);
+  // One save of a file at a time: two at once (a plan run ending while its plan page saves) wrote the same .tmp file,
+  // and one of them failed (2026-11-23). Each waits for the one before it, failed or not, and writes the job as it is then.
+  const before = saving.get(file) ?? Promise.resolve();
+  const mine = before.catch(() => {}).then(async () => {
+    await mkdir(dir, { recursive: true });
+    const temporary = `${file}.tmp`;
+    await writeFile(temporary, JSON.stringify(job));
+    await rename(temporary, file);
+  });
+  saving.set(file, mine);
+  try {
+    await mine;
+  } finally {
+    if (saving.get(file) === mine) saving.delete(file);
+  }
 }
+
+/** The save in progress for each job file, so saves of one file wait for each other. */
+const saving = new Map<string, Promise<void>>();
 
 /**
  * The jobs kept on disk, newest first, from the last `days` days. A job that was running when DevCrew stopped is

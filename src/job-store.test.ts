@@ -39,3 +39,16 @@ test("jobs kept on disk come back after a restart; one that was running comes ba
     rmSync(path.join(dir, "../escape.json"), { force: true });
   }
 });
+
+test("many saves of one job at once all succeed, and the last one is what is kept (2026-11-23)", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "devcrew-jobs-"));
+  try {
+    const id = "0123456789ab";
+    await Promise.all(Array.from({ length: 40 }, (_, i) => saveJob(dir, { id, state: "done", message: `save ${i}`, startedAt: "2026-11-23T00:00:00.000Z" })));
+    const [job] = await loadJobs(dir, new Date("2026-11-23T01:00:00.000Z"));
+    assert.equal(job!.message, "save 39");
+    assert.deepEqual(readdirSync(dir), [`${id}.json`], "no temporary file left");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
