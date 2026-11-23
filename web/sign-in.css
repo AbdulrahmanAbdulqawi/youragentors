@@ -1,0 +1,7 @@
+/* The sign-in page, shown at "/" until a person signs in (only when the screen has a password). */
+.sign-in-page { align-items: center; justify-content: center; padding: 24px 16px; }
+.sign-in { width: 100%; max-width: 420px; }
+.sign-in h1 { font-size: 30px; font-weight: 600; letter-spacing: -0.02em; }
+.sign-in form { display: flex; flex-direction: column; gap: 16px; }
+.sign-in .field { flex: none; }
+.sign-in .btn { width: 100%; }

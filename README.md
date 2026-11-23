@@ -141,7 +141,7 @@ The screen has no sign-in, so it listens on `127.0.0.1` only (`DEVCREW_WEB_HOST`
 `docker-compose.coolify.yml` runs the screen and its database on Coolify, behind Coolify's proxy with HTTPS. Two settings make that safe, and DevCrew refuses to start with the first and not the second:
 
 - `DEVCREW_WEB_PUBLIC_URL`: the address people open, like `https://devcrew.example.com`. The screen answers to it, and accepts changes from its page, besides its local address.
-- `DEVCREW_WEB_PASSWORD`: at least 12 characters. The browser asks for it once (the user name is not checked), and nothing is served without it.
+- `DEVCREW_WEB_PASSWORD`: at least 12 characters. Until it is typed, the address shows a sign-in page and nothing else: every other file and every `/api` request answers 401. A right password starts a session for 7 days, in a cookie scripts cannot read, sent only to this site and, behind `https`, only over https. Sessions are kept in memory, so a restart or a deploy signs everyone out. Past 10 wrong passwords in a minute, sign-in is refused until the minute is over.
 
 Keys and tokens are set in Coolify's environment variables, not on the Settings page: the container cannot write `.env`, and Coolify's values would win anyway. Projects are clones in the `/repos` volume (for example `git clone https://github.com/owner/repo /repos/repo` in Coolify's terminal for the `web` container), added on the Projects page by that folder. Running a project's own tests is off on a server: the test boxes need Docker, and handing the container the server's Docker would hand it every other app there too. `open-pr` is off too: it pushes with a person's own git sign-in.
 

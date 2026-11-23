@@ -16,7 +16,7 @@ import type { Embedder } from "./embed.ts";
 import { type Comment, type FailedRun, GitHubError, type Issue, type PullRequest } from "./github.ts";
 import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
 import { type PullRequestApi, runProgram, type Runner } from "./open-pr.ts";
-import { createApp, refusal, type ReviewRow, reviewView, signedIn } from "./web.ts";
+import { createApp, passwordMatches, refusal, type ReviewRow, reviewView, sessionToken } from "./web.ts";
 
 const hosts = ["127.0.0.1:4400", "localhost:4400"];
 
@@ -52,19 +52,17 @@ test("behind a proxy, the public address and its own page are accepted too, and 
   assert.match(refusal("GET", { host: "devcrew.example.com" }, hosts)!, /own local address/, "not without DEVCREW_WEB_PUBLIC_URL");
 });
 
-const basic = (text: string) => `Basic ${Buffer.from(text, "utf8").toString("base64")}`;
-
-test("with a password, a request must carry it; the user name is not checked", () => {
+test("only the exact password signs in, and the session is read from its own cookie", () => {
   const password = "correct horse battery";
-  assert.equal(signedIn(undefined, undefined), true, "no password set: no sign-in, as before");
-  assert.equal(signedIn(basic(`anyone:${password}`), password), true);
-  assert.equal(signedIn(basic("devcrew:with:colons:inside"), "with:colons:inside"), true);
-  assert.equal(signedIn(basic("devcrew:pässwörd-über-12"), "pässwörd-über-12"), true);
-  assert.equal(signedIn(undefined, password), false);
-  assert.equal(signedIn(basic("anyone:wrong"), password), false);
-  assert.equal(signedIn(basic(`anyone:${password}x`), password), false);
-  assert.equal(signedIn(basic(password), password), false, "no user name part at all");
-  assert.equal(signedIn(`Bearer ${password}`, password), false);
+  assert.equal(passwordMatches(password, password), true);
+  assert.equal(passwordMatches("pässwörd-über-12", "pässwörd-über-12"), true);
+  assert.equal(passwordMatches("", password), false);
+  assert.equal(passwordMatches(`${password} `, password), false);
+  assert.equal(passwordMatches(password.toUpperCase(), password), false);
+  assert.equal(sessionToken("theme=dark; devcrew_session=abc-_123; other=1"), "abc-_123");
+  assert.equal(sessionToken("devcrew_session=a=b"), "a=b");
+  assert.equal(sessionToken("x_devcrew_session=nope"), undefined);
+  assert.equal(sessionToken(undefined), undefined);
 });
 
 const finding = (over: Record<string, unknown> = {}) => ({
@@ -387,8 +385,9 @@ test("a request with another Host is refused before anything else", async () => 
   assert.match(JSON.parse(refused.text).error, /own local address/);
 });
 
-test("behind a proxy with a password, nothing is served without the password", async () => {
+test("behind a proxy with a password, the address opens the sign-in page and nothing else is served until it is used", async () => {
   const password = "correct horse battery";
+  const site = "https://devcrew.example.com";
   const handle = createApp(
     {
       db,
@@ -409,10 +408,24 @@ test("behind a proxy with a password, nothing is served without the password", a
   );
   const proxied = createServer((request, response) => void handle(request, response));
   await new Promise<void>((resolve) => proxied.listen(0, "127.0.0.1", resolve));
-  const get = (pathname: string, headers: Record<string, string>) =>
+  /** A request as the proxy passes it on: the public Host, and for a change the public page's Origin and JSON. */
+  const send = (method: string, pathname: string, options: { cookie?: string; body?: unknown; origin?: string | null } = {}) =>
     new Promise<{ status: number; headers: Record<string, unknown>; text: string }>((resolve, reject) => {
+      const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+      const origin = options.origin === undefined ? site : options.origin;
       const request = httpRequest(
-        { host: "127.0.0.1", port: (proxied.address() as AddressInfo).port, path: pathname, headers: { Host: "devcrew.example.com", ...headers } },
+        {
+          host: "127.0.0.1",
+          port: (proxied.address() as AddressInfo).port,
+          path: pathname,
+          method,
+          headers: {
+            Host: "devcrew.example.com",
+            ...(options.cookie ? { Cookie: options.cookie } : {}),
+            ...(method === "POST" && origin !== null ? { Origin: origin } : {}),
+            ...(body ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } : {}),
+          },
+        },
         (response) => {
           let text = "";
           response.on("data", (chunk) => (text += chunk));
@@ -420,21 +433,92 @@ test("behind a proxy with a password, nothing is served without the password", a
         },
       );
       request.on("error", reject);
-      request.end();
+      request.end(body);
     });
   try {
-    for (const pathname of ["/", "/app.js", "/api/reviews/41"]) {
-      const refused = await get(pathname, {});
+    // Signed out: the address itself is the sign-in page, with its own script and the screen's styles.
+    const signInPage = await send("GET", "/");
+    assert.equal(signInPage.status, 200);
+    assert.match(signInPage.text, /<input id="password"[^>]*type="password"/);
+    assert.match(signInPage.text, /<script src="\/sign-in\.js"><\/script>/);
+    assert.doesNotMatch(signInPage.text, /app\.js|<script>|style="/, "not the screen, and nothing inline: the policy would block it");
+    for (const pathname of ["/sign-in.js", "/sign-in.css", "/app.css"]) assert.equal((await send("GET", pathname)).status, 200, pathname);
+    // Everything else waits for the sign-in, the screen's own script included.
+    for (const pathname of ["/app.js", "/icons.js", "/api/reviews/41", "/api/projects"]) {
+      const refused = await send("GET", pathname);
       assert.equal(refused.status, 401, pathname);
-      assert.match(String(refused.headers["www-authenticate"]), /^Basic realm="DevCrew"/, "the browser asks for the password");
-      assert.equal((await get(pathname, { Authorization: basic("anyone:wrong password") })).status, 401, pathname);
+      assert.match(JSON.parse(refused.text).error, /Sign in first/);
     }
-    const page = await get("/", { Authorization: basic(`devcrew:${password}`) });
-    assert.equal(page.status, 200);
-    assert.match(page.text, /<script src="\/app\.js">/);
-    assert.equal((await get("/api/reviews/41", { Authorization: basic(`devcrew:${password}`) })).status, 200);
+    assert.equal((await send("POST", "/api/reviews/41/decisions", { body: {} })).status, 401);
+
+    // A wrong password, a missing one, or a sign-in from another site's page starts no session.
+    for (const body of [{ password: "wrong password!" }, {}, { password: 12 }]) {
+      const wrong = await send("POST", "/api/sign-in", { body });
+      assert.equal(wrong.status, 401, JSON.stringify(body));
+      assert.equal(wrong.headers["set-cookie"], undefined);
+    }
+    assert.equal((await send("POST", "/api/sign-in", { body: { password }, origin: "https://evil.example" })).status, 403);
+    assert.equal((await send("POST", "/api/sign-in", { body: { password }, origin: null })).status, 403);
+    assert.equal((await send("GET", "/", { cookie: "devcrew_session=made-up" })).text, signInPage.text, "a made-up session is no session");
+
+    // The right one: a session cookie that scripts cannot read, sent only to this site and only over https.
+    const signedIn = await send("POST", "/api/sign-in", { body: { password } });
+    assert.equal(signedIn.status, 200);
+    const cookie = String((signedIn.headers["set-cookie"] as string[])[0]);
+    assert.match(cookie, /^devcrew_session=[A-Za-z0-9_-]{43}; /);
+    for (const flag of ["HttpOnly", "SameSite=Strict", "Secure", "Path=/", `Max-Age=${7 * 24 * 60 * 60}`]) assert.ok(cookie.includes(flag), flag);
+    const session = cookie.split(";")[0]!;
+    const screen = await send("GET", "/", { cookie: session });
+    assert.equal(screen.status, 200);
+    assert.match(screen.text, /<script src="\/app\.js">/, "the same address now opens the screen");
+    assert.equal((await send("GET", "/app.js", { cookie: session })).status, 200);
+    assert.equal((await send("GET", "/api/reviews/41", { cookie: `theme=dark; ${session}` })).status, 200);
   } finally {
     proxied.close();
+  }
+});
+
+test("past ten wrong passwords in a minute, sign-in is refused even with the right one", async () => {
+  const password = "correct horse battery";
+  const handle = createApp(
+    {
+      db,
+      config: parseConfig({ DATABASE_URL: "postgres://unused", DEVCREW_WEB_PASSWORD: password }),
+      callModel: (request) => model(request),
+      loadEmbedder: async () => ({}) as Embedder,
+      staticDir: path.join(import.meta.dirname, "..", "web"),
+      envFile,
+      proposalsDir,
+      jobsDir: path.join(envDir, "jobs-wrong-passwords"),
+    },
+    ["127.0.0.1:4400"],
+  );
+  const local = createServer((request, response) => void handle(request, response));
+  await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
+  const signIn = (given: string) =>
+    new Promise<{ status: number; headers: Record<string, unknown> }>((resolve, reject) => {
+      const body = JSON.stringify({ password: given });
+      const request = httpRequest(
+        {
+          host: "127.0.0.1",
+          port: (local.address() as AddressInfo).port,
+          path: "/api/sign-in",
+          method: "POST",
+          headers: { Host: "127.0.0.1:4400", Origin: "http://127.0.0.1:4400", "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+        },
+        (response) => {
+          response.resume();
+          response.on("end", () => resolve({ status: response.statusCode ?? 0, headers: response.headers }));
+        },
+      );
+      request.on("error", reject);
+      request.end(body);
+    });
+  try {
+    for (let i = 0; i < 10; i++) assert.equal((await signIn(`guess number ${i}`)).status, 401);
+    assert.equal((await signIn(password)).status, 429, "the right password waits too, or guessing would go on");
+  } finally {
+    local.close();
   }
 });
 

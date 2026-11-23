@@ -152,6 +152,8 @@ async function api(path, body) {
   const response = await fetch(path, body === undefined
     ? undefined
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  // Signed out (a restart, or the session's 7 days are over): reloading shows the sign-in page.
+  if (response.status === 401) location.reload();
   const data = await response.json().catch(() => ({ error: "The server sent something unreadable." }));
   if (!response.ok) throw new Error(data.error ?? `The server answered ${response.status}.`);
   return data;

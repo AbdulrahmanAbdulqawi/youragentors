@@ -6,7 +6,7 @@
 #
 # Typed in Coolify's environment variables, never committed:
 #   DEVCREW_WEB_PUBLIC_URL  the same address, without the port
-#   DEVCREW_WEB_PASSWORD    the screen's sign-in, at least 12 characters
+#   DEVCREW_WEB_PASSWORD    for the screen's sign-in page, at least 12 characters
 #   ANTHROPIC_API_KEY       billed per token
 #   DEVCREW_GITHUB_TOKEN    optional, read-only (decision D5)
 # SERVICE_PASSWORD_POSTGRES is made up by Coolify on the first deploy.

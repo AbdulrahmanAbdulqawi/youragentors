@@ -152,6 +152,7 @@ test("only the listed files use the network", () => {
       "src/open-pr.ts":
         "decision D13: GitHub's REST API with DEVCREW_GITHUB_PR_TOKEN from config, to the configured API host only: one GET of the repository to check the token before anything is pushed, and, after a person types yes and the branch is pushed, one POST that opens it as a draft pull request",
       "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
+      "web/sign-in.js": "the sign-in page: one POST of the typed password to its own server's /api/sign-in (src/web.ts), nothing else",
       "scripts/make-review-fixtures.mjs":
         "makes no network call of its own: `fetch(` is only sample code inside the planted injection case",
     },

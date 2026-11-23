@@ -2,8 +2,8 @@
 // calls, plus the static page in web/. No framework and no new dependency.
 //
 // It is for the loopback address, unless it runs behind a proxy with a public
-// address (DEVCREW_WEB_PUBLIC_URL), which needs a password (DEVCREW_WEB_PASSWORD,
-// asked for on every request). Every request must name this server in its Host
+// address (DEVCREW_WEB_PUBLIC_URL), which needs a password (DEVCREW_WEB_PASSWORD:
+// a sign-in page, then a session cookie). Every request must name this server in its Host
 // header, and every request that changes something or spends money must come
 // from this server's own page (Origin) and carry JSON: another site open in the
 // same browser cannot start a review, and a rebinding DNS name cannot read the
@@ -120,20 +120,26 @@ export function refusal(
   return undefined;
 }
 
-/**
- * Whether a request carries the screen's password, as HTTP Basic sign-in (the
- * browser asks for it once). The user name is not checked. True when no
- * password is set. Compared in constant time, through hashes of equal length.
- */
-export function signedIn(authorization: string | undefined, password: string | undefined): boolean {
-  if (password === undefined) return true;
-  const match = /^Basic ([A-Za-z0-9+/=]+)$/.exec(authorization?.trim() ?? "");
-  if (!match) return false;
-  const decoded = Buffer.from(match[1]!, "base64").toString("utf8");
-  const colon = decoded.indexOf(":");
-  if (colon < 0) return false;
+/** The cookie that holds a signed-in session (decision D8). */
+const SESSION_COOKIE = "devcrew_session";
+/** How long a sign-in lasts. Sessions live in memory, so a restart (a deploy) also ends them. */
+const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+/** Wrong passwords allowed per minute, from everyone together; past that, sign-in is refused until the minute is over. */
+const WRONG_PASSWORDS_PER_MINUTE = 10;
+
+/** Whether a typed password is the screen's. Compared in constant time, through hashes of equal length. */
+export function passwordMatches(given: string, password: string): boolean {
   const hash = (text: string) => createHash("sha256").update(text, "utf8").digest();
-  return timingSafeEqual(hash(decoded.slice(colon + 1)), hash(password));
+  return timingSafeEqual(hash(given), hash(password));
+}
+
+/** The session token in a Cookie header, if there is one. */
+export function sessionToken(cookieHeader: string | undefined): string | undefined {
+  for (const part of (cookieHeader ?? "").split(";")) {
+    const at = part.indexOf("=");
+    if (at > 0 && part.slice(0, at).trim() === SESSION_COOKIE) return part.slice(at + 1).trim();
+  }
+  return undefined;
 }
 
 /** A `runs` row of kind "review", as the database returns it. */
@@ -312,6 +318,14 @@ const STATIC: Record<string, { file: string; type: string }> = {
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
 };
 
+/** All that a person who has not signed in may load, when the screen has a password: the sign-in page at "/". */
+const SIGN_IN_STATIC: Record<string, { file: string; type: string }> = {
+  "/": { file: "sign-in.html", type: "text/html; charset=utf-8" },
+  "/sign-in.js": { file: "sign-in.js", type: "text/javascript; charset=utf-8" },
+  "/sign-in.css": { file: "sign-in.css", type: "text/css; charset=utf-8" },
+  "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+};
+
 const SECURITY_HEADERS = {
   "Content-Security-Policy":
     "default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; " +
@@ -326,6 +340,45 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   const { db } = deps;
   // Fixed at start: the Settings page cannot change the sign-in.
   const password = deps.config.web.password;
+  // Behind an https address the cookie is never sent over plain http.
+  const secureCookie = deps.config.web.publicUrl?.startsWith("https:") ?? false;
+  /** Signed-in sessions: a random token per sign-in, and when it ends. */
+  const sessions = new Map<string, number>();
+  /** When each wrong password of the last minute was typed. */
+  const wrongPasswords: number[] = [];
+
+  /** Whether the request belongs to a signed-in session. Always true when the screen has no password. */
+  function signedIn(request: IncomingMessage): boolean {
+    if (password === undefined) return true;
+    const token = sessionToken(request.headers.cookie);
+    const ends = token === undefined ? undefined : sessions.get(token);
+    if (token === undefined || ends === undefined) return false;
+    if (ends > Date.now()) return true;
+    sessions.delete(token);
+    return false;
+  }
+
+  /** Checks the typed password and, when it is right, starts a session in a cookie the page's scripts cannot read. */
+  async function signIn(request: IncomingMessage, response: ServerResponse, screenPassword: string): Promise<void> {
+    const now = Date.now();
+    while (wrongPasswords.length > 0 && wrongPasswords[0]! <= now - 60_000) wrongPasswords.shift();
+    if (wrongPasswords.length >= WRONG_PASSWORDS_PER_MINUTE) {
+      throw new HttpError(429, "Too many wrong passwords. Wait a minute, then try again.");
+    }
+    const given = (await readJson(request)).password;
+    if (typeof given !== "string" || !passwordMatches(given, screenPassword)) {
+      wrongPasswords.push(now);
+      throw new HttpError(401, "That is not the password.");
+    }
+    for (const [token, ends] of sessions) if (ends <= now) sessions.delete(token);
+    const token = randomBytes(32).toString("base64url");
+    sessions.set(token, now + SESSION_MS);
+    response.setHeader(
+      "Set-Cookie",
+      `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secureCookie ? "; Secure" : ""}`,
+    );
+    json(response, 200, { signedIn: true });
+  }
   const envFile = deps.envFile ?? ".env";
   const proposalsDir = deps.proposalsDir ?? "proposals";
   // Replaced when the Settings page changes a limit; a job already running
@@ -1275,18 +1328,20 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     try {
       const why = refusal(method, request.headers as Record<string, string | undefined>, allowedHosts, allowedOrigins);
       if (why) throw new HttpError(403, `Refused: ${why}.`);
-      if (!signedIn(request.headers.authorization, password)) {
-        response.setHeader("WWW-Authenticate", 'Basic realm="DevCrew", charset="UTF-8"');
-        throw new HttpError(401, "Sign in: this screen needs its password.");
+      if (password !== undefined && method === "POST" && url.pathname === "/api/sign-in") {
+        await signIn(request, response, password);
+        return;
       }
+      const signedOut = !signedIn(request);
 
-      const asset = method === "GET" ? STATIC[url.pathname] : undefined;
+      const asset = method === "GET" ? (signedOut ? SIGN_IN_STATIC : STATIC)[url.pathname] : undefined;
       if (asset) {
         const body = await readFile(path.join(deps.staticDir, asset.file));
         response.writeHead(200, { "Content-Type": asset.type, "Cache-Control": "no-cache" });
         response.end(body);
         return;
       }
+      if (signedOut) throw new HttpError(401, "Sign in first: open the screen's address and type its password.");
       for (const route of routes) {
         const match = route.method === method ? url.pathname.match(route.pattern) : null;
         if (match) {
