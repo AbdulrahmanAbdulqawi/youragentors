@@ -1656,7 +1656,7 @@ function prBox(p) {
     return box;
   }
   if (p.status !== "ready") {
-    fill(box, h("p", { class: "small muted" }, "Only a ready proposal can become a pull request."));
+    fill(box, tree, h("p", { class: "small muted" }, "Only a ready proposal can become a pull request."));
     return box;
   }
   // Built on other specs: it goes into the pull request of the one right under it, so that one comes first.
