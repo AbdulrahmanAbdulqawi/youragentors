@@ -134,7 +134,16 @@ node src/cli.ts implement ../shop --base main --spec specs/unknown-coupon.json
 
 It is the same code the CLI runs, behind a small HTTP server (`src/web.ts`, Node's own `http`, no framework) and three static files in `web/`. It stays suggest-only: the screen reads repositories and records your decisions in the `review_decisions` table; it never edits, commits, posts or applies a fix. "Copy the fix" puts text on your clipboard and nothing else.
 
-The screen has no sign-in, so it listens on `127.0.0.1` only (`DEVCREW_WEB_HOST`, `DEVCREW_WEB_PORT`). It answers only requests addressed to itself, and accepts changes only as JSON from its own page, so another site open in your browser cannot start a review. Do not publish the port.
+The screen has no sign-in, so it listens on `127.0.0.1` only (`DEVCREW_WEB_HOST`, `DEVCREW_WEB_PORT`). It answers only requests addressed to itself, and accepts changes only as JSON from its own page, so another site open in your browser cannot start a review. Do not publish the port, except as below.
+
+### On a server (Coolify)
+
+`docker-compose.coolify.yml` runs the screen and its database on Coolify, behind Coolify's proxy with HTTPS. Two settings make that safe, and DevCrew refuses to start with the first and not the second:
+
+- `DEVCREW_WEB_PUBLIC_URL`: the address people open, like `https://devcrew.example.com`. The screen answers to it, and accepts changes from its page, besides its local address.
+- `DEVCREW_WEB_PASSWORD`: at least 12 characters. The browser asks for it once (the user name is not checked), and nothing is served without it.
+
+Keys and tokens are set in Coolify's environment variables, not on the Settings page: the container cannot write `.env`, and Coolify's values would win anyway. Projects are clones in the `/repos` volume (for example `git clone https://github.com/owner/repo /repos/repo` in Coolify's terminal for the `web` container), added on the Projects page by that folder. Running a project's own tests is off on a server: the test boxes need Docker, and handing the container the server's Docker would hand it every other app there too. `open-pr` is off too: it pushes with a person's own git sign-in.
 
 Not on the screen yet: asking questions, the golden sets, and the dry-run PR comment. Those are still CLI commands.
 

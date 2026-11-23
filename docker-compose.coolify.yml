@@ -1,0 +1,69 @@
+# DevCrew on Coolify: the screen and its database (roadmap item 6.4).
+#
+# In Coolify: a Docker Compose resource from this repository, with this file
+# as its compose file. Give the `web` service its domain there, with the
+# port: https://devcrew.example.com:4400. Coolify's proxy adds HTTPS.
+#
+# Typed in Coolify's environment variables, never committed:
+#   DEVCREW_WEB_PUBLIC_URL  the same address, without the port
+#   DEVCREW_WEB_PASSWORD    the screen's sign-in, at least 12 characters
+#   ANTHROPIC_API_KEY       billed per token
+#   DEVCREW_GITHUB_TOKEN    optional, read-only (decision D5)
+# SERVICE_PASSWORD_POSTGRES is made up by Coolify on the first deploy.
+#
+# Not here on purpose: Docker access (test runs stay off on the server: the
+# test boxes would need the server's Docker, which runs every other app too),
+# and the open-pr token (open-pr pushes with a person's own git sign-in).
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: devcrew
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+      POSTGRES_DB: devcrew
+    volumes:
+      - devcrew-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devcrew -d devcrew"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build: .
+    command: ["serve"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "4400"
+    environment:
+      DATABASE_URL: postgres://devcrew:${SERVICE_PASSWORD_POSTGRES}@db:5432/devcrew
+      # All interfaces inside the container, so the proxy reaches it. The
+      # password below is asked for on every request; no port is published.
+      DEVCREW_WEB_HOST: 0.0.0.0
+      DEVCREW_WEB_PORT: 4400
+      DEVCREW_WEB_PUBLIC_URL: ${DEVCREW_WEB_PUBLIC_URL}
+      DEVCREW_WEB_PASSWORD: ${DEVCREW_WEB_PASSWORD}
+      DEVCREW_AUTH: api_key
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      DEVCREW_MODEL: ${DEVCREW_MODEL:-claude-opus-5-5}
+      DEVCREW_MAX_USD_PER_RUN: ${DEVCREW_MAX_USD_PER_RUN:-0.50}
+      DEVCREW_MAX_USD_PER_MONTH: ${DEVCREW_MAX_USD_PER_MONTH:-20}
+      DEVCREW_MAX_USD_PER_REVIEW: ${DEVCREW_MAX_USD_PER_REVIEW:-2.00}
+      DEVCREW_MAX_USD_PER_IMPLEMENT: ${DEVCREW_MAX_USD_PER_IMPLEMENT:-3.00}
+      DEVCREW_MAX_USD_PER_PLAN: ${DEVCREW_MAX_USD_PER_PLAN:-8.00}
+      DEVCREW_GITHUB_TOKEN: ${DEVCREW_GITHUB_TOKEN:-}
+    volumes:
+      - devcrew-cache:/app/.cache
+      - devcrew-proposals:/app/proposals
+      - devcrew-repos:/repos
+
+volumes:
+  devcrew-db:
+  devcrew-cache:
+  devcrew-proposals:
+  devcrew-repos:

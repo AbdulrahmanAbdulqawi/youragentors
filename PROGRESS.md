@@ -357,9 +357,11 @@ Nothing is running. Last result: 253/253 tests (on Windows, 2026-11-19, after it
 **Stage 6: DevCrew as a service.**
 
 - [ ] 6.1 **A job queue in Postgres.** It replaces "one job at a time" in memory: it survives restarts, has one worker per kind and a total budget. Done when tests cover a restart in the middle of a job.
-- [ ] 6.2 **Sign-in on the screen** (decision D8). Needed before the screen listens on anything but localhost. Done when every route but the sign-in page refuses an unsigned request, as tests show.
+- [x] 6.2 **Sign-in on the screen** (decision D8). Needed before the screen listens on anything but localhost. Done when every route but the sign-in page refuses an unsigned request, as tests show.
+  - Built simpler than D8's cookie (2026-11-23, for deploying on Coolify): one password from `DEVCREW_WEB_PASSWORD`, at least 12 characters, hashed and compared in constant time, asked for by the browser's own sign-in box (HTTP Basic; the user name is not checked). So there is no sign-in page and no cookie: the browser sends the password with every request, which is safe only over HTTPS (Coolify's proxy gives that), and there is no sign-out short of closing the browser. Every route, the page itself included, answers 401 without it (`src/web.test.ts`). `DEVCREW_WEB_PUBLIC_URL` (the address behind the proxy) is refused at start without the password (`src/config.test.ts`). No password set: the screen works as before, local only.
 - [ ] 6.3 **Langfuse traces for implement**, as review already has. Done when one real implement run appears as a trace with a span per agent.
 - [ ] 6.4 **Docker Compose and Coolify config** for DevCrew itself (not for targets), configured only by env vars. Done when `docker compose up` starts it and the golden set runs inside it. `[~]` where Docker is not available.
+  - Started 2026-11-23: `docker-compose.coolify.yml` (the screen and pgvector, four volumes, Coolify makes up the database password) and the Dockerfile now holds `web/`. Checked locally: built, started, the database migrated, the page and `/api/projects` answered 200 with the password and 401 without, another Host got 403, and the volumes are writable by the `node` user. Not done: the golden set inside it. On a server, test runs and `open-pr` are off (README, "On a server").
 
 ### Sandbox design (item 1.1, for decision D1)
 

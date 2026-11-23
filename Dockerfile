@@ -12,10 +12,14 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY tsconfig.json ./
 COPY src ./src
+# The screen's page, for the serve command.
+COPY web ./web
 
-# The embedding model is downloaded here on first use. It is a volume in
-# docker-compose.yml, so the download happens once.
-RUN mkdir -p /app/.cache && chown node:node /app/.cache
+# Folders DevCrew writes, each a volume in docker-compose.coolify.yml:
+# .cache holds the embedding model (downloaded on first use) and the screen's
+# jobs, proposals the implementer's proposals, and /repos the projects'
+# clones on a server.
+RUN mkdir -p /app/.cache /app/proposals /repos && chown node:node /app/.cache /app/proposals /repos
 
 # Never run agents as root.
 USER node
