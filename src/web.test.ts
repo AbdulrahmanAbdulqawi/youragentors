@@ -16,7 +16,7 @@ import type { Embedder } from "./embed.ts";
 import { type Comment, type FailedRun, GitHubError, type Issue, type PullRequest } from "./github.ts";
 import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
 import { type PullRequestApi, runProgram, type Runner } from "./open-pr.ts";
-import { createApp, refusal, type ReviewRow, reviewView } from "./web.ts";
+import { createApp, refusal, type ReviewRow, reviewView, signedIn } from "./web.ts";
 
 const hosts = ["127.0.0.1:4400", "localhost:4400"];
 
@@ -40,6 +40,31 @@ test("a change must come from this server's own page, as JSON", () => {
   // A plain HTML form cannot send JSON, so this stops it even with a forged-looking origin.
   assert.match(refusal("POST", { ...ok, "content-type": "text/plain" }, hosts)!, /JSON/);
   assert.match(refusal("DELETE", ok, hosts)!, /only GET and POST/);
+});
+
+test("behind a proxy, the public address and its own page are accepted too, and nothing else", () => {
+  const publicHosts = [...hosts, "devcrew.example.com"];
+  const origins = [...hosts.map((h) => `http://${h}`), "https://devcrew.example.com"];
+  const ok = { host: "devcrew.example.com", origin: "https://devcrew.example.com", "content-type": "application/json" };
+  assert.equal(refusal("POST", ok, publicHosts, origins), undefined);
+  assert.match(refusal("POST", { ...ok, origin: "http://devcrew.example.com" }, publicHosts, origins)!, /own page/, "plain http is another origin");
+  assert.match(refusal("POST", { ...ok, origin: "https://evil.example" }, publicHosts, origins)!, /own page/);
+  assert.match(refusal("GET", { host: "devcrew.example.com" }, hosts)!, /own local address/, "not without DEVCREW_WEB_PUBLIC_URL");
+});
+
+const basic = (text: string) => `Basic ${Buffer.from(text, "utf8").toString("base64")}`;
+
+test("with a password, a request must carry it; the user name is not checked", () => {
+  const password = "correct horse battery";
+  assert.equal(signedIn(undefined, undefined), true, "no password set: no sign-in, as before");
+  assert.equal(signedIn(basic(`anyone:${password}`), password), true);
+  assert.equal(signedIn(basic("devcrew:with:colons:inside"), "with:colons:inside"), true);
+  assert.equal(signedIn(basic("devcrew:pässwörd-über-12"), "pässwörd-über-12"), true);
+  assert.equal(signedIn(undefined, password), false);
+  assert.equal(signedIn(basic("anyone:wrong"), password), false);
+  assert.equal(signedIn(basic(`anyone:${password}x`), password), false);
+  assert.equal(signedIn(basic(password), password), false, "no user name part at all");
+  assert.equal(signedIn(`Bearer ${password}`, password), false);
 });
 
 const finding = (over: Record<string, unknown> = {}) => ({
@@ -360,6 +385,57 @@ test("a request with another Host is refused before anything else", async () => 
   const refused = await call("GET", "/api/reviews/41", { host: "evil.example" });
   assert.equal(refused.status, 403);
   assert.match(JSON.parse(refused.text).error, /own local address/);
+});
+
+test("behind a proxy with a password, nothing is served without the password", async () => {
+  const password = "correct horse battery";
+  const handle = createApp(
+    {
+      db,
+      config: parseConfig({
+        DATABASE_URL: "postgres://unused",
+        DEVCREW_WEB_PUBLIC_URL: "https://devcrew.example.com",
+        DEVCREW_WEB_PASSWORD: password,
+      }),
+      callModel: (request) => model(request),
+      loadEmbedder: async () => ({}) as Embedder,
+      staticDir: path.join(import.meta.dirname, "..", "web"),
+      envFile,
+      proposalsDir,
+      jobsDir: path.join(envDir, "jobs-signed-in"),
+    },
+    ["devcrew.example.com"],
+    ["https://devcrew.example.com"],
+  );
+  const proxied = createServer((request, response) => void handle(request, response));
+  await new Promise<void>((resolve) => proxied.listen(0, "127.0.0.1", resolve));
+  const get = (pathname: string, headers: Record<string, string>) =>
+    new Promise<{ status: number; headers: Record<string, unknown>; text: string }>((resolve, reject) => {
+      const request = httpRequest(
+        { host: "127.0.0.1", port: (proxied.address() as AddressInfo).port, path: pathname, headers: { Host: "devcrew.example.com", ...headers } },
+        (response) => {
+          let text = "";
+          response.on("data", (chunk) => (text += chunk));
+          response.on("end", () => resolve({ status: response.statusCode ?? 0, headers: response.headers, text }));
+        },
+      );
+      request.on("error", reject);
+      request.end();
+    });
+  try {
+    for (const pathname of ["/", "/app.js", "/api/reviews/41"]) {
+      const refused = await get(pathname, {});
+      assert.equal(refused.status, 401, pathname);
+      assert.match(String(refused.headers["www-authenticate"]), /^Basic realm="DevCrew"/, "the browser asks for the password");
+      assert.equal((await get(pathname, { Authorization: basic("anyone:wrong password") })).status, 401, pathname);
+    }
+    const page = await get("/", { Authorization: basic(`devcrew:${password}`) });
+    assert.equal(page.status, 200);
+    assert.match(page.text, /<script src="\/app\.js">/);
+    assert.equal((await get("/api/reviews/41", { Authorization: basic(`devcrew:${password}`) })).status, 200);
+  } finally {
+    proxied.close();
+  }
 });
 
 test("a review is returned as the screen shows it; an unknown one is a 404", async () => {

@@ -143,6 +143,22 @@ test("rejects a half-configured Langfuse", () => {
   );
 });
 
+test("a public address for the screen needs a password, and the address must be bare", () => {
+  const password = "correct horse battery";
+  const behindProxy = parseConfig({ DEVCREW_WEB_PUBLIC_URL: "https://DevCrew.Example.com/", DEVCREW_WEB_PASSWORD: password });
+  assert.equal(behindProxy.web.publicUrl, "https://devcrew.example.com");
+  assert.equal(behindProxy.web.password, password);
+  assert.deepEqual(parseConfig({}).web, { host: "127.0.0.1", port: 4400, publicUrl: undefined, password: undefined });
+  // The mistake this stops: a public address that anyone can use.
+  assert.throws(() => parseConfig({ DEVCREW_WEB_PUBLIC_URL: "https://devcrew.example.com" }), /DEVCREW_WEB_PASSWORD must be set too/);
+  assert.throws(() => parseConfig({ DEVCREW_WEB_PUBLIC_URL: "https://devcrew.example.com", DEVCREW_WEB_PASSWORD: "short" }), /at least 12/);
+  for (const address of ["devcrew.example.com", "ftp://devcrew.example.com", "https://devcrew.example.com/screen", "https://a:b@devcrew.example.com"]) {
+    assert.throws(() => parseConfig({ DEVCREW_WEB_PUBLIC_URL: address, DEVCREW_WEB_PASSWORD: password }), /nothing after the name/, address);
+  }
+  // A password alone is allowed: a screen published on a port with no proxy in front.
+  assert.equal(parseConfig({ DEVCREW_WEB_PASSWORD: password }).web.password, password);
+});
+
 test("reports every problem at once", () => {
   assert.throws(
     () => parseConfig({ DEVCREW_MAX_USD_PER_RUN: "abc", DATABASE_URL: "mysql://x" }),
@@ -162,12 +178,16 @@ test("redaction never prints secrets", () => {
     LANGFUSE_HOST: "http://localhost:3000",
     LANGFUSE_PUBLIC_KEY: "pk-lf-public",
     LANGFUSE_SECRET_KEY: "sk-lf-secret-abcdefgh",
+    DEVCREW_WEB_PUBLIC_URL: "https://devcrew.example.com",
+    DEVCREW_WEB_PASSWORD: "screen-password-9876",
   });
   const printed = JSON.stringify(redactConfig(config));
   assert.ok(!printed.includes(key));
   assert.ok(!printed.includes("hunter2"));
   assert.ok(!printed.includes("sk-lf-secret-abcdefgh"));
+  assert.ok(!printed.includes("9876"), "not even the end of the screen's password");
   assert.match(printed, /…1234/);
+  assert.match(printed, /set \(never shown\)/);
 });
 
 test("editing .env sets, replaces and removes only the named keys", () => {

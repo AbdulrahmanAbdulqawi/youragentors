@@ -106,6 +106,11 @@ const schema = z.object({
     .min(1, "DEVCREW_WEB_PORT must be between 1 and 65535")
     .max(65535, "DEVCREW_WEB_PORT must be between 1 and 65535")
     .default(4400),
+  // The address people open the screen at when it runs behind a proxy (Coolify), like
+  // https://devcrew.example.com. Unset: the screen answers only to its local address.
+  DEVCREW_WEB_PUBLIC_URL: optional,
+  // The screen's sign-in. Required with DEVCREW_WEB_PUBLIC_URL. Never logged.
+  DEVCREW_WEB_PASSWORD: optional,
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
@@ -182,9 +187,13 @@ export interface Config {
   };
   /** Where the local screen (the serve command) listens. */
   readonly web: {
-    /** Keep this on the loopback address: the screen has no sign-in. */
+    /** Keep this on the loopback address unless a password is set. */
     readonly host: string;
     readonly port: number;
+    /** The origin people open the screen at behind a proxy, like "https://devcrew.example.com". */
+    readonly publicUrl?: string;
+    /** Asked for on every request when set. Always set when publicUrl is. */
+    readonly password?: string;
   };
   /** Undefined when tracing is not configured. */
   readonly langfuse?: {
@@ -250,6 +259,17 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
         "Set all of LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY, or none of them",
       );
     }
+    if (e.DEVCREW_WEB_PUBLIC_URL !== undefined && publicOrigin(e.DEVCREW_WEB_PUBLIC_URL) === undefined) {
+      problems.push("DEVCREW_WEB_PUBLIC_URL must be an address like https://devcrew.example.com, with nothing after the name");
+    }
+    if (e.DEVCREW_WEB_PUBLIC_URL !== undefined && e.DEVCREW_WEB_PASSWORD === undefined) {
+      problems.push(
+        "DEVCREW_WEB_PUBLIC_URL is set, so DEVCREW_WEB_PASSWORD must be set too: without it anyone who finds the address can spend the budget",
+      );
+    }
+    if (e.DEVCREW_WEB_PASSWORD !== undefined && e.DEVCREW_WEB_PASSWORD.length < 12) {
+      problems.push("DEVCREW_WEB_PASSWORD must be at least 12 characters long");
+    }
   }
   if (!e || problems.length > 0) throw new ConfigError(problems);
 
@@ -290,7 +310,12 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       memoryMb: e.DEVCREW_SANDBOX_MEMORY_MB,
       buildTimeoutS: e.DEVCREW_BOX_BUILD_TIMEOUT_S,
     }),
-    web: Object.freeze({ host: e.DEVCREW_WEB_HOST, port: e.DEVCREW_WEB_PORT }),
+    web: Object.freeze({
+      host: e.DEVCREW_WEB_HOST,
+      port: e.DEVCREW_WEB_PORT,
+      publicUrl: e.DEVCREW_WEB_PUBLIC_URL === undefined ? undefined : publicOrigin(e.DEVCREW_WEB_PUBLIC_URL),
+      password: e.DEVCREW_WEB_PASSWORD,
+    }),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY
         ? Object.freeze({
@@ -301,6 +326,18 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
         : undefined,
     github: Object.freeze({ apiUrl: e.DEVCREW_GITHUB_API.replace(/\/+$/, ""), token: e.DEVCREW_GITHUB_TOKEN, prToken: e.DEVCREW_GITHUB_PR_TOKEN }),
   });
+}
+
+/** The origin of an http(s) address with nothing after its name (a trailing "/" is fine), or undefined. */
+function publicOrigin(address: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return undefined;
+  }
+  const bare = url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
+  return (url.protocol === "https:" || url.protocol === "http:") && bare ? url.origin : undefined;
 }
 
 /** Load .env (if present) and the process environment. Real env vars win. */
@@ -671,6 +708,7 @@ export function redactConfig(config: Config): unknown {
               : "not set (needed for ask and golden)",
           },
     databaseUrl: config.databaseUrl.replace(/\/\/([^:/@]+):[^@]*@/, "//$1:****@"),
+    web: { ...config.web, password: config.web.password ? "set (never shown)" : "not set (no sign-in)" },
     langfuse: config.langfuse
       ? { ...config.langfuse, secretKey: mask(config.langfuse.secretKey) }
       : "not configured",

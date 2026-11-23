@@ -1,11 +1,13 @@
 // The local screen: a small HTTP server over the same functions the CLI
 // calls, plus the static page in web/. No framework and no new dependency.
 //
-// It has no sign-in, so it is only for the loopback address. Every request
-// must name this server in its Host header, and every request that changes
-// something or spends money must come from this server's own page (Origin)
-// and carry JSON: another site open in the same browser cannot start a
-// review, and a rebinding DNS name cannot read the answers.
+// It is for the loopback address, unless it runs behind a proxy with a public
+// address (DEVCREW_WEB_PUBLIC_URL), which needs a password (DEVCREW_WEB_PASSWORD,
+// asked for on every request). Every request must name this server in its Host
+// header, and every request that changes something or spends money must come
+// from this server's own page (Origin) and carry JSON: another site open in the
+// same browser cannot start a review, and a rebinding DNS name cannot read the
+// answers.
 //
 // Like the rest of DevCrew it is suggest-only: it reads repositories, and
 // the only things it writes are the index, the run log, the decisions a
@@ -13,7 +15,7 @@
 // saves on the Settings page into .env. Keys are write-only here: no answer
 // ever holds one, only whether it is set and its last four characters.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ActivityLine } from "./activity.ts";
 import type { LiveTests } from "./test-progress.ts";
 import { readFile } from "node:fs/promises";
@@ -95,25 +97,43 @@ export class HttpError extends Error {
 
 /**
  * Whether a request may be served at all. Returns the reason it may not.
- * `allowedHosts` are the host:port names this server answers to.
+ * `allowedHosts` are the host:port names this server answers to, and
+ * `allowedOrigins` the pages it accepts changes from.
  */
 export function refusal(
   method: string,
   headers: { host?: string; origin?: string; "content-type"?: string },
   allowedHosts: readonly string[],
+  allowedOrigins: readonly string[] = allowedHosts.map((host) => `http://${host}`),
 ): string | undefined {
   if (!headers.host || !allowedHosts.includes(headers.host.toLowerCase())) {
     return "this server only answers to its own local address";
   }
   if (method === "GET" || method === "HEAD") return undefined;
   if (method !== "POST") return "only GET and POST are supported";
-  if (!headers.origin || !allowedHosts.some((host) => headers.origin === `http://${host}`)) {
+  if (!headers.origin || !allowedOrigins.includes(headers.origin)) {
     return "changes are only accepted from this server's own page";
   }
   if (!(headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
     return "changes must be sent as JSON";
   }
   return undefined;
+}
+
+/**
+ * Whether a request carries the screen's password, as HTTP Basic sign-in (the
+ * browser asks for it once). The user name is not checked. True when no
+ * password is set. Compared in constant time, through hashes of equal length.
+ */
+export function signedIn(authorization: string | undefined, password: string | undefined): boolean {
+  if (password === undefined) return true;
+  const match = /^Basic ([A-Za-z0-9+/=]+)$/.exec(authorization?.trim() ?? "");
+  if (!match) return false;
+  const decoded = Buffer.from(match[1]!, "base64").toString("utf8");
+  const colon = decoded.indexOf(":");
+  if (colon < 0) return false;
+  const hash = (text: string) => createHash("sha256").update(text, "utf8").digest();
+  return timingSafeEqual(hash(decoded.slice(colon + 1)), hash(password));
 }
 
 /** A `runs` row of kind "review", as the database returns it. */
@@ -302,8 +322,10 @@ const SECURITY_HEADERS = {
 };
 
 /** The request handler, and the jobs it runs. One job at a time: they share the budget and the CPU. */
-export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
+export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowedOrigins?: readonly string[]) {
   const { db } = deps;
+  // Fixed at start: the Settings page cannot change the sign-in.
+  const password = deps.config.web.password;
   const envFile = deps.envFile ?? ".env";
   const proposalsDir = deps.proposalsDir ?? "proposals";
   // Replaced when the Settings page changes a limit; a job already running
@@ -1251,8 +1273,12 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
     const method = request.method ?? "GET";
     const url = new URL(request.url ?? "/", "http://local");
     try {
-      const why = refusal(method, request.headers as Record<string, string | undefined>, allowedHosts);
+      const why = refusal(method, request.headers as Record<string, string | undefined>, allowedHosts, allowedOrigins);
       if (why) throw new HttpError(403, `Refused: ${why}.`);
+      if (!signedIn(request.headers.authorization, password)) {
+        response.setHeader("WWW-Authenticate", 'Basic realm="DevCrew", charset="UTF-8"');
+        throw new HttpError(401, "Sign in: this screen needs its password.");
+      }
 
       const asset = method === "GET" ? STATIC[url.pathname] : undefined;
       if (asset) {
@@ -1292,9 +1318,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[]) {
 
 /** Starts the screen. Resolves once it is listening. */
 export async function serve(deps: WebDeps): Promise<{ server: Server; url: string }> {
-  const { host, port } = deps.config.web;
+  const { host, port, publicUrl, password } = deps.config.web;
   const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
-  if (!loopback) {
+  if (!loopback && password === undefined) {
     // Not refused: a container has to listen on all interfaces to be
     // reachable through a published port. But it must be said.
     console.error(
@@ -1310,7 +1336,13 @@ export async function serve(deps: WebDeps): Promise<{ server: Server; url: strin
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : port;
   const allowedHosts = [...new Set([`127.0.0.1:${actualPort}`, `localhost:${actualPort}`, `${host}:${actualPort}`])];
-  const handle = createApp(deps, allowedHosts);
+  const allowedOrigins = allowedHosts.map((name) => `http://${name}`);
+  if (publicUrl !== undefined) {
+    // Behind a proxy the browser names the public address, without the screen's own port.
+    allowedHosts.push(new URL(publicUrl).host);
+    allowedOrigins.push(publicUrl);
+  }
+  const handle = createApp(deps, allowedHosts, allowedOrigins);
   server.on("request", (request, response) => void handle(request, response));
-  return { server, url: `http://localhost:${actualPort}` };
+  return { server, url: publicUrl ?? `http://localhost:${actualPort}` };
 }
