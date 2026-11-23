@@ -39,11 +39,16 @@ export const checkpointKey = (jobId: string, spec = ""): string => `${jobId}/${s
  * One run's steps, saved under `key`. `from`: the key of the run that was cut off, to carry on from; its steps are read,
  * and the new run saves under its own key, so carrying on twice works too.
  */
-export function checkpointStore(db: Db, key: string, from?: string): CheckpointStore {
+export function checkpointStore(db: Db, key: string, from?: string | readonly string[]): CheckpointStore {
+  // Several: the first that holds steps (a fix run carried on reads its own, else the run it fixes, 2026-11-23).
+  const keys = from === undefined ? [key] : typeof from === "string" ? [from] : from;
   return {
     load: async () => {
-      const raw = await readCheckpoint(db, from ?? key);
-      return raw === undefined || raw === null ? undefined : fromStored(raw);
+      for (const k of keys) {
+        const raw = await readCheckpoint(db, k);
+        if (raw !== undefined && raw !== null) return fromStored(raw);
+      }
+      return undefined;
     },
     save: (data) => writeCheckpoint(db, key, toStored(data)),
   };

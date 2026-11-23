@@ -106,6 +106,20 @@ interface StoredResult {
   tests?: Record<string, unknown>;
   /** The specs it was built on (decision D11). */
   stackedOn?: string[];
+  /** The proposal a person asked to fix, that this one carries on (2026-11-23). */
+  fixes?: string;
+  rounds?: Array<{
+    round?: number;
+    asked?: string[];
+    verdict?: string;
+    reasons?: string[];
+    kept?: boolean;
+    stopped?: string;
+    handoff?: string;
+    refused?: Array<{ file: string; reason: string }>;
+    note?: string;
+    costUsd?: number;
+  }>;
   review?: {
     counts?: { blocker?: number; "should-fix"?: number; nit?: number };
     issues?: unknown[];
@@ -156,6 +170,8 @@ function summary(id: string, result: StoredResult, started: string) {
     checksPassed: checks.filter((c) => c.passed).length,
     checksTotal: checks.length,
     blockers: result.review?.counts?.blocker ?? 0,
+    /** The proposal this one is a fix of, or null (2026-11-23). */
+    fixes: typeof result.fixes === "string" && SAFE_ID.test(result.fixes) ? result.fixes : null,
   };
 }
 
@@ -517,6 +533,22 @@ export async function readProposal(proposalsDir: string, id: string) {
      * it has one. Null for one built on other specs before family trees were kept, until DevCrew works it out.
      */
     builtOn: await builtOnView(proposalsDir, folder, (result.stackedOn ?? []).length > 0),
+    /**
+     * Every round the implementer had, in order: what it was asked to fix, how it came out, why the loop stopped, the
+     * edits DevCrew refused (kept since 2026-11-23) and its handoff. The page's "why it is not ready" reads these.
+     */
+    rounds: (result.rounds ?? []).map((r) => ({
+      round: Number(r.round ?? 0),
+      asked: r.asked ?? [],
+      verdict: r.verdict ?? "",
+      reasons: r.reasons ?? [],
+      kept: r.kept === true,
+      stopped: r.stopped ?? null,
+      refused: r.refused ?? null,
+      handoff: r.handoff ?? "",
+      note: r.note ?? null,
+      costUsd: Number(r.costUsd ?? 0),
+    })),
     applyCommand:
       // Built on other proposals, in DevCrew's own copy: it applies only on top of theirs, so no one command is given.
       patch === undefined || !result.repoRoot || (result.stackedOn ?? []).length > 0

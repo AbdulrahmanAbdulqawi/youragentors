@@ -741,3 +741,81 @@ test("a run cut off between rounds carries on with the next round, and a changed
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("fixing a finished run's proposal carries on from its saved steps, with the person's note and its own spending (2026-11-23)", async () => {
+  const repo = makeTarget();
+  try {
+    const store = memoryStore();
+    const { db, runs } = fakeDb();
+    // The first run: round 1 forgets the test (a check fails); round 2 tries a generated file, which is refused, so
+    // round 1's proposal stands and the run ends not ready.
+    const first = roundsModel([
+      { edits: [checkoutFix], handoff: "Unknown codes now charge the full price." },
+      { edits: [{ file: "src/Order.Designer.cs", content: "// generated\n" }], handoff: "Tried the generated file." },
+    ]);
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    const before = await runImplement({ db, config, callModel: first.callModel, checkpoint: store }, spec, planned);
+    assert.equal(before.status, "not ready");
+    assert.deepEqual(before.rounds.map((r) => [r.round, r.kept]), [[1, true], [2, false]]);
+    // The round's own refused edits are kept with it, so the page can say what stopped it.
+    assert.deepEqual(before.rounds[1]!.refused!.map((r) => r.file), ["src/Order.Designer.cs"]);
+    assert.deepEqual(before.rounds[0]!.refused, []);
+
+    // Without saved steps there is nothing to fix from: it says so before any call.
+    const none = roundsModel([]);
+    await assert.rejects(
+      runImplement({ db, config, callModel: none.callModel, fix: { lastRound: 4, fresh: true } }, spec, planned),
+      /no saved steps for this proposal to fix it from/,
+    );
+    assert.equal(none.requests.length, 0);
+
+    // The fix: straight to round 3 on round 1's proposal, with the person's note fenced in the prompt.
+    const fix = roundsModel([{ edits: [testFile], handoff: "Added the missing test." }]);
+    const lines: string[] = [];
+    const outcome = await runImplement(
+      { db, config, callModel: fix.callModel, checkpoint: store, onActivity: (a) => lines.push(a.text), fix: { lastRound: 4, note: "Add the test the check asks for.", fresh: true } },
+      spec,
+      await planImplement({ db, config, searchAvailable: false }, repo, "main", spec),
+    );
+    assert.equal(fix.implementerCalls().length, 1, "rounds 1 and 2 are not written again");
+    const call = fix.implementerCalls()[0]!;
+    assert.match(call.system, /This is a feedback round\./);
+    assert.match(call.system, /The person who asked for this round adds a note in <note-BOUNDARY>/);
+    assert.doesNotMatch(call.system, /Add the test the check asks for/, "the note never reaches the system prompt");
+    assert.match(call.user, /<note-([0-9a-f]{12})>\nAdd the test the check asks for\.\n<\/note-\1>/);
+    assert.match(lines[0]!, /^Fixing the proposal from its saved work: 2 rounds were done; up to 2 more rounds now\.$/);
+    assert.equal(outcome.status, "ready");
+    assert.deepEqual(outcome.rounds.map((r) => [r.round, r.kept, r.note ?? null]), [[1, false, null], [2, false, null], [3, true, "Add the test the check asks for."]]);
+    assert.match(outcome.patch!, /coupons\.find/);
+    assert.match(outcome.patch!, /^\+\+\+ b\/test\/checkout\.test\.js$/m);
+    // Its own spending only: one implementer call and one review; the first run's row keeps its own.
+    assert.ok(Math.abs(outcome.costUsd - 0.19) < 1e-9, `${outcome.costUsd}`);
+    assert.equal(runs.length, 2, "the run that had no saved steps wrote no row");
+    assert.ok(Math.abs((runs[1]![5] as number) - 0.19) < 1e-9);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a fix is tried even when what was left looked like it needed a person, but never past its last round", async () => {
+  const repo = makeTarget();
+  try {
+    const store = memoryStore();
+    const { db } = fakeDb();
+    // Round 1 changes nothing: not fixable by another round on its own, so the first run stops after it.
+    const first = roundsModel([{ edits: [], handoff: "I could not see enough." }]);
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    const before = await runImplement({ db, config, callModel: first.callModel, checkpoint: store }, spec, planned);
+    assert.equal(first.implementerCalls().length, 1);
+    assert.equal(before.rounds[0]!.stopped, "what is left needs a person, not another round");
+    assert.equal(before.status, "not ready");
+
+    // Asked by a person, one more round runs, and the fix stops at its last round however it came out.
+    const fix = roundsModel([{ edits: [checkoutFix], handoff: "Now the change." }, { edits: [testFile], handoff: "Never asked." }]);
+    const outcome = await runImplement({ db, config, callModel: fix.callModel, checkpoint: store, fix: { lastRound: 2, fresh: true } }, spec, planned);
+    assert.equal(fix.implementerCalls().length, 1, "one round, up to lastRound 2");
+    assert.equal(outcome.rounds.length, 2);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

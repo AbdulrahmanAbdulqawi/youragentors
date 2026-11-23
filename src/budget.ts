@@ -25,6 +25,8 @@ export async function spentThisMonth(db: Db): Promise<number> {
 const SPEND_KIND: Record<string, string> = {
   review: "reviews",
   implement: "changes",
+  // A suggested note for a change's next fix round (2026-11-23): part of making the change.
+  "fix-advice": "changes",
   ask: "questions",
   "implement-plan": "plans and specs",
   "implement-spec": "plans and specs",

@@ -1638,6 +1638,105 @@ function copyButton(label, text) {
   return button;
 }
 
+/** A reason as the run says it ("the review raised 1 blocker"), as a sentence. */
+const sentence = (s) => { const t = String(s ?? "").trim(); return t ? `${t[0].toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}` : ""; };
+
+/**
+ * Why a proposal is not ready, at the top of its page (asked for by Abdulrahman, 2026-11-23): what is left, the must-fix
+ * findings, what each round tried and why it stopped, and "Fix it", which carries the run on from its saved work.
+ */
+function whyBox(p) {
+  const blockers = (p.review?.issues ?? []).filter((i) => i.severity === "blocker");
+  const failedChecks = p.checks.filter((c) => !c.passed);
+  const rounds = p.rounds ?? [];
+  // DevCrew never writes generated files: said plainly when a round was stopped by that, so the note can work round it.
+  const said = (r) => [r.handoff, ...(r.refused ?? []).map((x) => `${x.file} ${x.reason}`)].join("\n");
+  const generated = rounds.some((r) => (r.refused ?? []).some((x) => /generated/i.test(x.reason)) || (r.round > 1 && /generated (code|file)/i.test(r.handoff)));
+  const ef = generated && rounds.some((r) => /\.Designer\.cs|ModelSnapshot|model snapshot/i.test(said(r)));
+
+  const left = h("div", { class: "why-left" },
+    h("ul", { class: "why-reasons" }, p.reasons.map((r) => h("li", {}, sentence(r)))),
+    blockers.map((i) => {
+      const note = i.notes?.[0] ?? {};
+      return h("div", { class: "why-item" },
+        h("div", { class: "row" }, h("span", { class: "tag bad" }, "Must fix"), h("span", { class: "muted small break" }, `${i.file}:${i.line}`)),
+        h("h3", { class: "finding-title" }, i.title),
+        note.explanation && h("p", { class: "body" }, withCode(note.explanation)),
+        note.suggestion && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(note.suggestion))));
+    }),
+    failedChecks.map((c) => h("div", { class: "why-item" },
+      h("div", { class: "row" }, h("span", { class: "tag bad" }, "Check failed"), h("span", { class: "muted small break" }, c.file)),
+      h("h3", { class: "finding-title" }, c.id),
+      h("p", { class: "body" }, c.why))),
+    rounds.length > 0 && h("div", { class: "why-rounds" },
+      h("h3", { class: "card-title" }, "What DevCrew already tried"),
+      h("ol", { class: "round-list" }, rounds.map((r) => h("li", { class: r.kept ? "kept" : "" },
+        h("div", { class: "row between" },
+          h("strong", {}, r.round === 1 ? "Round 1: wrote the change" : `Round ${r.round}: asked to fix ${plural(r.asked.length, "thing")}`),
+          h("span", { class: `tag ${r.verdict === "ready" ? "ok" : r.verdict === "failed" ? "bad" : "warn"}` }, r.kept ? "kept" : "not kept")),
+        r.note && h("p", { class: "small muted" }, "Your note: ", h("em", {}, r.note)),
+        h("p", { class: "small" }, r.verdict === "ready" ? "Ready." : r.reasons.map(sentence).join(" ")),
+        (r.refused ?? []).length > 0 && h("ul", { class: "small muted" }, r.refused.map((x) => h("li", {}, h("span", { class: "break" }, x.file), `: refused, ${x.reason}`))),
+        r.stopped && h("p", { class: "small muted" }, `Then it stopped: ${r.stopped}.`),
+        r.round > 1 && r.handoff && h("details", {}, h("summary", { class: "linkbtn" }, "What the implementer said in this round"), prose(r.handoff)))))));
+
+  // The way on: carry the run on from its saved work, with a note; or why it cannot.
+  const right = h("div", { class: "why-fix" }, h("h3", { class: "card-title" }, "Fix it"));
+  if ((p.fixedBy ?? []).length > 0) {
+    right.append(h("p", { class: "small" }, "Already fixed again: ",
+      p.fixedBy.map((f, i) => [i > 0 && ", ", h("a", { href: `#/proposal/${encodeURIComponent(f.id)}` }, `${when(f.startedAt)} (${statusOf(f.status).label.toLowerCase()})`)]), "."));
+  }
+  if (p.fix?.can) {
+    const note = h("textarea", { id: "fix-note", rows: 4, maxlength: p.fix.noteChars,
+      placeholder: generated ? "For example: write the migration without its Designer and snapshot files, and say in the handoff what I must run." : "For example: what to do differently, or what to leave for me." });
+    const go = h("button", { class: "btn primary", type: "button" }, "Fix it");
+    const status = h("div", { role: "status" });
+    // The AI's suggestion (2026-11-23): it reads what went wrong and fills the note; you read and edit it before Fix it.
+    const suggest = h("button", { class: "btn", type: "button" }, "Suggest a note");
+    const advice = h("div", { class: "advice", role: "status" });
+    suggest.addEventListener("click", async () => {
+      suggest.disabled = go.disabled = true;
+      fill(advice, h("p", { class: "small muted" }, "Reading why it isn't ready and what each round tried…"));
+      try {
+        const a = await api(`/api/proposals/${encodeURIComponent(p.id)}/fix-advice`, {});
+        note.value = a.note;
+        fill(advice,
+          a.why && h("p", { class: "small" }, a.why),
+          a.forYou.length > 0 && h("div", { class: "advice-you" }, h("strong", { class: "small" }, "Left for you"), h("ul", { class: "small" }, a.forYou.map((f) => h("li", {}, withCode(f))))),
+          h("p", { class: "small muted" }, `The note below is the suggestion: change it as you like. It cost ${money(a.costUsd)}.`));
+        note.focus();
+      } catch (error) {
+        fill(advice, failure(error));
+      } finally {
+        suggest.disabled = go.disabled = false;
+      }
+    });
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      try {
+        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/fix`, { note: note.value });
+        location.hash = `#/job/${job.id}`;
+      } catch (error) {
+        fill(status, failure(error));
+        go.disabled = false;
+      }
+    });
+    right.append(
+      h("p", { class: "small muted" }, `DevCrew carries the run on from its saved work, so nothing done so far is paid for again: up to ${plural(p.fix.rounds, "more round")} on what is left, at most ${money(p.fix.limitUsd)}. You get a new proposal; this one stays as it is.`),
+      generated && h("div", { class: "notice" }, `Part of what is left needs a generated file, which DevCrew never writes${ef ? " (here, Entity Framework's migration Designer and snapshot files)" : ""}. Another round alone may hit the same wall: say in the note how to do without it, or what you will do yourself.`),
+      h("div", { class: "row" }, suggest, h("span", { class: "small muted" }, `AI reads what went wrong and drafts the note, at most ${money(p.fix.adviceUsd)}.`)),
+      advice,
+      h("div", { class: "field" }, h("label", { for: "fix-note" }, "Anything to tell the implementer? (optional)"), note),
+      h("div", { class: "row" }, go),
+      status);
+  } else if (p.fix) {
+    right.append(h("p", { class: "small muted" }, p.fix.why));
+  }
+  return h("section", { class: "sheet why-box", "aria-label": "Why it is not ready" },
+    h("h2", { class: "sheet-k" }, "Why it isn't ready"),
+    h("div", { class: "why-cols" }, left, right));
+}
+
 /** The pull request box on a proposal page: plan first, then a typed yes. */
 function prBox(p) {
   const box = h("div", { class: "form pr-box" });
@@ -2309,7 +2408,9 @@ async function proposalView(id) {
     h("div", { class: "proposal-name" },
       h("span", { class: "ledger-row-meta" }, h("span", { class: "chip" }, p.project), `into ${shortRef(p.base)} · ${when(p.startedAt)} · took ${seconds(p.durationMs)}`),
       h("h1", { class: "proposal-title" }, name),
-      h("p", { class: "lede" }, p.headline)),
+      h("p", { class: "lede" }, p.headline),
+      // A fix of another proposal (2026-11-23): the way back to it.
+      p.fixes && h("p", { class: "small muted" }, "A fix of ", h("a", { href: `#/proposal/${encodeURIComponent(p.fixes)}` }, "an earlier proposal"), ", carried on from its saved work.")),
     h("div", { class: "proposal-verdict" },
       bot(pose, { size: 84, live: false, halo: true }),
       ledgerStamp(...stamp),
@@ -2439,6 +2540,7 @@ async function proposalView(id) {
   return [h("section", { class: "page" },
     head,
     h("section", { class: "sheet receipt", "aria-label": "How it went" }, written, checks, review, tests),
+    p.status === "not ready" && whyBox(p),
     h("div", { class: "proposal-cols" }, details, next))];
 }
 

@@ -1337,3 +1337,23 @@ select option { background-color: var(--field); color: var(--text); }
 /* History's month bar: questions in pale green, plans and specs in a deeper one (beside reviews, changes and tests). */
 .tone-questions { background: #8fb3aa; box-shadow: inset 0 0 0 1px var(--strong); }
 .tone-plans { background: #4f8a7e; }
+
+/* Why a proposal is not ready, and "Fix it" (2026-11-23): what is left on the left, the way on in a column beside it. */
+.why-box { border-top: 4px solid var(--warn); }
+.why-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 28px; align-items: start; }
+@media (max-width: 900px) { .why-cols { grid-template-columns: minmax(0, 1fr); } }
+.why-left { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.why-reasons { margin: 0; padding-left: 20px; font-size: 16px; font-weight: 600; }
+.why-item { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line-2); }
+.why-rounds { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line-2); }
+.round-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.round-list > li { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-left: 3px solid var(--line-3); background: var(--sunk); border-radius: 0 8px 8px 0; }
+.round-list > li.kept { border-left-color: var(--warn); }
+.round-list ul { margin: 0; padding-left: 18px; }
+.why-fix { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 18px; border: 1px solid var(--soft-line); border-radius: 10px; background: linear-gradient(var(--soft), var(--soft)), var(--panel); }
+.why-fix textarea { width: 100%; }
+.why-fix .field { flex: none; }
+.advice:empty { display: none; }
+.advice { display: flex; flex-direction: column; gap: 8px; }
+.advice-you { padding: 10px 12px; border-radius: 8px; background: var(--warn-bg); }
+.advice-you ul { margin: 6px 0 0; padding-left: 18px; }

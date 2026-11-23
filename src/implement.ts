@@ -70,6 +70,14 @@ export interface ImplementDeps {
    * 2026-11-22). Without it nothing is saved and every run starts from the beginning.
    */
   checkpoint?: CheckpointStore;
+  /**
+   * A person asked to fix a finished run's proposal (the proposal page's "Fix it", 2026-11-23): its saved steps are
+   * carried on although the run was done, with rounds up to `lastRound`, and `note`, the person's words, goes to every
+   * round. `fresh` when the steps are the finished run's (not a cut-off fix run's own): spending then starts at zero
+   * (what the first run spent is in its own row) and the first round is tried even when what was left looked like it
+   * needed a person. Without saved steps for this spec and base it throws.
+   */
+  fix?: { lastRound: number; note?: string; fresh: boolean };
 }
 
 /** How often, at most, the implementer's spending is written to the run's row while it works. */
@@ -188,6 +196,10 @@ export interface RoundRecord {
   changed: string[];
   /** The implementer's handoff for this round. */
   handoff: string;
+  /** This round's own edits that DevCrew refused, each with why (2026-11-23; absent before). */
+  refused?: Array<{ file: string; reason: string }>;
+  /** The person's note, on a round they asked for (2026-11-23). */
+  note?: string;
   /** The proposal's state after the round: "ready", "not ready" or "failed" (the implementer failed). */
   verdict: "ready" | "not ready" | "failed";
   /** Why it was not ready after the round. */
@@ -365,15 +377,21 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
   // read_file, edit_file and create_file come with the implementer's edit session.
   const tools: ModelTool[] = findTools(planned.repoRoot, planned.baseCommit, boundary, IMPLEMENTER_TOOL_BYTES);
   if (index) tools.push(indexSearchTool(db, index, boundary, IMPLEMENTER_TOOL_BYTES));
-  const extraRounds = deps.extraRounds ?? EXTRA_ROUNDS;
   const spent = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   // Carrying on from a run that was cut off (2026-11-22): its saved steps, used only for exactly this spec and base.
   const specKey = JSON.stringify(spec);
   const saved = deps.checkpoint ? asCheckpoint(await deps.checkpoint.load()) : undefined;
   const carry = saved && saved.spec === specKey && saved.baseCommit === planned.baseCommit ? saved : undefined;
+  // Fixing a finished run's proposal (2026-11-23): only from its saved steps, once its last round was tested (a cut-off
+  // fix run carries on from wherever its own steps stopped).
+  const { fix } = deps;
+  if (fix && (!carry || (fix.fresh && carry.stage !== "tested"))) throw new Error("There are no saved steps for this proposal to fix it from.");
+  // A finished run being fixed starts afresh on spending; a cut-off fix run carries on with what it had spent.
+  const fresh = fix?.fresh === true;
+  const extraRounds = fix ? fix.lastRound - 1 : (deps.extraRounds ?? EXTRA_ROUNDS);
   // What the cut-off run spent is already in the run log under its own row: this run's row counts only what it adds.
-  const carried = carry ? { ...carry.spent } : { inputTokens: 0, outputTokens: 0, costUsd: 0 };
-  if (carry) Object.assign(spent, carry.spent);
+  const carried = carry && !fresh ? { ...carry.spent } : { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+  if (carry && !fresh) Object.assign(spent, carry.spent);
   const own = () => ({
     inputTokens: spent.inputTokens - carried.inputTokens,
     outputTokens: spent.outputTokens - carried.outputTokens,
@@ -533,6 +551,8 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     asked,
     changed: result.ok ? [...result.edits.files.keys()] : [],
     handoff: result.ok ? result.edits.handoff : "",
+    refused: result.ok ? result.edits.refused.map((r) => ({ file: r.file, reason: r.reason })) : [],
+    ...(round > 1 && fix?.note ? { note: fix.note } : {}),
     verdict: p.failed ? "failed" : p.reasons.length === 0 ? "ready" : "not ready",
     reasons: p.reasons.map((r) => r.text),
     issues: fixableIssues(p),
@@ -580,9 +600,15 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
       implementer = carry.implementer;
       if (carry.stage === "tested") {
         kept = carry.kept!;
-        stop = carry.done === true;
+        stop = carry.done === true && !fresh;
         firstRound = carry.round + 1;
-        note(`Carrying on where the cut-off run stopped: round ${carry.round} was done and tested.`, true, "write");
+        note(
+          fresh
+            ? `Fixing the proposal from its saved work: ${plural(carry.round, "round was", "rounds were")} done; up to ${plural(fix.lastRound - carry.round, "more round", "more rounds")} now.`
+            : `Carrying on where the cut-off run stopped: round ${carry.round} was done and tested.`,
+          true,
+          "write",
+        );
       } else {
         const r = carry.reviewed!;
         note(`Carrying on where the cut-off run stopped: round ${carry.round}'s change was written, checked and reviewed; now its tests.`, true, "write");
@@ -610,7 +636,8 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     for (let round = firstRound; !stop; round++) {
       const last = rounds.at(-1)!;
       if (kept.failed || kept.reasons.length === 0) break;
-      if (kept.reasons.some((r) => !r.fixable)) {
+      // A person who asked for a fix gets its first round even when what is left looked like it needed them.
+      if (kept.reasons.some((r) => !r.fixable) && !(fresh && round === firstRound)) {
         last.stopped = "what is left needs a person, not another round";
         break;
       }
@@ -622,7 +649,7 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
       const left = planned.allowanceUsd - spent.costUsd;
       let prepared;
       try {
-        prepared = prepareFeedbackRound(spec, planned.prepared, feedbackOf(kept), {
+        prepared = prepareFeedbackRound(spec, planned.prepared, { ...feedbackOf(kept), ...(fix?.note ? { note: fix.note } : {}) }, {
           allowanceUsd: Math.min(planned.prepared.plan.allowanceUsd, left * IMPLEMENTER_SHARE),
           price: priceFor(config.model).price,
         });

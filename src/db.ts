@@ -193,6 +193,20 @@ export async function readCheckpoint(db: Db, key: string): Promise<unknown> {
   return rows[0]?.data;
 }
 
+/**
+ * What an implement run's saved steps are, without reading them whole (they hold every file of the change): the spec
+ * and base they are for, the stage and round, whether the run was done, and when they were saved. Undefined when none.
+ */
+export async function checkpointInfo(db: Db, key: string): Promise<{ spec: string; baseCommit: string; stage: string; round: number; done: boolean; at: Date } | undefined> {
+  const { rows } = await db.query(
+    "SELECT data->>'spec' AS spec, data->>'baseCommit' AS base, data->>'stage' AS stage, data->>'round' AS round, data->>'done' AS done, at FROM checkpoints WHERE key = $1",
+    [key],
+  );
+  const row = rows[0];
+  if (!row || typeof row.spec !== "string" || typeof row.base !== "string") return undefined;
+  return { spec: row.spec, baseCommit: row.base, stage: String(row.stage), round: Number(row.round), done: row.done === "true", at: row.at };
+}
+
 /** Saves a long run's steps under its key, replacing what was there. */
 export async function writeCheckpoint(db: Db, key: string, data: unknown): Promise<void> {
   await db.query(
