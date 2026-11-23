@@ -71,6 +71,8 @@ export interface TestSuiteSetup extends ProjectTests {
   database?: DatabaseRequest;
   /** A Node box's packages volume and the project's folder: mounted at its node_modules for each run. */
   packages?: PackagesMount;
+  /** A .NET box DevCrew built: EF Core migrations the implementer asks for are made in it (src/migrations.ts). */
+  dotnet?: boolean;
   /**
    * The suite can never run in a test box (its tests start their own containers): a person runs it. It does not stop
    * a proposal from being ready, but the proposal always says so (decided by Abdulrahman, 2026-11-22).
@@ -158,6 +160,8 @@ export async function getTestSuites(db: Db, project: string): Promise<TestSuiteS
     const base = {
       name: suiteName(suite), image: box?.image ?? "", command: [BOX_RUN_SCRIPT], scope,
       ...(script ? { script } : {}), ...(database ? { database } : {}), ...(packages ? { packages } : {}),
+      // A .NET box holds dotnet-ef when its project uses EF Core: migrations are made in it (2026-11-23).
+      ...(suite.kind === "dotnet" ? { dotnet: true } : {}),
     };
     const outdated = box?.state === "ready" && current !== undefined && box.recipe_hash !== current.get(key)?.hash;
     // Tests that start their own containers cannot run in a box with no Docker and no network: said, not run, so

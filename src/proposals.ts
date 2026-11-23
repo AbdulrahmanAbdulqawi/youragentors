@@ -101,6 +101,8 @@ interface StoredResult {
     created?: string[];
     refused?: Array<{ file: string; reason: string }>;
     outside?: Array<{ file: string; why: string }>;
+    migration?: { name: string; project: string; startupProject: string };
+    generated?: string[];
   };
   contract?: { passed?: boolean; checks?: Array<Record<string, unknown> & { passed?: boolean }> };
   tests?: Record<string, unknown>;
@@ -479,6 +481,9 @@ export async function readProposal(proposalsDir: string, id: string) {
     /** Files changed outside the spec, each with the implementer's reason; a person must accept them (decision D10). */
     outside: result.edits?.outside ?? [],
     outsideAccepted: await readOutsideAcceptance(folder),
+    /** The EF Core migration asked for, and the files dotnet ef wrote for it (2026-11-23). */
+    migration: result.edits?.migration ?? null,
+    generatedFiles: result.edits?.generated ?? [],
     checks: (result.contract?.checks ?? []).map((c) => ({
       id: String(c.id ?? ""),
       file: String(c.file ?? ""),

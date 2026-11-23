@@ -114,7 +114,14 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         "COPY deps/ /devcrew/deps/",
         // Restore with the internet on, into /opt/nuget; then that folder is NuGet's only source, so a test run restores offline.
         // The downloaded packages stay in this project's own cache, so a rebuild downloads only what is new.
-        `RUN --mount=type=cache,id=${cacheId(project, "nuget")},target=/devcrew-cache cd /devcrew/deps && NUGET_HTTP_CACHE_PATH=/devcrew-cache dotnet restore "${suite.path}" && chmod -R a+rX /opt/nuget && rm -rf /devcrew/deps`,
+        // dotnet-ef, for the migrations the implementer asks for (2026-11-23): the version of the project's own
+        // Microsoft.EntityFrameworkCore.Design, read from its project files, installed while the internet is on. It is
+        // installed from the root folder, so the project's own nuget.config does not choose where it comes from. A
+        // project without EF Core gets none.
+        `RUN --mount=type=cache,id=${cacheId(project, "nuget")},target=/devcrew-cache cd /devcrew/deps && NUGET_HTTP_CACHE_PATH=/devcrew-cache dotnet restore "${suite.path}" && chmod -R a+rX /opt/nuget` +
+          ` && v=$(grep -rhoE 'Include="Microsoft\\.EntityFrameworkCore\\.Design"[^>]*Version="[0-9][0-9A-Za-z.+-]*"' . | grep -oE 'Version="[^"]*"' | head -n 1 | cut -d'"' -f2)` +
+          ` && if [ -n "$v" ]; then cd / && NUGET_HTTP_CACHE_PATH=/devcrew-cache dotnet tool install dotnet-ef --version "$v" --tool-path /opt/dotnet-tools && chmod -R a+rX /opt/dotnet-tools; fi` +
+          " && rm -rf /devcrew/deps",
         "ENV RestoreSources=/opt/nuget",
         "",
       ].join("\n"),

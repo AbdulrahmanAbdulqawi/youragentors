@@ -16,7 +16,8 @@ import { type ContractResult, describeContract, runContract } from "./contract.t
 import { type Db, startRun, updateRun } from "./db.ts";
 import type { CheckpointStore } from "./checkpoint.ts";
 import { resolveCommit, resolveRepo } from "./diff.ts";
-import { baseFileReader, type CheckedEdits, type ReadBase } from "./edits.ts";
+import { baseFileReader, type CheckedEdits, type MigrationRequest, type ReadBase } from "./edits.ts";
+import { makeMigration } from "./migrations.ts";
 import type { OnActivity } from "./activity.ts";
 import { findTools } from "./find-tools.ts";
 import type { Embedder } from "./embed.ts";
@@ -37,7 +38,7 @@ import {
 import { priceFor } from "./pricing.ts";
 import type { TestSuiteSetup } from "./project-tests.ts";
 import { ProposalError, withProposal } from "./proposal.ts";
-import type { SandboxRequest, SandboxResult } from "./sandbox.ts";
+import { runInSandbox, type SandboxRequest, type SandboxResult } from "./sandbox.ts";
 import { buildErrors, type LiveTests, MAX_BUILD_ERRORS } from "./test-progress.ts";
 import { type BaseRunCache, runTestSuites, type TestOutcome } from "./test-run.ts";
 import { indexSearchTool, type ReviewResult, reviewAsJson, runReview } from "./review.ts";
@@ -258,6 +259,8 @@ export interface Proposal {
   tests?: TestOutcome;
   reasons: Reason[];
   failed: boolean;
+  /** What dotnet ef said when the migration asked for could not be made (2026-11-23): given to the next round. */
+  migrationError?: string;
 }
 
 const FIXABLE_TESTS = new Set(["failed", "new failures"]);
@@ -276,7 +279,9 @@ function runYourselfLine(tests: TestOutcome): string {
 function fixableIssues(p: Proposal): number {
   const checks = p.contract?.checks.filter((c) => !c.passed).length ?? 0;
   const tests = p.tests && FIXABLE_TESTS.has(p.tests.verdict) ? Math.max(1, p.tests.newFailures.length) : 0;
-  return checks + tests + reviewFindings(p, checks + tests > 0).length;
+  // A migration dotnet ef could not make is a problem a round can fix (2026-11-23).
+  const migration = p.migrationError ? 1 : 0;
+  return checks + tests + migration + reviewFindings(p, checks + tests + migration > 0).length;
 }
 
 /** The review issues a round is asked to fix. Nits count alongside another problem, or at NIT_CONFIDENCE. */
@@ -292,6 +297,7 @@ function askedOf(p: Proposal): string[] {
   const tests = p.tests && FIXABLE_TESTS.has(p.tests.verdict) ? p.tests : undefined;
   return [
     ...checks.map((c) => `code check ${c.id} failed`),
+    ...(p.migrationError && p.edits?.migration ? [`the migration ${p.edits.migration.name} could not be made`] : []),
     ...(tests ? [`the project's tests: ${tests.verdict}${tests.newFailures.length > 0 ? ` (${tests.newFailures.slice(0, 5).join(", ")})` : ""}`] : []),
     ...reviewFindings(p, checks.length > 0 || tests !== undefined)
       .slice(0, FEEDBACK_FINDINGS)
@@ -305,7 +311,10 @@ export function feedbackOf(p: Proposal): RoundFeedback {
   // A big changed file is shown by its changed parts only, so the round's first turn stays within what it may spend.
   const parts = diffByFile(p.patch ?? "");
   const excerpts = new Map<string, string>();
-  for (const [path, text] of p.edits!.files) {
+  // The files dotnet ef made are named, not shown: they are long, and the implementer never edits them (2026-11-23).
+  const made = new Set(p.edits!.generated ?? []);
+  const current = new Map([...p.edits!.files].filter(([path]) => !made.has(path)));
+  for (const [path, text] of current) {
     const part = parts.get(path);
     if (part !== undefined && Buffer.byteLength(text, "utf8") > FEEDBACK_FULL_FILE_BYTES) excerpts.set(path, part);
   }
@@ -315,7 +324,10 @@ export function feedbackOf(p: Proposal): RoundFeedback {
     .map((s) => s.proposal?.outputTail ?? "");
   const errors = [...new Set(outputs.flatMap((o) => buildErrors(o)))].slice(0, MAX_BUILD_ERRORS);
   return {
-    current: p.edits!.files,
+    current,
+    ...(p.edits!.migration
+      ? { migration: { name: p.edits!.migration.name, made: [...made], ...(p.migrationError ? { error: p.migrationError } : {}) } }
+      : {}),
     ...(excerpts.size > 0 ? { excerpts } : {}),
     checks: failedChecks.map((c) => ({ id: c.id, file: c.file, must: c.must, pattern: c.pattern, why: c.why, reason: c.reason })),
     tests: tests && {
@@ -353,6 +365,21 @@ function mergeEdits(before: CheckedEdits, round: CheckedEdits): CheckedEdits {
     created: new Set([...before.created, ...round.created]),
     unfinished: round.unfinished ?? before.unfinished,
     outside: [...before.outside, ...round.outside.filter((o) => !before.outside.some((b) => b.file === o.file))],
+    // A later round's request replaces the earlier one; the files dotnet ef made stay until it makes them again.
+    ...((round.migration ?? before.migration) ? { migration: round.migration ?? before.migration } : {}),
+    ...(before.generated ? { generated: before.generated } : {}),
+  };
+}
+
+/** The change without the files dotnet ef made: a file it changed goes back to the base, one it created goes. */
+export function withoutGenerated(edits: CheckedEdits): CheckedEdits {
+  const generated = new Set(edits.generated ?? []);
+  if (generated.size === 0) return edits;
+  const { generated: _made, ...rest } = edits;
+  return {
+    ...rest,
+    files: new Map([...edits.files].filter(([path]) => !generated.has(path))),
+    created: new Set([...edits.created].filter((path) => !generated.has(path))),
   };
 }
 
@@ -540,10 +567,73 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
     if (own.files.size === 0) implementerReasons.push({ text: "the implementer proposed no change; its handoff says why", fixable: false });
     if (own.refused.length > 0) implementerReasons.push({ text: `${plural(own.refused.length, "edit was", "edits were")} refused`, fixable: false });
     if (edits.files.size === 0) return { edits, reasons: implementerReasons, failed: false };
-    const built = await build(edits);
+    // The migration the implementer asked for, made by dotnet ef (2026-11-23): again whenever the change moves on, as
+    // the model it migrates may have changed. Without it the change is still built, and the reason says why.
+    let migrationError: string | undefined;
+    const wanted = own.migration ?? before?.migration;
+    let withMigration = edits;
+    if (wanted && (own.migration || own.files.size > 0)) {
+      const made = await migrate(edits, wanted);
+      if ("error" in made) {
+        migrationError = made.error;
+        withMigration = withoutGenerated(edits);
+        implementerReasons.push({ text: `the migration ${wanted.name} could not be made: ${made.error.split("\n")[0]}`, fixable: made.fixable });
+      } else {
+        withMigration = made.edits;
+      }
+    }
+    if (withMigration.files.size === 0) return { edits: withMigration, reasons: implementerReasons, failed: false };
+    const built = await build(withMigration);
     // Written, checked and reviewed: saved before the tests, the longest step, so a cut-off run carries on from here.
     await saveStep({ stage: "reviewed", round: round.round, ...(round.round > 1 ? { kept } : {}), reviewed: { asked: round.asked, result, implementerReasons, built, costBefore: round.costBefore } });
-    return finish(built, implementerReasons);
+    const judged = await finish(built, implementerReasons);
+    return migrationError ? { ...judged, migrationError } : judged;
+  };
+
+  /**
+   * Runs dotnet ef migrations add for `m` in the project's .NET test box, on the change without any files an earlier
+   * migration made, and returns the change with the files dotnet ef wrote (2026-11-23). An error says whether another
+   * round could fix it: not when there is no box to make it in.
+   */
+  const migrate = async (edits: CheckedEdits, m: MigrationRequest): Promise<{ edits: CheckedEdits } | { error: string; fixable: boolean }> => {
+    const box = deps.tests?.suites.find((s) => s.dotnet && !s.unavailable && s.image);
+    if (!box) {
+      const why = deps.tests?.suites.find((s) => s.dotnet)?.unavailable;
+      return { error: why ? `the .NET test box cannot be used: ${why}` : "this project has no .NET test box to make it in", fixable: false };
+    }
+    const plain = withoutGenerated(edits);
+    if (plain.files.size === 0) return { error: "the change has nothing to migrate", fixable: true };
+    note(`Making the database migration ${m.name} with dotnet ef in the .NET test box.`, true, "check");
+    let patch: string;
+    try {
+      patch = await withProposal(planned.repoRoot, planned.baseCommit, plain.files, async (proposal) => proposal.patch);
+    } catch (error) {
+      if (!(error instanceof ProposalError)) throw error;
+      return { error: error.message, fixable: true };
+    }
+    const made = await makeMigration(deps.tests?.run ?? runInSandbox, box, { repoRoot: planned.repoRoot, baseCommit: planned.baseCommit, patch }, m);
+    if ("error" in made) {
+      note(`The migration could not be made: ${made.error.split("\n")[0]}`);
+      return { error: made.error, fixable: !/not in this test box|could not run dotnet ef/.test(made.error) };
+    }
+    const files = new Map(plain.files);
+    const created = new Set(plain.created);
+    // Line breaks as the project keeps its migrations: dotnet ef in the Linux box writes LF.
+    let crlf = false;
+    const texts = new Map<string, string>();
+    for (const [path, text] of made.files) {
+      const base = await readBase(path);
+      if ("text" in base) {
+        if (base.text.includes("\r\n")) crlf = true;
+        texts.set(path, base.text.includes("\r\n") ? text.replace(/\r?\n/g, "\r\n") : text);
+      } else {
+        created.add(path);
+        texts.set(path, text);
+      }
+    }
+    for (const [path, text] of texts) files.set(path, crlf && created.has(path) ? text.replace(/\r?\n/g, "\r\n") : text);
+    note(`The migration is made: dotnet ef wrote ${plural(made.files.size, "file", "files")}.`);
+    return { edits: { ...plain, files, created, migration: m, generated: [...made.files.keys()] } };
   };
 
   const record = (round: number, asked: string[], result: ImplementerResult, p: Proposal, roundStarted: number, costBefore: number): RoundRecord => ({
@@ -787,6 +877,9 @@ export function resultJson(config: Config, spec: Spec, planned: PlannedImplement
       created: [...edits.created],
       outside: edits.outside,
       unfinished: edits.unfinished,
+      // The migration asked for, and the files dotnet ef wrote for it (2026-11-23).
+      migration: edits.migration,
+      generated: edits.generated,
     },
     contract,
     review: review && reviewAsJson(config, review),

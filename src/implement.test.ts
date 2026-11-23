@@ -819,3 +819,117 @@ test("a fix is tried even when what was left looked like it needed a person, but
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+// --- Migrations made by dotnet ef (2026-11-23) ---
+
+function makeEfTarget(): string {
+  const repo = mkdtempSync(path.join(tmpdir(), "devcrew-ef-"));
+  git(repo, "init", "-q", "-b", "main");
+  for (const dir of ["Shop.Data/Migrations", "Shop.Server"]) mkdirSync(path.join(repo, dir), { recursive: true });
+  writeFileSync(path.join(repo, "Shop.Data/Shop.Data.csproj"), "<Project />\n");
+  writeFileSync(path.join(repo, "Shop.Server/Shop.Server.csproj"), "<Project />\n");
+  writeFileSync(path.join(repo, "Shop.Data/Order.cs"), "public class Order {}\n");
+  // Kept with CRLF breaks, as a Windows project keeps its migrations: what dotnet ef writes must keep them.
+  writeFileSync(path.join(repo, "Shop.Data/Migrations/ShopModelSnapshot.cs"), "partial class ShopModelSnapshot\r\n{\r\n}\r\n");
+  // Committed as written: a git set to turn CRLF into LF (as on Windows) would otherwise store LF.
+  git(repo, "-c", "core.autocrlf=false", "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  return repo;
+}
+
+const efSpec: Spec = {
+  ticket: "Orders need a note.",
+  goal: "An order keeps a note.",
+  files: ["Shop.Data/Order.cs", "Shop.Data/Migrations/*"],
+  checks: [{ id: "order-note", file: "Shop.Data/Order.cs", pattern: "Note", must: "match", why: "the order has a note" }],
+  forYou: [],
+};
+const MIGRATION = "Shop.Data/Migrations/20261123120000_AddOrderNote.cs";
+const SNAPSHOT = "Shop.Data/Migrations/ShopModelSnapshot.cs";
+
+/** The implementer asks for the migration and adds the note; the reviewers find nothing. */
+const efModel = (asks = true): CallModel => async (request) => {
+  const usage = { inputTokens: 1000, outputTokens: 100, apiDurationMs: 500, modelsUsed: ["claude-opus-5-5"], costUsd: 0.04 };
+  if (/You are the implementer/.test(request.system)) {
+    if (asks) await request.tools!.list.find((t) => t.name === "add_migration")!.run({ name: "AddOrderNote", project: "Shop.Data/Shop.Data.csproj", startup_project: "Shop.Server/Shop.Server.csproj" });
+    return { ...usage, text: JSON.stringify({ edits: [{ file: "Shop.Data/Order.cs", find: "public class Order {}", replace: "public class Order { public string? Note { get; set; } }" }], handoff: "Added the note." }) };
+  }
+  return { ...usage, costUsd: 0.01, text: '{"findings": []}' };
+};
+
+/** A fake sandbox: dotnet ef writes a migration and changes the snapshot; tests pass. */
+function efBox(ef: Partial<Awaited<ReturnType<typeof passing>>> = {}) {
+  const seen: { script?: string; patch?: string }[] = [];
+  const run = async (request: { script?: string; patch?: string }) => {
+    seen.push({ script: request.script, patch: request.patch });
+    if (request.script?.includes("dotnet-ef migrations add")) {
+      return {
+        ...(await passing()),
+        reports: {
+          "devcrew-migration.txt": `gen-1\t${MIGRATION}\ngen-2\t${SNAPSHOT}\n`,
+          "gen-1": "public partial class AddOrderNote : Migration\n{\n}\n",
+          "gen-2": "partial class ShopModelSnapshot\n{\n  // Note\n}\n",
+        },
+        ...ef,
+      };
+    }
+    return passing();
+  };
+  const suites = [{ name: ".NET", image: "devcrew-test/shop-dotnet", command: ["/devcrew/run-tests"], script: "#!/bin/sh\n", dotnet: true as const }];
+  return { seen, tests: { suites, run: run as never } };
+}
+
+test("a migration the implementer asks for is made by dotnet ef in the .NET box and joins the change", async () => {
+  const repo = makeEfTarget();
+  try {
+    const { db } = fakeDb();
+    const box = efBox();
+    const requests: ModelRequest[] = [];
+    const model = efModel();
+    const callModel: CallModel = async (request) => (requests.push(request), model(request));
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", efSpec);
+    const outcome = await runImplement({ db, config, callModel, tests: box.tests, extraRounds: 0 }, efSpec, planned);
+    // Offered because the spec allows the migrations folder, and explained in the system prompt.
+    const implementer = requests.find((r) => /You are the implementer/.test(r.system))!;
+    assert.ok(implementer.tools!.list.some((t) => t.name === "add_migration"));
+    assert.match(implementer.system, /add_migration \{"name", "project", "startup_project"\}/);
+    assert.equal(outcome.status, "ready", outcome.headline);
+    assert.deepEqual(outcome.edits!.generated, [MIGRATION, SNAPSHOT]);
+    assert.deepEqual(outcome.edits!.migration, { name: "AddOrderNote", project: "Shop.Data/Shop.Data.csproj", startupProject: "Shop.Server/Shop.Server.csproj" });
+    // dotnet ef ran on the change without any migration file; the tests ran on the change with them.
+    const [ef, ...testRuns] = box.seen;
+    assert.match(ef!.script!, /dotnet-ef migrations add 'AddOrderNote'/);
+    assert.match(ef!.patch!, /\+\+\+ b\/Shop\.Data\/Order\.cs/);
+    assert.doesNotMatch(ef!.patch!, /Migrations/);
+    assert.ok(testRuns.some((r) => r.patch?.includes(`+++ b/${MIGRATION}`) && r.patch.includes(`+++ b/${SNAPSHOT}`)), "the tests ran with the migration");
+    // The project's CRLF snapshot keeps CRLF; the new migration takes it too.
+    assert.match(outcome.edits!.files.get(SNAPSHOT)!, /\{\r\n {2}\/\/ Note\r\n\}\r\n$/);
+    assert.ok(outcome.edits!.created.has(MIGRATION));
+    assert.ok(!outcome.edits!.created.has(SNAPSHOT));
+    const saved = JSON.parse(proposalFiles(config, efSpec, planned, outcome)["result.json"]!);
+    assert.deepEqual(saved.edits.generated, [MIGRATION, SNAPSHOT]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a migration dotnet ef could not make is a reason another round can fix; without a .NET box it needs a person", async () => {
+  const repo = makeEfTarget();
+  try {
+    const { db } = fakeDb();
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", efSpec);
+    const failing = efBox({ exitCode: 1, passed: false, outputTail: "Build FAILED.\nerror CS1002: ; expected", reports: {} });
+    const failed = await runImplement({ db, config, callModel: efModel(), tests: failing.tests, extraRounds: 0 }, efSpec, planned);
+    assert.equal(failed.status, "not ready");
+    assert.deepEqual(failed.reasons, ["the migration AddOrderNote could not be made: dotnet ef migrations add AddOrderNote failed (exit 1):"]);
+    assert.equal(failed.edits!.generated, undefined, "no file of a failed run is kept");
+    // The next round is told what dotnet ef said.
+    const feedback = feedbackOf({ ...failed, reasons: [], failed: false, migrationError: "dotnet ef migrations add AddOrderNote failed (exit 1):\nerror CS1002: ; expected" });
+    assert.deepEqual(feedback.migration, { name: "AddOrderNote", made: [], error: "dotnet ef migrations add AddOrderNote failed (exit 1):\nerror CS1002: ; expected" });
+
+    const noBox = await runImplement({ db, config, callModel: efModel(), tests: { suites: [], run: passing as never }, extraRounds: 0 }, efSpec, planned);
+    assert.deepEqual(noBox.reasons, ["the migration AddOrderNote could not be made: this project has no .NET test box to make it in"]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

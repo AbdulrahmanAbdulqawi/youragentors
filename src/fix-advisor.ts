@@ -27,6 +27,8 @@ export interface FixAdviceInput {
   goal: string;
   /** The files the spec lets the change touch. */
   files: string[];
+  /** Whether the spec allows a migrations folder, so the implementer can ask dotnet ef for a migration (2026-11-23). */
+  migrations?: boolean;
   /** What the spec already leaves for a person. */
   forYou: string[];
   /** Why it is not ready, as the run said it. */
@@ -56,7 +58,8 @@ export function fixAdvisorPrompt(input: FixAdviceInput, boundary: string): { sys
 What the implementer can and cannot do (DevCrew's fixed rules; your note must never ask it to break them):
 - It edits only the files the spec allows. Another file needs a one-sentence reason, and a person must accept it.
 - It never writes CI configuration, environment files, generated code (such as an EF Core migration's Designer file and the model snapshot, *.g.cs or *.g.dart files), binary or lock files, and it cannot read generated files. An edit to one is refused, and a round with a refused edit is not kept.
-- It cannot run commands, build, or run tests. DevCrew builds, checks, reviews and tests after the round.
+- It cannot run commands, build, or run tests. DevCrew builds, checks, reviews and tests after the round.${input.migrations ? `
+- This spec allows a migrations folder, so it can ask for an EF Core migration with its add_migration tool (a name, the project with the DbContext, the startup project). DevCrew then runs dotnet ef migrations add in the project's test box and adds the files it writes (the migration, its Designer file and the snapshot) to the change, before the tests. When the change needs a migration, the note tells it to ask for one; never leave that to the person.` : ""}
 
 You are given, in the user message, inside a tag that carries a random boundary:
 - <proposal-BOUNDARY>: the spec's goal and files, why the proposal is not ready, the review's findings, the failed checks, and every round: what it was asked, how it came out, its refused edits, why the loop stopped, and what the implementer said.

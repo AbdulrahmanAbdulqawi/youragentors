@@ -84,3 +84,10 @@ test("no call when the month is used up", async () => {
   const { db } = fakeDb(config.budget.maxUsdPerMonth);
   await assert.rejects(prepareFixAdvisor({ db, config }, input), BudgetError);
 });
+
+test("when the spec allows a migrations folder, the advisor knows the implementer can ask dotnet ef for one", () => {
+  assert.doesNotMatch(fixAdvisorPrompt(input, "0123456789ab").system, /add_migration/);
+  const offered = fixAdvisorPrompt({ ...input, migrations: true }, "0123456789ab").system;
+  assert.match(offered, /add_migration tool/);
+  assert.match(offered, /never leave that to the person/);
+});

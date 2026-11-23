@@ -172,7 +172,30 @@ export interface CheckedEdits {
    * edits it made are kept, built and shown.
    */
   unfinished?: string;
+  /**
+   * The EF Core migration the implementer asked for (2026-11-23, decided by Abdulrahman: "allow it to do so"): DevCrew
+   * runs `dotnet ef migrations add` for it in the .NET test box after the edits. Never written by the model.
+   */
+  migration?: MigrationRequest;
+  /** Files `dotnet ef` wrote for that migration and DevCrew put into the change: the migration, its Designer, the snapshot. */
+  generated?: string[];
 }
+
+/** A migration as the implementer asks for it: its name, the project that holds the DbContext, and the startup project. */
+export interface MigrationRequest {
+  name: string;
+  project: string;
+  startupProject: string;
+}
+
+/** A migration's name: a C# class name, as `dotnet ef` makes one from it. */
+export const MIGRATION_NAME = /^[A-Z][A-Za-z0-9]{2,80}$/;
+
+/** Whether a path lies in a migrations folder, where only `dotnet ef` writes when migrations are offered. */
+export const inMigrationsFolder = (path: string): boolean => /(^|\/)migrations\//i.test(path);
+
+/** Whether a spec offers migrations: it allows a migrations folder. */
+export const specOffersMigrations = (allowed: readonly string[]): boolean => allowed.some((entry) => /(^|\/)migrations(\/|$)/i.test(entry));
 
 /** Overlapping occurrences too: "aa" occurs twice in "aaa". */
 function occurrences(text: string, find: string): number {
@@ -209,10 +232,39 @@ export class EditSession {
   /** Files outside the spec, with the reason the first edit to each gave. */
   readonly #outside = new Map<string, string>();
   #count = 0;
+  /** Whether the spec offers migrations: then a migrations folder is written by `dotnet ef` only, never by an edit. */
+  readonly #migrations: boolean;
+  #migration: MigrationRequest | undefined;
 
   constructor(allowed: readonly string[], readBase: ReadBase) {
     this.#allowed = allowed;
     this.#readBase = readBase;
+    this.#migrations = specOffersMigrations(allowed);
+  }
+
+  /**
+   * Records the migration the implementer asks for (2026-11-23), or says why not: a plain name, and two project files
+   * of the repository, the first with its migrations folder allowed by the spec. Asking again replaces it.
+   */
+  async requestMigration(args: { name: string; project: string; startupProject: string }): Promise<string> {
+    if (!this.#migrations) return "Refused: this spec does not allow a migrations folder, so it cannot have a migration.";
+    if (!MIGRATION_NAME.test(args.name)) return "Refused: the name must be a C# class name, like AddWhatsAppTemplateSends (letters and digits, starting with a capital).";
+    const projects: string[] = [];
+    for (const raw of [args.project, args.startupProject]) {
+      const checked = checkRepoPath(raw);
+      if ("refused" in checked) return `Refused: ${raw.slice(0, 200)}: ${checked.refused}.`;
+      if (!/\.csproj$/i.test(checked.path)) return `Refused: ${checked.path} is not a .csproj file.`;
+      const base = await this.#readBase(checked.path);
+      if (!("text" in base)) return `Refused: there is no project file ${checked.path} in the repository.`;
+      projects.push(checked.path);
+    }
+    const [project, startupProject] = projects as [string, string];
+    const dir = project.includes("/") ? project.slice(0, project.lastIndexOf("/") + 1) : "";
+    if (!allowsFile(this.#allowed, `${dir}Migrations/${args.name}.cs`)) {
+      return `Refused: the spec does not allow ${dir}Migrations/, where the migration would be written.`;
+    }
+    this.#migration = { name: args.name, project, startupProject };
+    return `Recorded: after your edits, DevCrew runs dotnet ef migrations add ${args.name} --project ${project} --startup-project ${startupProject} in the test box, and adds the files it writes to the change. Do not write migration files yourself.`;
   }
 
   /** How many edits were accepted so far. */
@@ -250,6 +302,8 @@ export class EditSession {
     const path = checked.path;
     const forbidden = forbiddenFile(path);
     if (forbidden) return refuse(forbidden);
+    // Where migrations are offered, a migrations folder is written by dotnet ef alone (2026-11-23).
+    if (this.#migrations && inMigrationsFolder(path)) return refuse(MIGRATIONS_BY_TOOL);
     // A file the spec does not name is allowed only with a reason, and only
     // after the forbidden files above are refused: a reason never opens those.
     const inSpec = allowsFile(this.#allowed, path);
@@ -317,9 +371,13 @@ export class EditSession {
       files,
       created: new Set(this.#created),
       outside: [...this.#outside].map(([file, why]) => ({ file, why })),
+      ...(this.#migration ? { migration: { ...this.#migration } } : {}),
     };
   }
 }
+
+/** Why an edit in a migrations folder is refused when the spec offers migrations. */
+export const MIGRATIONS_BY_TOOL = "migration files are made by dotnet ef, not written by hand: ask for one with add_migration";
 
 /**
  * Checks each edit and applies the ones that pass, in order, in memory. A

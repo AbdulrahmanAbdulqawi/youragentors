@@ -1697,7 +1697,10 @@ function generatedWall(p) {
   const rounds = p.rounds ?? [];
   const said = (r) => [r.handoff, ...(r.refused ?? []).map((x) => `${x.file} ${x.reason}`)].join("\n");
   const generated = rounds.some((r) => (r.refused ?? []).some((x) => /generated/i.test(x.reason)) || (r.round > 1 && /generated (code|file)/i.test(r.handoff)));
-  return { generated, ef: generated && rounds.some((r) => /\.Designer\.cs|ModelSnapshot|model snapshot/i.test(said(r))) };
+  const ef = generated && rounds.some((r) => /\.Designer\.cs|ModelSnapshot|model snapshot/i.test(said(r)));
+  // A spec that allows a migrations folder has its EF migration made by dotnet ef (decision D17): no wall then.
+  const offered = (p.spec?.files ?? []).some((f) => /(^|\/)migrations(\/|$)/i.test(f));
+  return { generated: generated && !(ef && offered), ef, offered };
 }
 
 /**
@@ -1765,6 +1768,7 @@ function choicesBox(p) {
     fill(panel,
       h("h3", { class: "card-title" }, "Fix it from the saved work"),
       wall.generated && h("div", { class: "notice" }, `Part of what is left needs a generated file, which DevCrew never writes${wall.ef ? " (here, Entity Framework's migration Designer and snapshot files)" : ""}. Say in the note how to do without it, or let the AI suggest one.`),
+      wall.offered && h("p", { class: "small muted" }, "This spec allows a migrations folder: the implementer can ask for an EF migration, and DevCrew makes it with dotnet ef in the test box before the tests."),
       h("div", { class: "field" }, h("label", { for: "fix-note" }, "Note for the implementer (optional)"), note),
       h("div", { class: "row" }, go,
         h("button", { class: "btn", type: "button", onclick: () => choose("suggest") }, glyph("run-spec", 18), st.note ? "Ask the AI again" : "Let the AI suggest a note")),
@@ -2530,7 +2534,10 @@ async function proposalView(id) {
   const count = (severity) => (p.review?.issues ?? []).filter((i) => (i.severity ?? "nit") === severity).length;
   const findings = p.review ? items({ issues: p.review.issues, unsure: p.review.unsure ?? [] }) : [];
 
+  const made = new Set(p.generatedFiles ?? []);
   const filesTab = () => [
+    p.migration && h("p", { class: "small muted" }, "The migration ", h("code", { class: "inline" }, p.migration.name),
+      made.size > 0 ? ` was made by dotnet ef in the test box: ${plural(made.size, "file")} below, marked.` : " was asked for, but dotnet ef could not make it: see why it isn't ready."),
     h("span", { class: "squares", role: "img", "aria-label": `${plural(files.length, "file")}: ${created.size} new, ${files.length - created.size} changed${outside.size ? `, ${outside.size} outside the spec` : ""}` },
       files.map((f) => h("i", { class: sq(f), title: f }))),
     h("span", { class: "legend", "aria-hidden": "true" },
@@ -2543,7 +2550,9 @@ async function proposalView(id) {
         h("i", { class: sq(f), "aria-hidden": "true" }),
         h("span", { class: "file-path" }, h("span", { class: "dir" }, cut >= 0 ? f.slice(0, cut + 1) : ""), h("strong", {}, cut >= 0 ? f.slice(cut + 1) : f)),
         h("span", { class: "sr-only" }, outside.has(f) ? " (outside the spec)" : created.has(f) ? " (new)" : " (changed)"),
-        outside.has(f) && h("span", { class: "tag warn" }, "Outside the spec"));
+        outside.has(f) && h("span", { class: "tag warn" }, "Outside the spec"),
+        // Written by dotnet ef for the migration the implementer asked for, not by the model (2026-11-23).
+        made.has(f) && h("span", { class: "tag" }, "Made by dotnet ef"));
     })),
     p.patch ? h("details", { class: "diff-box" }, h("summary", { class: "linkbtn" }, "Show the change, line by line"), diffView(p.patch)) : h("p", { class: "body" }, "No change was proposed."),
     (p.outside ?? []).length > 0 && [h("h3", { class: "card-title" }, "Changed outside the spec"),

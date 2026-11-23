@@ -33,6 +33,7 @@ import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
 import { EXTRA_ROUNDS, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { adviseFix, FIX_ADVICE_MAX_USD, type FixAdviceInput, prepareFixAdvisor } from "./fix-advisor.ts";
+import { specOffersMigrations } from "./edits.ts";
 import { FIX_NOTE_CHARS, IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { gitHubPullRequests, OpenPrError, openPr, planOpenPr, type PullRequestApi, type Runner } from "./open-pr.ts";
 import { baseRunCache, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
@@ -292,6 +293,7 @@ function adviceInput(view: ProposalView): FixAdviceInput {
   return {
     goal: view.spec?.goal ?? view.goal,
     files: view.spec?.files ?? [],
+    migrations: specOffersMigrations(view.spec?.files ?? []),
     forYou: view.spec?.forYou ?? [],
     reasons: view.reasons,
     findings: issues.slice(0, 8),
