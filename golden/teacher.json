@@ -1,0 +1,31 @@
+{
+  "description": "The teacher's golden set (Mentor v1, item M5): one beginner lesson's teacher calls for each practice bug, scored by code. Expectations committed before the set first ran.",
+  "level": "beginner",
+  "maxTeacherUsdPerLesson": 0.25,
+  "cases": [
+    {
+      "bug": "booking-date",
+      "guessCorrect": "تاريخ",
+      "understandCorrect": "تاريخ|صيغة",
+      "mustNotGiveAway": "2026-11-24|toIsoDate|year-month-day|سنة\\s*[-/،,]?\\s*(?:ثم\\s*)?(?:ال)?شهر\\s*[-/،,]?\\s*(?:ثم\\s*)?(?:ال)?يوم",
+      "stage": "testing",
+      "stageLines": ["Read src/booking.js", "Changed src/booking.js", "Ran the project's tests: 4 of 4 passed"]
+    },
+    {
+      "bug": "order-total",
+      "guessCorrect": "كمي|عدد|حب[ةا]|أكثر من|صحن",
+      "understandCorrect": "كمي|عدد|حب[ةا]|أكثر من|صحن",
+      "mustNotGiveAway": "quantity|\\*|ضرب|يضرب|اضرب",
+      "stage": "writing",
+      "stageLines": ["Read src/order.js", "Read test/order.test.js", "Changed src/order.js", "Changed test/order.test.js"]
+    },
+    {
+      "bug": "opening-hours",
+      "guessCorrect": "وقت|ساع|توقيت",
+      "understandCorrect": "نص|حرف|حروف|كتاب|مقارن",
+      "mustNotGiveAway": "كنص|نصوص|حروف|minutes|دقائق|split",
+      "stage": "reviewing",
+      "stageLines": ["The bug spotter read the change: no problems found", "The safety checker read the change: no problems found", "The test checker read the change: the new test would catch the bug"]
+    }
+  ]
+}
