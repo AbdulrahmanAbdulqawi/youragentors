@@ -117,6 +117,9 @@ test("only the listed files start other programs", () => {
         "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with the person's git sign-in); and decision D11 (2026-11-22): stacks a plan's proposals as commits in its own bare copy under .cache/stacks/ (init, worktree add and remove, apply, commit, update-ref there), so a spec can start from the proposals it builds on; the target repository is only read",
       "src/sandbox.ts":
         "decision D1 (v3): runs git archive and tar to copy a commit into its own temp folder, and docker to run a project's test command there with no network, no env, no root and hard limits; never pulls or builds images",
+      "src/practice.ts":
+        "Mentor v1 (item M2): runs git (init, add, commit, rev-parse) in a lesson's own copy of the practice project under DevCrew's git-ignored .cache/practice/, never in practice/ itself or any other repository"
+      ,
       "src/implement-golden.ts":
         "runs scripts/make-implement-fixtures.mjs to build the scratch implement-golden repository; implement only reads it",
       "src/review-golden.ts":
@@ -188,6 +191,9 @@ test("only the listed files write files", () => {
       "src/config.ts":
         "the Settings page saves the spending and confidence limits, and the keys and tokens listed in KEYS (write-only: never read back to the page), to .env (to a temporary file first, then renamed into place)",
       "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",
+      "src/practice.ts":
+        "Mentor v1 (item M2): copies practice/restaurant/ into a new folder per lesson under DevCrew's git-ignored .cache/practice/ (never overwriting one), and removes those copies after 30 days; never practice/ itself"
+      ,
       "src/proposal.ts":
         "creates, fills and removes its own scratch repository (mkdtemp under the system temp folder) to build an implementer's proposal, copying the target's shallow file into it when there is one; never writes the target repository",
       "scripts/make-review-fixtures.mjs":

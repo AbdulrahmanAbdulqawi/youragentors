@@ -1,0 +1,23 @@
+[
+  {
+    "id": "booking-date",
+    "difficulty": 1,
+    "title": "الحجز يوصل بتاريخ غلط",
+    "spec": "specs/booking-date.json",
+    "fix": "fixes/booking-date"
+  },
+  {
+    "id": "order-total",
+    "difficulty": 2,
+    "title": "الطلب يتحسب أرخص من اللازم",
+    "spec": "specs/order-total.json",
+    "fix": "fixes/order-total"
+  },
+  {
+    "id": "opening-hours",
+    "difficulty": 3,
+    "title": "الموقع يقبل حجز والمطعم مسكّر",
+    "spec": "specs/opening-hours.json",
+    "fix": "fixes/opening-hours"
+  }
+]

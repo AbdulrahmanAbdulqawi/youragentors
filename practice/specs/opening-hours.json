@@ -1,0 +1,26 @@
+{
+  "ticket": "واحد حجز طاولة الساعة 1:30 بالليل والموقع قبل الحجز، مع إن المطعم يفتح من 12 الظهر لين 10 بالليل.",
+  "title": "Compare booking times as times, not as text",
+  "goal": "isOpen compares times as hours and minutes, so a time typed without a leading zero (1:30) is read correctly, and a test shows it.",
+  "files": ["src/hours.js", "test/hours.test.js"],
+  "checks": [
+    {
+      "id": "no-text-comparison",
+      "file": "src/hours.js",
+      "pattern": "time\\s*[<>]=?\\s*(OPENS|CLOSES|[\"'])",
+      "must": "not match",
+      "why": "comparing times as text puts \"1:30\" after \"12:00\""
+    },
+    {
+      "id": "test-time-without-zero",
+      "file": "test/hours.test.js",
+      "pattern": "isOpen\\(\"\\d:\\d\\d\"\\)",
+      "must": "match",
+      "why": "a test must use a time typed without a leading zero"
+    }
+  ],
+  "forYou": [
+    "A booking at 1:30 at night is refused.",
+    "Bookings at lunch time are still taken, and none after 22:00."
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "ticket": "لما الزبون يحجز طاولة من الموقع، الحجز ما يوصل للمطعم. الموقع يقول تم الحجز، بس نظام الحجوزات يرفضه.",
+  "title": "Send the booking date as year-month-day",
+  "goal": "The booking request sends the date as year-month-day (2026-11-24), as the booking system expects, and a test shows it.",
+  "files": ["src/booking.js", "test/booking.test.js"],
+  "checks": [
+    {
+      "id": "date-converted",
+      "file": "src/booking.js",
+      "pattern": "date:\\s*form\\.date\\s*,",
+      "must": "not match",
+      "why": "the date must not be passed on exactly as the guest typed it"
+    },
+    {
+      "id": "test-expects-year-first",
+      "file": "test/booking.test.js",
+      "pattern": "booking\\.date,\\s*\"\\d{4}-\\d{2}-\\d{2}\"",
+      "must": "match",
+      "why": "a test must check that the date comes out as year-month-day"
+    }
+  ],
+  "forYou": [
+    "A booking typed as 24/11/2026 reaches the booking system as 2026-11-24.",
+    "The name and the number of guests are still sent as before."
+  ]
+}
