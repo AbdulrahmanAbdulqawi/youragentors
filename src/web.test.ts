@@ -17,6 +17,8 @@ import type { Embedder } from "./embed.ts";
 import { type Comment, type FailedRun, GitHubError, type Issue, type PullRequest } from "./github.ts";
 import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
 import { type PullRequestApi, runProgram, type Runner } from "./open-pr.ts";
+import type { ImplementArgs, ImplementRun } from "./lesson-run.ts";
+import { loadPracticeBugs, readFix } from "./practice.ts";
 import { createApp, passwordMatches, refusal, type ReviewRow, reviewView, sessionToken } from "./web.ts";
 
 const hosts = ["127.0.0.1:4400", "localhost:4400"];
@@ -287,6 +289,10 @@ let githubPullRequest: (n: number) => Promise<PullRequest> = async () => {
 let githubFailedRuns: () => Promise<FailedRun[]> = async () => [];
 let githubComments: () => Promise<Comment[]> = async () => [];
 
+let lessonImplement: (args: ImplementArgs) => Promise<ImplementRun> = async () => {
+  throw new Error("no lesson run in these tests");
+};
+
 let model: CallModel = async () => {
   throw new Error("no model call in these tests");
 };
@@ -332,6 +338,10 @@ before(async () => {
       stacksDir: path.join(envDir, "stacks"),
       // The screen's jobs, kept across restarts, in this test's own folder.
       jobsDir: path.join(envDir, "jobs"),
+      // The learning section's lessons and practice copies, in this test's own folder; the run is a fake (Mentor v1).
+      lessonsDir: path.join(envDir, "lessons"),
+      practiceCopies: path.join(envDir, "practice"),
+      lessonImplement: (args) => lessonImplement(args),
     },
     [`127.0.0.1:${port}`],
   );
@@ -1260,6 +1270,118 @@ test("a not-ready proposal says why, and Fix it carries its run on from the save
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");
+    };
+  }
+});
+
+/** A teacher that answers each kind of call well (Mentor v1). The options come back shuffled, so tests find them by text. */
+const lessonTeacher: CallModel = async (request) => {
+  const s = request.system;
+  const text = s.includes("Explain the task")
+    ? '{"explanation": "الزبون يحجز والحجز ما يوصل."}'
+    : s.includes("guess where the problem is")
+      ? '{"question": "وين المشكلة؟", "options": ["في التاريخ اللي ينرسل", "في لون الزر", "في الإنترنت"], "correct": 0, "why": "شرح."}'
+      : s.includes("Explain this stage")
+        ? '{"explanation": "الفريق خلّص هذي الخطوة."}'
+        : s.includes("Make the exercise")
+          ? JSON.stringify({ line: 'assert.equal(booking.date, "2026-11-24");', options: ['assert.equal(booking.date, "2026-11-24");', 'assert.equal(booking.date, "24/11/2026");', "assert.ok(true);"], correct: 0 })
+          : s.includes("checks the learner understood")
+            ? '{"question": "ليش كان الحجز يفشل؟", "options": ["التاريخ بصيغة غلط", "الزر", "الإنترنت"], "correct": 0, "why": "شرح."}'
+            : '{"explanation": "تخيّل رسالة بلغة ما يفهمها ساعي البريد."}';
+  return { text, inputTokens: 300, outputTokens: 80, costUsd: 0.01, apiDurationMs: 300 };
+};
+
+test("the learning API: a lesson from start to done, with its order and its gate held on the server", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const post = (url: string, body: unknown = {}) => call("POST", url, { origin, body });
+  const get = async (url: string) => JSON.parse((await call("GET", url)).text);
+  const booking = (await loadPracticeBugs()).find((b) => b.id === "booking-date")!;
+  const files = await readFix(booking);
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const runs: ImplementArgs[] = [];
+  model = lessonTeacher;
+  lessonImplement = async (args) => {
+    runs.push(args);
+    args.onActivity({ text: "The implementer is reading the project and writing the change.", stage: true });
+    args.onActivity({ text: "Changed src/booking.js" });
+    await released;
+    return { status: "ready", headline: "Ready.", reasons: [], patch: "-    date: form.date,\n+    date: toIsoDate(form.date),", files, review: "No problems.", costUsd: 0.2 };
+  };
+  try {
+    const bugs = await get("/api/learn/bugs");
+    assert.deepEqual(bugs.bugs.map((b: { id: string }) => b.id), ["booking-date", "order-total", "opening-hours"]);
+
+    assert.equal((await post("/api/learn/lessons", { learner: "Salem", level: "expert", bugId: "booking-date" })).status, 400, "an unknown level");
+    assert.equal((await post("/api/learn/lessons", { learner: "Salem", level: "beginner", bugId: "nope" })).status, 400, "an unknown bug");
+    assert.equal((await call("POST", "/api/learn/lessons", { body: { learner: "Salem", level: "beginner", bugId: "booking-date" } })).status, 403, "not from the screen's own page");
+
+    const started = await post("/api/learn/lessons", { learner: "Salem", level: "beginner", bugId: "booking-date" });
+    assert.equal(started.status, 200, started.text);
+    const lesson = JSON.parse(started.text);
+    assert.equal(lesson.state, "guessing");
+    assert.equal(lesson.guess.correct, undefined, "the guess's answer is not sent before the guess");
+    const id: string = lesson.id;
+    await new Promise((r) => setTimeout(r, 20));
+    const before = await get(`/api/learn/lessons/${id}`);
+    assert.deepEqual(before.steps, [], "no step of the run before the guess");
+    assert.ok(before.stepsWaiting >= 2, "though the crew is already at work");
+    assert.equal(runs[0]!.root, path.resolve(envDir, "practice", id), "the run works in the lesson's own copy");
+
+    // Refusals: too early, out of order, a bad pick, an unknown lesson.
+    const tooEarly = await post(`/api/learn/lessons/${id}/approve`);
+    assert.equal(tooEarly.status, 409);
+    assert.match(JSON.parse(tooEarly.text).error, /Cannot approve/);
+    assert.equal((await post(`/api/learn/lessons/${id}/understand`, { picked: 0 })).status, 409);
+    assert.equal((await post(`/api/learn/lessons/${id}/exercise`, { picked: 0 })).status, 409);
+    assert.equal((await post(`/api/learn/lessons/${id}/guess`, { picked: 5 })).status, 400);
+    assert.equal((await post(`/api/learn/lessons/${id}/guess`, { picked: "0" })).status, 400);
+    assert.equal((await post("/api/learn/lessons/0123456789ab/guess", { picked: 0 })).status, 404);
+
+    const guessed = JSON.parse((await post(`/api/learn/lessons/${id}/guess`, { picked: 0 })).text);
+    assert.equal(guessed.state, "watching");
+    assert.ok(guessed.steps.length >= 2, "the steps show once the guess is in");
+    assert.equal(typeof guessed.guess.correct, "number");
+    release();
+    let now = guessed;
+    for (let i = 0; i < 200 && now.state === "watching"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      now = await get(`/api/learn/lessons/${id}`);
+    }
+    assert.equal(now.state, "your-turn", JSON.stringify(now));
+    assert.equal(now.exercise.correct, undefined, "the exercise's answer is not sent before it is answered");
+
+    const right = now.exercise.options.indexOf('assert.equal(booking.date, "2026-11-24");');
+    assert.equal(JSON.parse((await post(`/api/learn/lessons/${id}/exercise`, { picked: right })).text).state, "checking");
+    assert.equal((await post(`/api/learn/lessons/${id}/approve`)).status, 409, "still no approval without understanding");
+    const question = (await get(`/api/learn/lessons/${id}`)).understand;
+    assert.equal(question.correct, undefined);
+    const correct = question.options.indexOf("التاريخ بصيغة غلط");
+    const wrong = JSON.parse((await post(`/api/learn/lessons/${id}/understand`, { picked: (correct + 1) % 3 })).text);
+    assert.equal(wrong.again.length, 1, "a wrong answer gets a second explanation");
+    assert.equal((await post(`/api/learn/lessons/${id}/approve`)).status, 409);
+    await post(`/api/learn/lessons/${id}/understand`, { picked: correct });
+    const done = JSON.parse((await post(`/api/learn/lessons/${id}/approve`)).text);
+    assert.equal(done.state, "done");
+    assert.ok(done.spentUsd > 0.2 && done.spentUsd < done.capUsd, `spent $${done.spentUsd}`);
+
+    // An answer sent to another lesson is judged by that lesson's state: one still guessing takes no exercise.
+    const other = JSON.parse((await post("/api/learn/lessons", { learner: "Huda", level: "junior", bugId: "booking-date" })).text);
+    assert.equal((await post(`/api/learn/lessons/${other.id}/exercise`, { picked: right })).status, 409);
+    assert.equal((await post(`/api/learn/lessons/${other.id}/approve`)).status, 409);
+
+    const mine = await get("/api/learn/lessons?learner=Salem");
+    assert.deepEqual(mine.lessons.map((l: { id: string }) => l.id), [id], "a learner's own lessons");
+    assert.equal(mine.lessons[0].state, "done");
+    const kept = JSON.parse(readFileSync(path.join(envDir, "lessons", `${id}.json`), "utf8"));
+    assert.equal(kept.record.lesson.state, "done", "the lesson is kept on disk");
+  } finally {
+    release();
+    model = async () => {
+      throw new Error("no model call in these tests");
+    };
+    lessonImplement = async () => {
+      throw new Error("no lesson run in these tests");
     };
   }
 });

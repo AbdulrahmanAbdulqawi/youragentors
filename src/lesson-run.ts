@@ -176,6 +176,11 @@ export async function startLesson(
     await stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل ما يبدأ (${(error as Error).message})`);
     return { record, done: Promise.resolve() };
   }
+  // The copy is made and the run started before the learner gets the lesson, so their guess is never early.
+  const copy = await deps.copy(record.lesson.id);
+  record.root = copy.root;
+  record.baseCommit = copy.baseCommit;
+  await move(deps, record, runStarted);
   return { record, done: carryOn(deps, record) };
 }
 

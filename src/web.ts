@@ -55,6 +55,8 @@ import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.t
 import { fetchPrBranch, PrBranchError, type PrBranchOptions, repoForBase, sameTree, stackProposals } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
 import { JOBS_DIR, loadJobs, saveJob } from "./job-store.ts";
+import { createLearnApi, LearnError } from "./learn-api.ts";
+import type { ImplementArgs, ImplementRun } from "./lesson-run.ts";
 import { estimates, type JobStep, loadStepHistory, median, plannedSteps, type Progress, progressOf, recordStepTimes, STEP_LABELS } from "./progress.ts";
 import type { ReviewTracer } from "./trace.ts";
 
@@ -88,6 +90,12 @@ export interface WebDeps {
   stacksDir?: string;
   /** Where the screen's jobs are kept across restarts; DevCrew's .cache/jobs unless a test gives its own. */
   jobsDir?: string;
+  /** Where lessons are kept (Mentor v1); DevCrew's .cache/lessons unless a test gives its own. */
+  lessonsDir?: string;
+  /** Where lessons' copies of the practice project are made; DevCrew's .cache/practice unless a test gives its own. */
+  practiceCopies?: string;
+  /** How a lesson's implement run is made; the real pipeline unless a test gives a fake. */
+  lessonImplement?: (args: ImplementArgs) => Promise<ImplementRun>;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -1570,6 +1578,19 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     },
   ];
 
+  // The learning section (Mentor v1, item M7), behind the same sign-in (decision L1).
+  routes.push(
+    ...createLearnApi({
+      db,
+      config: () => config,
+      callModel: deps.callModel,
+      readJson: (request) => readJson(request as IncomingMessage),
+      ...(deps.lessonsDir ? { lessonsDir: deps.lessonsDir } : {}),
+      ...(deps.practiceCopies ? { practiceCopies: deps.practiceCopies } : {}),
+      ...(deps.lessonImplement ? { implement: deps.lessonImplement } : {}),
+    }).routes,
+  );
+
   /** The implement plan for a project at a base, from the spec the person approved. Spends nothing. */
   async function implementPlan(body: Record<string, unknown>) {
     const spec = approvedSpec(body);
@@ -1629,6 +1650,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // budget, a missing credential. Anything else is a fault, said loudly.
       const expected =
         error instanceof HttpError ||
+        error instanceof LearnError ||
         error instanceof DiffError ||
         error instanceof BudgetError ||
         error instanceof ConfigError ||
@@ -1638,7 +1660,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         error instanceof SandboxError ||
         error instanceof PrBranchError ||
         error instanceof KeyError;
-      const status = error instanceof HttpError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
+      const status = error instanceof HttpError || error instanceof LearnError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });
     }
