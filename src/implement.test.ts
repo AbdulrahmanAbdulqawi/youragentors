@@ -14,6 +14,8 @@ import { type CallModel, ModelError, type ModelRequest } from "./agent.ts";
 import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { fakeRuns } from "./fake-runs.ts";
+import { type CheckpointStore, fromStored, toStored } from "./checkpoint.ts";
 import type { ActivityLine } from "./activity.ts";
 import { describeOutcome, feedbackOf, type ImplementDeps, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import type { Spec } from "./spec.ts";
@@ -81,12 +83,12 @@ const blocker = {
 };
 
 function fakeDb(spent = 0) {
-  const runs: unknown[][] = [];
+  // The run log as a table: a long run's row is written when it starts and updated as it spends (src/fake-runs.ts).
+  const { runs, answer } = fakeRuns();
   const db = {
     query: async (sql: string, params?: unknown[]) => {
       if (sql.includes("SUM(cost_usd)")) return { rows: [{ spent }] };
-      if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
-      return { rows: [], rowCount: 0 };
+      return answer(sql, params) ?? { rows: [], rowCount: 0 };
     },
   } as unknown as Db;
   return { db, runs };
@@ -309,7 +311,7 @@ test("an unexpected error after the implementer is still logged with its cost, t
   // had been paid, and no row was written, so the monthly cap never counted that money.
   const repo = makeTarget();
   try {
-    const runs: unknown[][] = [];
+    const { runs, answer } = fakeRuns();
     let sums = 0;
     const db = {
       query: async (sql: string, params?: unknown[]) => {
@@ -318,8 +320,7 @@ test("an unexpected error after the implementer is still logged with its cost, t
           if (++sums > 1) throw new Error("connection lost");
           return { rows: [{ spent: 0 }] };
         }
-        if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
-        return { rows: [], rowCount: 0 };
+        return answer(sql, params) ?? { rows: [], rowCount: 0 };
       },
     } as unknown as Db;
     const { callModel, requests } = fakeModel({ edits: goodEdits, handoff: "Done." });
@@ -636,4 +637,299 @@ test("a fix round gets a big changed file as its changed parts, and the build er
   assert.deepEqual([...(feedback.excerpts ?? new Map()).keys()], ["i18n/en.json"], "only the big file is cut to its changed parts");
   assert.match(feedback.excerpts!.get("i18n/en.json")!, /^diff --git a\/i18n\/en\.json[\s\S]*\+y$/);
   assert.deepEqual(feedback.tests?.errors, ["src/app/a.component.ts:12:3 - error TS2345: Argument of type 'string | null' is not assignable to parameter of type 'string'."]);
+});
+
+// ---- a run that is cut off counts what it spent, and carries on from its last step (2026-11-22) ------------------
+
+/** A checkpoint store kept in memory, through the same plain JSON the database holds. */
+function memoryStore() {
+  let data: unknown;
+  const store: CheckpointStore & { saved: () => unknown } = {
+    load: async () => (data === undefined ? undefined : fromStored(data)),
+    save: async (d) => void (data = toStored(d)),
+    saved: () => (data === undefined ? undefined : fromStored(data)),
+  };
+  return store;
+}
+const passing = async () => ({ exitCode: 0, passed: true, timedOut: false, outputTooLarge: false, killed: false, outputTail: "ok", outputBytes: 2, durationMs: 300, reports: {} });
+const yourSetup = { name: "your test setup", image: "devcrew-test/shop", command: ["node", "--test"] };
+
+test("a run cut off in its tests has already counted what it spent, and carries on with the tests alone", async () => {
+  const repo = makeTarget();
+  try {
+    const store = memoryStore();
+    const { db, runs } = fakeDb();
+    const first = fakeModel({ edits: goodEdits, handoff: "Unknown codes now charge the full price." });
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    // The server stops while the tests run (2026-11-22): the run never gets to its end.
+    let rowAtTests: unknown[] | undefined;
+    const stopped = async () => {
+      rowAtTests = [...runs[0]!];
+      throw new Error("server stopped");
+    };
+    await assert.rejects(
+      runImplement({ db, config, callModel: first.callModel, tests: { suites: [yourSetup], run: stopped as never }, extraRounds: 0, checkpoint: store }, spec, planned),
+      /server stopped/,
+    );
+    // Before the tests began, the run's row already held what the implementer and the review cost.
+    assert.ok(Math.abs((rowAtTests![5] as number) - (0.04 + 3 * 0.05)) < 1e-9, `the row held ${rowAtTests![5]}`);
+    assert.equal((store.saved() as { stage: string }).stage, "reviewed");
+
+    // Carrying on: nothing is written or reviewed again; only the tests run.
+    const second = fakeModel({ edits: goodEdits, handoff: "Unknown codes now charge the full price." });
+    const ran: string[] = [];
+    const tests = async (request: { patch?: string }) => (ran.push(request.patch ? "changed code" : "old code"), passing());
+    const lines: string[] = [];
+    const again = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    const outcome = await runImplement(
+      { db, config, callModel: second.callModel, tests: { suites: [yourSetup], run: tests as never }, extraRounds: 0, checkpoint: store, onActivity: (l) => lines.push(l.text) },
+      spec,
+      again,
+    );
+    assert.equal(second.requests.length, 0, "no model call: the change and its review were saved");
+    assert.deepEqual(ran.sort(), ["changed code", "old code"]);
+    assert.equal(outcome.status, "ready");
+    assert.match(outcome.patch!, /coupons\.find/);
+    assert.equal(outcome.rounds.length, 1);
+    assert.match(lines[0]!, /^Carrying on where the cut-off run stopped: round 1's change was written, checked and reviewed/);
+    // The proposal's cost is the whole work's; the run log counts each dollar once, in the run that spent it.
+    assert.ok(Math.abs(outcome.costUsd - 0.19) < 1e-9, `${outcome.costUsd}`);
+    assert.equal(runs.length, 2);
+    assert.ok(Math.abs((runs[0]![5] as number) - 0.19) < 1e-9, "the cut-off run's row keeps what it spent");
+    assert.equal(runs[1]![5], 0, "the run that carried on spent nothing new");
+    assert.equal(runs[1]![6], true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a run cut off between rounds carries on with the next round, and a changed spec starts afresh", async () => {
+  const repo = makeTarget();
+  try {
+    const store = memoryStore();
+    const { db } = fakeDb();
+    // Round 1 forgets the test (a check fails); the server stops while round 2 is being written: its call never
+    // comes back, as when the process is gone (a stopped process throws nothing, it just ends).
+    let calls = 0;
+    const cut: CallModel = async (request) => {
+      if (/You are the implementer/.test(request.system) && ++calls === 2) return new Promise(() => {});
+      return roundsModel([{ edits: [checkoutFix], handoff: "Unknown codes now charge the full price." }]).callModel(request);
+    };
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    void runImplement({ db, config, callModel: cut, checkpoint: store }, spec, planned);
+    for (let waited = 0; calls < 2 && waited < 5000; waited += 20) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(calls, 2, "round 2 was being written when it stopped");
+    assert.deepEqual([(store.saved() as { stage: string }).stage, (store.saved() as { round: number }).round], ["tested", 1]);
+
+    // Carrying on: straight to round 2, with round 1's proposal and its feedback.
+    const model = roundsModel([{ edits: [testFile], handoff: "Added the missing test." }]);
+    const outcome = await runImplement({ db, config, callModel: model.callModel, checkpoint: store }, spec, await planImplement({ db, config, searchAvailable: false }, repo, "main", spec));
+    assert.equal(model.implementerCalls().length, 1, "round 1 is not written again");
+    assert.match(model.implementerCalls()[0]!.system, /This is a feedback round\./);
+    assert.equal(outcome.status, "ready");
+    assert.deepEqual(outcome.rounds.map((r) => [r.round, r.verdict, r.kept]), [[1, "not ready", false], [2, "ready", true]]);
+    assert.match(outcome.patch!, /coupons\.find/);
+    assert.match(outcome.patch!, /^\+\+\+ b\/test\/checkout\.test\.js$/m);
+
+    // Another spec (or base) is another run: its saved steps are not used.
+    const other = { ...spec, goal: "Something else." };
+    const fresh = roundsModel([{ edits: goodEdits, handoff: "Done." }]);
+    await runImplement({ db, config, callModel: fresh.callModel, checkpoint: store }, other, await planImplement({ db, config, searchAvailable: false }, repo, "main", other));
+    assert.equal(fresh.implementerCalls().length, 1);
+    assert.doesNotMatch(fresh.implementerCalls()[0]!.system, /feedback round/, "written from the start");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("fixing a finished run's proposal carries on from its saved steps, with the person's note and its own spending (2026-11-23)", async () => {
+  const repo = makeTarget();
+  try {
+    const store = memoryStore();
+    const { db, runs } = fakeDb();
+    // The first run: round 1 forgets the test (a check fails); round 2 tries a generated file, which is refused, so
+    // round 1's proposal stands and the run ends not ready.
+    const first = roundsModel([
+      { edits: [checkoutFix], handoff: "Unknown codes now charge the full price." },
+      { edits: [{ file: "src/Order.Designer.cs", content: "// generated\n" }], handoff: "Tried the generated file." },
+    ]);
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    const before = await runImplement({ db, config, callModel: first.callModel, checkpoint: store }, spec, planned);
+    assert.equal(before.status, "not ready");
+    assert.deepEqual(before.rounds.map((r) => [r.round, r.kept]), [[1, true], [2, false]]);
+    // The round's own refused edits are kept with it, so the page can say what stopped it.
+    assert.deepEqual(before.rounds[1]!.refused!.map((r) => r.file), ["src/Order.Designer.cs"]);
+    assert.deepEqual(before.rounds[0]!.refused, []);
+
+    // Without saved steps there is nothing to fix from: it says so before any call.
+    const none = roundsModel([]);
+    await assert.rejects(
+      runImplement({ db, config, callModel: none.callModel, fix: { lastRound: 4, fresh: true } }, spec, planned),
+      /no saved steps for this proposal to fix it from/,
+    );
+    assert.equal(none.requests.length, 0);
+
+    // The fix: straight to round 3 on round 1's proposal, with the person's note fenced in the prompt.
+    const fix = roundsModel([{ edits: [testFile], handoff: "Added the missing test." }]);
+    const lines: string[] = [];
+    const outcome = await runImplement(
+      { db, config, callModel: fix.callModel, checkpoint: store, onActivity: (a) => lines.push(a.text), fix: { lastRound: 4, note: "Add the test the check asks for.", fresh: true } },
+      spec,
+      await planImplement({ db, config, searchAvailable: false }, repo, "main", spec),
+    );
+    assert.equal(fix.implementerCalls().length, 1, "rounds 1 and 2 are not written again");
+    const call = fix.implementerCalls()[0]!;
+    assert.match(call.system, /This is a feedback round\./);
+    assert.match(call.system, /The person who asked for this round adds a note in <note-BOUNDARY>/);
+    assert.doesNotMatch(call.system, /Add the test the check asks for/, "the note never reaches the system prompt");
+    assert.match(call.user, /<note-([0-9a-f]{12})>\nAdd the test the check asks for\.\n<\/note-\1>/);
+    assert.match(lines[0]!, /^Fixing the proposal from its saved work: 2 rounds were done; up to 2 more rounds now\.$/);
+    assert.equal(outcome.status, "ready");
+    assert.deepEqual(outcome.rounds.map((r) => [r.round, r.kept, r.note ?? null]), [[1, false, null], [2, false, null], [3, true, "Add the test the check asks for."]]);
+    assert.match(outcome.patch!, /coupons\.find/);
+    assert.match(outcome.patch!, /^\+\+\+ b\/test\/checkout\.test\.js$/m);
+    // Its own spending only: one implementer call and one review; the first run's row keeps its own.
+    assert.ok(Math.abs(outcome.costUsd - 0.19) < 1e-9, `${outcome.costUsd}`);
+    assert.equal(runs.length, 2, "the run that had no saved steps wrote no row");
+    assert.ok(Math.abs((runs[1]![5] as number) - 0.19) < 1e-9);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a fix is tried even when what was left looked like it needed a person, but never past its last round", async () => {
+  const repo = makeTarget();
+  try {
+    const store = memoryStore();
+    const { db } = fakeDb();
+    // Round 1 changes nothing: not fixable by another round on its own, so the first run stops after it.
+    const first = roundsModel([{ edits: [], handoff: "I could not see enough." }]);
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", spec);
+    const before = await runImplement({ db, config, callModel: first.callModel, checkpoint: store }, spec, planned);
+    assert.equal(first.implementerCalls().length, 1);
+    assert.equal(before.rounds[0]!.stopped, "what is left needs a person, not another round");
+    assert.equal(before.status, "not ready");
+
+    // Asked by a person, one more round runs, and the fix stops at its last round however it came out.
+    const fix = roundsModel([{ edits: [checkoutFix], handoff: "Now the change." }, { edits: [testFile], handoff: "Never asked." }]);
+    const outcome = await runImplement({ db, config, callModel: fix.callModel, checkpoint: store, fix: { lastRound: 2, fresh: true } }, spec, planned);
+    assert.equal(fix.implementerCalls().length, 1, "one round, up to lastRound 2");
+    assert.equal(outcome.rounds.length, 2);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// --- Migrations made by dotnet ef (2026-11-23) ---
+
+function makeEfTarget(): string {
+  const repo = mkdtempSync(path.join(tmpdir(), "devcrew-ef-"));
+  git(repo, "init", "-q", "-b", "main");
+  for (const dir of ["Shop.Data/Migrations", "Shop.Server"]) mkdirSync(path.join(repo, dir), { recursive: true });
+  writeFileSync(path.join(repo, "Shop.Data/Shop.Data.csproj"), "<Project />\n");
+  writeFileSync(path.join(repo, "Shop.Server/Shop.Server.csproj"), "<Project />\n");
+  writeFileSync(path.join(repo, "Shop.Data/Order.cs"), "public class Order {}\n");
+  // Kept with CRLF breaks, as a Windows project keeps its migrations: what dotnet ef writes must keep them.
+  writeFileSync(path.join(repo, "Shop.Data/Migrations/ShopModelSnapshot.cs"), "partial class ShopModelSnapshot\r\n{\r\n}\r\n");
+  // Committed as written: a git set to turn CRLF into LF (as on Windows) would otherwise store LF.
+  git(repo, "-c", "core.autocrlf=false", "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  return repo;
+}
+
+const efSpec: Spec = {
+  ticket: "Orders need a note.",
+  goal: "An order keeps a note.",
+  files: ["Shop.Data/Order.cs", "Shop.Data/Migrations/*"],
+  checks: [{ id: "order-note", file: "Shop.Data/Order.cs", pattern: "Note", must: "match", why: "the order has a note" }],
+  forYou: [],
+};
+const MIGRATION = "Shop.Data/Migrations/20261123120000_AddOrderNote.cs";
+const SNAPSHOT = "Shop.Data/Migrations/ShopModelSnapshot.cs";
+
+/** The implementer asks for the migration and adds the note; the reviewers find nothing. */
+const efModel = (asks = true): CallModel => async (request) => {
+  const usage = { inputTokens: 1000, outputTokens: 100, apiDurationMs: 500, modelsUsed: ["claude-opus-5-5"], costUsd: 0.04 };
+  if (/You are the implementer/.test(request.system)) {
+    if (asks) await request.tools!.list.find((t) => t.name === "add_migration")!.run({ name: "AddOrderNote", project: "Shop.Data/Shop.Data.csproj", startup_project: "Shop.Server/Shop.Server.csproj" });
+    return { ...usage, text: JSON.stringify({ edits: [{ file: "Shop.Data/Order.cs", find: "public class Order {}", replace: "public class Order { public string? Note { get; set; } }" }], handoff: "Added the note." }) };
+  }
+  return { ...usage, costUsd: 0.01, text: '{"findings": []}' };
+};
+
+/** A fake sandbox: dotnet ef writes a migration and changes the snapshot; tests pass. */
+function efBox(ef: Partial<Awaited<ReturnType<typeof passing>>> = {}) {
+  const seen: { script?: string; patch?: string }[] = [];
+  const run = async (request: { script?: string; patch?: string }) => {
+    seen.push({ script: request.script, patch: request.patch });
+    if (request.script?.includes("dotnet-ef migrations add")) {
+      return {
+        ...(await passing()),
+        reports: {
+          "devcrew-migration.txt": `gen-1\t${MIGRATION}\ngen-2\t${SNAPSHOT}\n`,
+          "gen-1": "public partial class AddOrderNote : Migration\n{\n}\n",
+          "gen-2": "partial class ShopModelSnapshot\n{\n  // Note\n}\n",
+        },
+        ...ef,
+      };
+    }
+    return passing();
+  };
+  const suites = [{ name: ".NET", image: "devcrew-test/shop-dotnet", command: ["/devcrew/run-tests"], script: "#!/bin/sh\n", dotnet: true as const }];
+  return { seen, tests: { suites, run: run as never } };
+}
+
+test("a migration the implementer asks for is made by dotnet ef in the .NET box and joins the change", async () => {
+  const repo = makeEfTarget();
+  try {
+    const { db } = fakeDb();
+    const box = efBox();
+    const requests: ModelRequest[] = [];
+    const model = efModel();
+    const callModel: CallModel = async (request) => (requests.push(request), model(request));
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", efSpec);
+    const outcome = await runImplement({ db, config, callModel, tests: box.tests, extraRounds: 0 }, efSpec, planned);
+    // Offered because the spec allows the migrations folder, and explained in the system prompt.
+    const implementer = requests.find((r) => /You are the implementer/.test(r.system))!;
+    assert.ok(implementer.tools!.list.some((t) => t.name === "add_migration"));
+    assert.match(implementer.system, /add_migration \{"name", "project", "startup_project"\}/);
+    assert.equal(outcome.status, "ready", outcome.headline);
+    assert.deepEqual(outcome.edits!.generated, [MIGRATION, SNAPSHOT]);
+    assert.deepEqual(outcome.edits!.migration, { name: "AddOrderNote", project: "Shop.Data/Shop.Data.csproj", startupProject: "Shop.Server/Shop.Server.csproj" });
+    // dotnet ef ran on the change without any migration file; the tests ran on the change with them.
+    const [ef, ...testRuns] = box.seen;
+    assert.match(ef!.script!, /dotnet-ef migrations add 'AddOrderNote'/);
+    assert.match(ef!.patch!, /\+\+\+ b\/Shop\.Data\/Order\.cs/);
+    assert.doesNotMatch(ef!.patch!, /Migrations/);
+    assert.ok(testRuns.some((r) => r.patch?.includes(`+++ b/${MIGRATION}`) && r.patch.includes(`+++ b/${SNAPSHOT}`)), "the tests ran with the migration");
+    // The project's CRLF snapshot keeps CRLF; the new migration takes it too.
+    assert.match(outcome.edits!.files.get(SNAPSHOT)!, /\{\r\n {2}\/\/ Note\r\n\}\r\n$/);
+    assert.ok(outcome.edits!.created.has(MIGRATION));
+    assert.ok(!outcome.edits!.created.has(SNAPSHOT));
+    const saved = JSON.parse(proposalFiles(config, efSpec, planned, outcome)["result.json"]!);
+    assert.deepEqual(saved.edits.generated, [MIGRATION, SNAPSHOT]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("a migration dotnet ef could not make is a reason another round can fix; without a .NET box it needs a person", async () => {
+  const repo = makeEfTarget();
+  try {
+    const { db } = fakeDb();
+    const planned = await planImplement({ db, config, searchAvailable: false }, repo, "main", efSpec);
+    const failing = efBox({ exitCode: 1, passed: false, outputTail: "Build FAILED.\nerror CS1002: ; expected", reports: {} });
+    const failed = await runImplement({ db, config, callModel: efModel(), tests: failing.tests, extraRounds: 0 }, efSpec, planned);
+    assert.equal(failed.status, "not ready");
+    assert.deepEqual(failed.reasons, ["the migration AddOrderNote could not be made: dotnet ef migrations add AddOrderNote failed (exit 1):"]);
+    assert.equal(failed.edits!.generated, undefined, "no file of a failed run is kept");
+    // The next round is told what dotnet ef said.
+    const feedback = feedbackOf({ ...failed, reasons: [], failed: false, migrationError: "dotnet ef migrations add AddOrderNote failed (exit 1):\nerror CS1002: ; expected" });
+    assert.deepEqual(feedback.migration, { name: "AddOrderNote", made: [], error: "dotnet ef migrations add AddOrderNote failed (exit 1):\nerror CS1002: ; expected" });
+
+    const noBox = await runImplement({ db, config, callModel: efModel(), tests: { suites: [], run: passing as never }, extraRounds: 0 }, efSpec, planned);
+    assert.deepEqual(noBox.reasons, ["the migration AddOrderNote could not be made: this project has no .NET test box to make it in"]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

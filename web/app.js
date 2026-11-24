@@ -861,7 +861,30 @@ async function jobView(id) {
     title.textContent = "That did not work.";
     ended("stopped", "Stopped.");
     fill(progress);
-    fill(extra, h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back"));
+    const back = h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back");
+    // Cut off part-way (a restart, a crash, a sleeping computer): it can carry on from its saved steps, so what was
+    // already written, checked, reviewed or tested is not done or paid for again (2026-11-22).
+    if (job.carriedOnBy) {
+      message.textContent = "DevCrew was stopped while this was running. It was carried on as a new run.";
+      return void fill(extra, h("div", { class: "row" }, h("a", { class: "btn primary", href: `#/job/${job.carriedOnBy}` }, "See the run that carried it on"), back));
+    }
+    if (job.cutOff && job.request) {
+      message.textContent = "DevCrew was stopped while this was running. It can carry on from its last saved step: what was already written, checked, reviewed or tested is not done again.";
+      const status = h("div", { role: "status" });
+      const go = h("button", { class: "btn primary", type: "button" }, icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Carry on");
+      go.addEventListener("click", async () => {
+        go.disabled = true;
+        try {
+          const next = await api(`/api/jobs/${job.id}/carry-on`, {});
+          location.hash = `#/job/${next.id}`;
+        } catch (error) {
+          fill(status, failure(error));
+          go.disabled = false;
+        }
+      });
+      return void fill(extra, h("div", { class: "row" }, go, back), status);
+    }
+    fill(extra, back);
   }
   poll();
   return [page];
@@ -1617,20 +1640,202 @@ function copyButton(label, text) {
   return button;
 }
 
+/** A reason as the run says it ("the review raised 1 blocker"), as a sentence. */
+const sentence = (s) => { const t = String(s ?? "").trim(); return t ? `${t[0].toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}` : ""; };
+const NUMBER_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
+/** A glyph that takes the colour of the text around it, so it reads on paper in both themes and on the desk. */
+const glyph = (name, size = 20) => icon(name, { size, tone: "current", motion: "off", stamp: false });
+
+/**
+ * What stands between a not-ready proposal and a pull request, one item each (design C, asked for by Abdulrahman,
+ * 2026-11-23: "a lot of text", make it match the stamps): each must-fix finding, each failed check, each test suite
+ * that is not passing, and any other reason the run gave. The full note of each waits behind a click.
+ */
+function leftItems(p) {
+  const out = [];
+  for (const i of (p.review?.issues ?? []).filter((x) => x.severity === "blocker")) {
+    const note = i.notes?.[0] ?? {};
+    out.push({
+      stamp: REVIEWER_ICON[i.reviewers?.[0]] ?? "crew-correctness", tag: "Must fix", title: i.title,
+      where: `${i.file}:${i.line} · ${listed((i.reviewers ?? []).map((r) => `${REVIEWER[r] ?? r} reviewer`))} · ${sure(i.confidence).toLowerCase()}`,
+      full: [note.explanation && h("p", { class: "body" }, withCode(note.explanation)),
+        note.suggestion && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(note.suggestion)))],
+    });
+  }
+  for (const c of p.checks.filter((x) => !x.passed)) {
+    out.push({
+      stamp: "crew-correctness", tag: "Check failed", title: c.why, where: c.file,
+      full: [h("p", { class: "body" }, `${c.file}${c.line ? `:${c.line}` : ""} must ${c.must} `, h("code", { class: "inline" }, c.pattern), c.reason ? `. ${c.reason}` : ".")],
+    });
+  }
+  const suites = p.tests ? (p.tests.suites?.length ? p.tests.suites : [p.tests]) : [];
+  for (const s of suites.filter((x) => !x.ok && !["not affected", "run yourself", "not run"].includes(x.verdict))) {
+    out.push({ stamp: "crew-runner", tag: TEST_VERDICT[s.verdict] ?? s.verdict, title: `Tests${s.suite ? ` in ${s.suite}` : ""}`, where: s.summary, full: testBlock(s) });
+  }
+  // Reasons the items above do not already say: the implementer stopped early, an edit was refused, a reviewer did not finish.
+  for (const r of p.reasons.filter((x) => !/review raised \d+ blocker|code checks? failed|\btests?\b/i.test(x))) {
+    const refused = /refused/.test(r) && p.refused.length > 0;
+    out.push({
+      stamp: /reviewer/.test(r) ? "crew-security" : "crew-implementer", tag: "Stopped", title: sentence(r), where: "",
+      full: refused ? [h("div", { class: "rows" }, p.refused.map((x) => h("div", {}, h("span", { class: "strong break" }, x.file), h("span", { class: "small muted" }, x.reason))))] : [],
+    });
+  }
+  return out;
+}
+
+/** The rounds as dots: kept in gold, thrown away dashed, and the rounds a fix could still add. A dot opens its round. */
+function roundTrack(p, openRound) {
+  const rounds = p.rounds ?? [];
+  if (rounds.length === 0) return false;
+  const more = p.fix?.can ? p.fix.rounds : 0;
+  return h("div", { class: "pc-track", role: "group", "aria-label": "Rounds so far" },
+    rounds.map((r, i) => [i > 0 && h("span", { class: "pc-seg", "aria-hidden": "true" }),
+      h("button", { class: `pc-dot ${r.kept ? "kept" : "lost"}`, type: "button", title: `Round ${r.round}: ${r.kept ? "kept" : "thrown away"}`, onclick: () => openRound(r.round) }, `R${r.round}`)]),
+    more > 0 && [h("span", { class: "pc-seg", "aria-hidden": "true" }), h("span", { class: "pc-dot more", title: `Up to ${more} more if you fix it` }, `+${more}`)]);
+}
+
+/** Whether a round was stopped by a generated file DevCrew never writes, and whether that was EF's migration files. */
+function generatedWall(p) {
+  const rounds = p.rounds ?? [];
+  const said = (r) => [r.handoff, ...(r.refused ?? []).map((x) => `${x.file} ${x.reason}`)].join("\n");
+  const generated = rounds.some((r) => (r.refused ?? []).some((x) => /generated/i.test(x.reason)) || (r.round > 1 && /generated (code|file)/i.test(r.handoff)));
+  const ef = generated && rounds.some((r) => /\.Designer\.cs|ModelSnapshot|model snapshot/i.test(said(r)));
+  // A spec that allows a migrations folder has its EF migration made by dotnet ef (decision D17): no wall then.
+  const offered = (p.spec?.files ?? []).some((f) => /(^|\/)migrations(\/|$)/i.test(f));
+  return { generated: generated && !(ef && offered), ef, offered };
+}
+
+/**
+ * The three ways on from a not-ready proposal (design C): the AI suggests a note, Fix it carries the run on from its
+ * saved work with that note, or you do the rest yourself. Only the last when it cannot be fixed here, with why.
+ */
+function choicesBox(p) {
+  const panel = h("div", { class: "pc-panel", id: "pc-panel", hidden: true });
+  const st = { open: null, note: "", advice: null };
+  const wall = generatedWall(p);
+  const can = Boolean(p.fix?.can);
+  const buttons = {};
+  const choose = (which) => {
+    st.open = st.open === which ? null : which;
+    for (const [k, b] of Object.entries(buttons)) b.setAttribute("aria-expanded", String(st.open === k));
+    panel.hidden = !st.open;
+    fill(panel);
+    if (st.open) ({ suggest, fix, self })[st.open]();
+  };
+  const choice = (key, cls, stamp, title, line) => {
+    buttons[key] = h("button", { class: `pc-choice ${cls}`, type: "button", "aria-expanded": "false", "aria-controls": "pc-panel", onclick: () => choose(key) },
+      stamp, h("strong", {}, title), h("span", {}, line));
+    return buttons[key];
+  };
+
+  async function suggest() {
+    if (!st.advice) {
+      fill(panel, h("p", { class: "pc-wait", role: "status" }, h("span", { class: "pc-pulse", "aria-hidden": "true" }), "Reading why it isn't ready and what each round tried…"));
+      try {
+        st.advice = await api(`/api/proposals/${encodeURIComponent(p.id)}/fix-advice`, {});
+      } catch (error) {
+        if (st.open === "suggest") fill(panel, failure(error));
+        return;
+      }
+      if (st.open !== "suggest") return;
+    }
+    const a = st.advice;
+    fill(panel,
+      h("h3", { class: "card-title" }, "The suggested note"),
+      a.why && h("p", { class: "pc-why" }, a.why),
+      a.forYou.length > 0 && h("div", { class: "pc-you" }, h("strong", {}, "Left for you"), h("ul", {}, a.forYou.map((f) => h("li", {}, withCode(f))))),
+      h("div", { class: "pc-note", tabindex: "0", "aria-label": "Suggested note" }, a.note),
+      h("div", { class: "row" },
+        h("button", { class: "btn primary", type: "button", onclick: () => { st.note = a.note; choose("fix"); } }, glyph("station-implement", 18), "Use this note and fix it"),
+        h("span", { class: "small muted" }, `This suggestion cost ${money(a.costUsd)}. You can change the note before the fix starts.`)));
+  }
+
+  function fix() {
+    const note = h("textarea", { id: "fix-note", rows: 5, maxlength: p.fix.noteChars,
+      placeholder: wall.generated ? "For example: write the migration without its Designer and snapshot files, and say in the handoff what I must run." : "For example: what to do differently, or what to leave for me." });
+    note.value = st.note;
+    note.addEventListener("input", () => (st.note = note.value));
+    const status = h("div", { role: "status" });
+    const go = h("button", { class: "btn primary", type: "button" }, glyph("station-implement", 18), "Start fixing");
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      try {
+        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/fix`, { note: note.value });
+        location.hash = `#/job/${job.id}`;
+      } catch (error) {
+        fill(status, failure(error));
+        go.disabled = false;
+      }
+    });
+    fill(panel,
+      h("h3", { class: "card-title" }, "Fix it from the saved work"),
+      wall.generated && h("div", { class: "notice" }, `Part of what is left needs a generated file, which DevCrew never writes${wall.ef ? " (here, Entity Framework's migration Designer and snapshot files)" : ""}. Say in the note how to do without it, or let the AI suggest one.`),
+      wall.offered && h("p", { class: "small muted" }, "This spec allows a migrations folder: the implementer can ask for an EF migration, and DevCrew makes it with dotnet ef in the test box before the tests."),
+      h("div", { class: "field" }, h("label", { for: "fix-note" }, "Note for the implementer (optional)"), note),
+      h("div", { class: "row" }, go,
+        h("button", { class: "btn", type: "button", onclick: () => choose("suggest") }, glyph("run-spec", 18), st.note ? "Ask the AI again" : "Let the AI suggest a note")),
+      h("p", { class: "small muted" }, `Up to ${plural(p.fix.rounds, "more round")} on what is left, at most ${money(p.fix.limitUsd)}. Nothing done so far is paid for again. You get a new proposal; this one stays as it is.`),
+      status);
+    if (!st.note) note.focus();
+  }
+
+  function self() {
+    const todo = p.spec?.forYou ?? [];
+    fill(panel,
+      h("h3", { class: "card-title" }, "Do the rest yourself"),
+      todo.length > 0 && h("ul", { class: "pc-check", "aria-label": "What the spec leaves for you" }, todo.map((f, i) =>
+        h("li", {}, h("input", { type: "checkbox", id: `pc-todo-${i}` }), h("label", { for: `pc-todo-${i}` }, withCode(f))))),
+      p.applyCommand
+        ? [h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)), h("code", { class: "inline cmd" }, p.applyCommand)]
+        : (p.stackedOn ?? []).length > 0 && h("p", { class: "small muted" }, `It is built on ${listed(p.stackedOn)}'s proposals, so it applies only on top of theirs.`),
+      h("p", { class: "small muted" }, "DevCrew runs nothing for you here, and the proposal stays not ready on its side. Apply it, finish it, and open the pull request from your own branch."));
+  }
+
+  const wrap = h("div", { class: "pc-choices", role: "group", "aria-label": "What to do" },
+    can && choice("suggest", "a", icon("crew-planner", { size: 40, motion: "off" }), "AI suggests the fix", `a note you can edit · at most ${money(p.fix.adviceUsd)}`),
+    can && choice("fix", "b", glyph("station-implement", 40), "Fix it", `${plural(p.fix.rounds, "more round")} · at most ${money(p.fix.limitUsd)}`),
+    choice("self", "c", icon("crew-you", { size: 40, motion: "off" }), "I'll do it myself", "free"));
+  return [wrap, !can && p.fix && h("p", { class: "small muted" }, `DevCrew cannot fix it here: ${p.fix.why}`), panel,
+    (p.fixedBy ?? []).length > 0 && h("p", { class: "small" }, "Already fixed again: ",
+      p.fixedBy.map((f, i) => [i > 0 && ", ", h("a", { href: `#/proposal/${encodeURIComponent(f.id)}` }, `${when(f.startedAt)} (${statusOf(f.status).label.toLowerCase()})`)]), ".")];
+}
+
 /** The pull request box on a proposal page: plan first, then a typed yes. */
 function prBox(p) {
   const box = h("div", { class: "form pr-box" });
+  // Its family tree (2026-11-23): the exact proposals it was built on, bottom first, each a link.
+  const tree = (p.builtOn ?? []).length > 0 && h("p", { class: "small muted" }, "Built on ",
+    p.builtOn.map((l, i) => [i > 0 && " → ", h("a", { href: `#/proposal/${encodeURIComponent(l.proposalId)}` }, l.spec.replace(/\.json$/, ""))]), ".");
   if (p.pullRequest) {
     const url = /^https:\/\/github\.com\//.test(p.pullRequest.url) ? p.pullRequest.url : null;
+    const stack = p.pullRequest.stack;
     fill(box,
       h("h2", { class: "subtitle" }, "Already a pull request"),
       h("p", { class: "small muted" }, `Opened ${when(p.pullRequest.openedAt)} from branch ${p.pullRequest.branch}.`),
+      tree,
+      stack && h("p", { class: "small muted" }, "number" in stack ? `In GitHub stack ${stack.number}: GitHub moves it down after each merge.` : `Not joined to a GitHub stack: ${stack.notJoined}`),
       url ? h("div", { class: "row" }, h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub")) : h("p", {}, p.pullRequest.url));
     return box;
   }
   if (p.status !== "ready") {
-    fill(box, h("p", { class: "small muted" }, "Only a ready proposal can become a pull request."));
+    fill(box, tree, h("p", { class: "small muted" }, "Only a ready proposal can become a pull request."));
     return box;
+  }
+  // Built on other specs: it goes into the pull request of the one right under it, so that one comes first.
+  if ((p.stackedOn ?? []).length > 0) {
+    const under = (p.builtOn ?? []).at(-1);
+    if (!under) {
+      fill(box, h("h2", { class: "subtitle" }, "A draft pull request"),
+        h("div", { class: "notice" }, `This is built on ${p.stackedOn.join(" and ")}, but DevCrew does not know yet exactly which of their proposals. Run a spec of its plan that builds on it, or run it again: DevCrew then works them out and checks them file for file.`));
+      return box;
+    }
+    if (!under.pullRequest) {
+      const name = under.spec.replace(/\.json$/, "");
+      fill(box, h("h2", { class: "subtitle" }, "A draft pull request"), tree,
+        h("div", { class: "notice" }, `This is built on ${name}'s proposal, which is not a pull request yet. Open that one first: this one then goes into its branch and shows only its own change.`),
+        h("div", { class: "row" }, h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(under.proposalId)}` }, `Open ${name}'s proposal`)));
+      return box;
+    }
   }
   // Files outside the spec (decision D10): the pull request waits for a person's OK on exactly these.
   if ((p.outside ?? []).length > 0 && !p.outsideAccepted) {
@@ -1670,11 +1875,14 @@ function prBox(p) {
     const typed = h("input", { id: "pr-yes", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "yes" });
     const go = h("button", { class: "btn primary", type: "button", disabled: true }, "Push and open the draft");
     const status = h("div", { role: "status" });
+    // Off unless the person ticks it (2026-11-23): GitHub then moves it down by itself after each merge.
+    const joinBox = plan.canJoinStack ? h("input", { id: "pr-stack", type: "checkbox" }) : null;
+    const parentName = plan.parent?.spec.replace(/\.json$/, "");
     typed.addEventListener("input", () => (go.disabled = typed.value !== "yes"));
     go.addEventListener("click", async () => {
       go.disabled = true;
       try {
-        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`, { confirm: typed.value });
+        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`, { confirm: typed.value, joinStack: Boolean(joinBox?.checked) });
         location.hash = `#/job/${job.id}`;
       } catch (error) {
         fill(status, failure(error));
@@ -1688,6 +1896,10 @@ function prBox(p) {
         h("div", {}, h("span", { class: "muted" }, "New branch"), h("span", { class: "strong break" }, plan.branch)),
         h("div", {}, h("span", { class: "muted" }, "Into"), h("span", { class: "strong" }, `${plan.baseBranch}, as a draft`)),
         h("div", {}, h("span", { class: "muted" }, "Title"), h("span", { class: "strong break" }, plan.title))),
+      tree,
+      plan.parent && h("div", { class: "notice" }, `Built on ${parentName}'s pull request: it goes into that branch, so it shows only its own change. Merge ${parentName}'s first.`),
+      joinBox && h("label", { class: "small check-label", for: "pr-stack" }, joinBox,
+        ` Also join it to ${parentName}'s GitHub stack. GitHub then moves it down by itself after each merge. A stack is a straight line: if ${parentName} already has another pull request on top, this one stays a plain one.`),
       plan.fix && h("div", { class: "notice" }, `A fix for DevCrew's pull request on ${plan.baseBranch}. It goes into that branch as a draft of its own; merging it there updates that pull request. DevCrew never pushes to ${plan.baseBranch} itself.`),
       plan.baseMoved && h("div", { class: "notice" }, `${plan.baseBranch} has changed on GitHub since this proposal was made, so the pull request may show conflicts.`),
       h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch, with your own git sign-in, and opens a draft pull request with the GitHub token for pull requests from Settings. It never merges: you review it, let CI run and merge it on GitHub."),
@@ -2241,152 +2453,195 @@ async function proposalsView() {
 /** A commit for a person: its first 7 characters; a branch name as it is. */
 const shortRef = (ref) => (/^[0-9a-f]{12,40}$/.test(ref ?? "") ? ref.slice(0, 7) : ref ?? "");
 
+/** The tab a proposal page opened last, kept while the screen is open. */
+let proposalTab = "files";
+
+/**
+ * A proposal's page in design C (asked for by Abdulrahman, 2026-11-23, after "a lot of text"): one line of facts, one
+ * big sentence with a stamp, one card with what to do, and every detail folded into tabs below.
+ */
 async function proposalView(id) {
   const p = await api(`/api/proposals/${encodeURIComponent(id)}`);
   const status = statusOf(p.status);
-  // Raised issues first, then what a reviewer was not sure of: both are shown, so the counts and the list agree.
-  const findings = p.review ? items({ issues: p.review.issues, unsure: p.review.unsure ?? [] }) : [];
   const name = p.title || String(p.goal ?? "").split("\n")[0] || "A change";
-  const outside = new Set((p.outside ?? []).map((o) => o.file));
-  const created = new Set(p.createdFiles ?? []);
-  const sq = (f) => (outside.has(f) ? "sq-outside" : created.has(f) ? "sq-new" : "sq-changed");
-
-  // The head, on the desk: where it goes, its name, and how it came out (the bot, a stamp, the cost).
-  const pose = p.pullRequest || status.tone === "good" ? "cheer" : status.tone === "bad" ? "stopped" : "wave";
+  const notReady = p.status === "not ready" && !p.pullRequest;
+  const left = notReady ? leftItems(p) : [];
   const stamp = p.pullRequest ? ["good", "PR open", "Pull request open"]
     : status.tone === "good" ? ["good", "Ready", status.label] : status.tone === "bad" ? ["bad", "Stopped", status.label] : ["warn", "Not ready", status.label];
-  const head = h("div", { class: "page-head proposal-head" },
-    h("div", { class: "proposal-name" },
-      h("span", { class: "ledger-row-meta" }, h("span", { class: "chip" }, p.project), `into ${shortRef(p.base)} · ${when(p.startedAt)} · took ${seconds(p.durationMs)}`),
-      h("h1", { class: "proposal-title" }, name),
-      h("p", { class: "lede" }, p.headline)),
-    h("div", { class: "proposal-verdict" },
-      bot(pose, { size: 84, live: false, halo: true }),
-      ledgerStamp(...stamp),
-      h("span", { class: "cost-box" }, h("span", {}, "Cost"), h("strong", {}, money(p.costUsd)))));
 
-  // How it went, as four receipt columns: what was written, the checks, the review and the tests.
+  // One line of facts: the project, the spec, what it was built on, when, how long and what it cost.
+  const meta = h("div", { class: "pc-meta" },
+    h("span", { class: "chip" }, p.project),
+    h("strong", { class: "pc-name" }, name),
+    (p.builtOn ?? []).length > 0 && h("span", { class: "pc-tree" }, "on ",
+      p.builtOn.map((l, i) => [i > 0 && " → ", h("a", { href: `#/proposal/${encodeURIComponent(l.proposalId)}` }, l.spec.replace(/\.json$/, ""))])),
+    h("span", {}, `into ${shortRef(p.base)} · ${when(p.startedAt)} · took ${seconds(p.durationMs)}`),
+    p.fixes && h("a", { href: `#/proposal/${encodeURIComponent(p.fixes)}` }, "a fix of an earlier proposal"),
+    h("span", { class: "pc-cost" }, h("span", {}, "Cost"), money(p.costUsd)));
+
+  // The one sentence, and who is on: you (the gold stamp) when it waits for you, else the bot.
+  const say = p.pullRequest ? "A draft pull request is open."
+    : p.status === "ready" ? "Ready to become a pull request."
+      : p.status === "failed" ? "This run stopped before it finished."
+        : left.length === 0 ? "Not ready yet."
+          : `${NUMBER_WORDS[left.length] ?? left.length} thing${left.length === 1 ? " stands" : "s stand"} between this and a pull request.`;
+  const hero = h("section", { class: "pc-hero", "aria-label": "How it came out" },
+    h("h1", { class: "pc-say" }, say),
+    h("span", { class: "pc-side" }, ledgerStamp(...stamp),
+      notReady
+        ? h("span", { class: "pc-you-stamp" }, icon("crew-you", { size: 96, motion: "live", label: "Waiting for you" }))
+        : bot(p.pullRequest || status.tone === "good" ? "cheer" : status.tone === "bad" ? "stopped" : "wave", { size: 96, live: false, halo: true })));
+
+  // The card: what stands in the way and the three choices; or, when ready, the pull request; or why it stopped.
+  const openRound = (n) => { proposalTab = "rounds"; showTab(); requestAnimationFrame(() => document.getElementById(`pc-round-${n}`)?.scrollIntoView({ behavior: "smooth", block: "center" })); };
+  const applyBlock = () => p.applyCommand && h("div", { class: "pc-apply" },
+    h("h3", { class: "card-title" }, "Apply it yourself"),
+    h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
+    h("code", { class: "inline cmd" }, p.applyCommand),
+    h("p", { class: "small muted" }, p.applyOn
+      ? `DevCrew does not run this. It is a fix on top of ${p.applyOn}: run it yourself in a checkout of that branch.`
+      : "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project."));
+  const card = notReady
+    ? h("section", { class: "sheet pc-card", "aria-label": "What stands in the way" },
+      left.map((it, i) => h("div", { class: "pc-item" },
+        icon(it.stamp, { size: 64, label: it.tag }),
+        h("div", { class: "pc-item-body" },
+          h("span", { class: "pc-must" }, it.tag),
+          h("h2", { class: "pc-title" }, it.title),
+          it.where && h("span", { class: "pc-where" }, it.where),
+          [it.full].flat().filter(Boolean).length > 0 && h("details", { class: "pc-full" }, h("summary", {}, "Read the full note"), h("div", {}, it.full))),
+        i === 0 && roundTrack(p, openRound))),
+      choicesBox(p))
+    : h("section", { class: "sheet pc-card", "aria-label": p.status === "failed" ? "Why it stopped" : "What you can do next" },
+      p.status === "failed"
+        ? [p.implementerError && h("div", { class: "notice bad" }, p.implementerError),
+          h("ul", { class: "pc-reasons" }, p.reasons.map((r) => h("li", {}, sentence(r)))),
+          h("p", { class: "small muted" }, "Nothing was kept to fix. Run its spec again from Implement.")]
+        : [h("p", { class: "pc-lede" }, p.headline),
+          h("div", { class: "pc-next" },
+            (() => {
+              // The box names itself when it has more to say; otherwise the card names it, once.
+              const box = prBox(p);
+              return h("div", {}, !box.querySelector("h2") && h("h3", { class: "card-title with-icon" }, icon("rule-merge", { size: 32 }), "Draft pull request"), box);
+            })(),
+            applyBlock())]);
+
+  // The details, folded into tabs: each tab says what it holds, with its count.
   const files = p.changedFiles;
-  const written = h("div", { class: "receipt-col" },
-    h("span", { class: "receipt-k" }, h("strong", {}, "Written"), h("span", {}, String(files.length))),
+  const created = new Set(p.createdFiles ?? []);
+  const outside = new Set((p.outside ?? []).map((o) => o.file));
+  const sq = (f) => (outside.has(f) ? "sq-outside" : created.has(f) ? "sq-new" : "sq-changed");
+  const suites = p.tests ? (p.tests.suites?.length ? p.tests.suites : [p.tests]) : [];
+  const passing = suites.reduce((n, s) => n + (s.proposal?.counts?.passed ?? 0), 0);
+  const count = (severity) => (p.review?.issues ?? []).filter((i) => (i.severity ?? "nit") === severity).length;
+  const findings = p.review ? items({ issues: p.review.issues, unsure: p.review.unsure ?? [] }) : [];
+
+  const made = new Set(p.generatedFiles ?? []);
+  const filesTab = () => [
+    p.migration && h("p", { class: "small muted" }, "The migration ", h("code", { class: "inline" }, p.migration.name),
+      made.size > 0 ? ` was made by dotnet ef in the test box: ${plural(made.size, "file")} below, marked.` : " was asked for, but dotnet ef could not make it: see why it isn't ready."),
     h("span", { class: "squares", role: "img", "aria-label": `${plural(files.length, "file")}: ${created.size} new, ${files.length - created.size} changed${outside.size ? `, ${outside.size} outside the spec` : ""}` },
       files.map((f) => h("i", { class: sq(f), title: f }))),
     h("span", { class: "legend", "aria-hidden": "true" },
       h("span", {}, h("i", { class: "sq-new" }), `new ${created.size}`),
       h("span", {}, h("i", { class: "sq-changed" }), `changed ${files.length - created.size - [...outside].filter((f) => !created.has(f)).length}`),
-      outside.size > 0 && h("span", {}, h("i", { class: "sq-outside" }), `outside ${outside.size}`)));
-  const passed = p.checks.filter((c) => c.passed).length;
-  const checks = h("div", { class: "receipt-col" },
-    h("span", { class: "receipt-k" }, h("strong", {}, "Checks"), h("span", {}, `${passed}/${p.checks.length}`)),
-    p.checks.length > 0
-      ? h("span", { class: "ticks", role: "img", "aria-label": `${passed} of ${p.checks.length} checks passed` }, p.checks.map((c) => h("i", { class: c.passed ? "pass" : "fail", title: `${c.id}: ${c.passed ? "passed" : "failed"}` })))
-      : h("span", { class: "small muted" }, "none"));
-  const count = (severity) => (p.review?.issues ?? []).filter((i) => (i.severity ?? "nit") === severity).length;
-  const kinds = [["must fix", count("blocker"), "bad"], ["worth it", count("should-fix"), "warn"], ["minor", count("nit") + (p.review?.unsure?.length ?? 0), "muted"]];
-  const most = Math.max(1, ...kinds.map((k) => k[1]));
-  const review = h("div", { class: "receipt-col" },
-    h("span", { class: "receipt-k" }, h("strong", {}, "Review"), h("span", {}, p.review ? kinds.map((k) => k[1]).join(" · ") : "none")),
-    p.review && h("span", { class: "mini-bars", role: "img", "aria-label": kinds.map((k) => `${k[1]} ${k[0]}`).join(", ") },
-      kinds.map(([label, n, tone]) => {
-        const bar = h("i", { class: tone });
-        bar.style.width = `${(n / most) * 100}%`;
-        return [h("span", { "aria-hidden": "true" }, label), h("span", { class: "mini-track", "aria-hidden": "true" }, bar), h("strong", { "aria-hidden": "true" }, String(n))];
-      })));
-  const suites = p.tests ? (p.tests.suites?.length ? p.tests.suites : [p.tests]) : [];
-  const fresh = suites.reduce((n, s) => n + (s.newFailures?.length ?? 0), 0);
-  const tests = h("div", { class: "receipt-col" },
-    h("span", { class: "receipt-k" }, h("strong", {}, "Tests"), h("span", {}, p.tests ? `${fresh} new` : "not run")),
-    suites.length > 0 && h("span", { class: "mini-bars suites", role: "img", "aria-label": suites.map((s) => `${s.suite ?? "Tests"}: ${TEST_VERDICT[s.verdict] ?? s.verdict}`).join("; ") },
-      suites.map((s) => {
-        const tone = s.verdict === "not affected" ? "muted" : s.ok ? "good" : s.verdict === "run yourself" || s.verdict === "could not run" ? "warn" : "bad";
-        const bar = h("i", { class: tone });
-        bar.style.width = "100%";
-        const said = `${TEST_VERDICT[s.verdict] ?? s.verdict}${s.proposal ? ` · ${testLine(s.proposal)}` : ""}`;
-        return [h("span", { "aria-hidden": "true", title: s.suite }, (s.suite ?? "Tests").split(/[\\/ ]/)[0]), h("span", { class: "mini-track", "aria-hidden": "true", title: said }, bar), h("span", { "aria-hidden": "true" }, "")];
-      })));
-
-  const section = (title, ...children) => h("section", { class: "sheet section" }, h("h2", { class: "sheet-k" }, title), ...children);
-  // The files, each marked new, changed or outside the spec; the whole change behind one click.
-  const fileList = section("Files",
+      outside.size > 0 && h("span", {}, h("i", { class: "sq-outside" }), `outside ${outside.size}`)),
     h("ul", { class: "file-list" }, files.map((f) => {
       const cut = f.lastIndexOf("/");
       return h("li", {},
         h("i", { class: sq(f), "aria-hidden": "true" }),
         h("span", { class: "file-path" }, h("span", { class: "dir" }, cut >= 0 ? f.slice(0, cut + 1) : ""), h("strong", {}, cut >= 0 ? f.slice(cut + 1) : f)),
         h("span", { class: "sr-only" }, outside.has(f) ? " (outside the spec)" : created.has(f) ? " (new)" : " (changed)"),
-        outside.has(f) && h("span", { class: "tag warn" }, "Outside the spec"));
+        outside.has(f) && h("span", { class: "tag warn" }, "Outside the spec"),
+        // Written by dotnet ef for the migration the implementer asked for, not by the model (2026-11-23).
+        made.has(f) && h("span", { class: "tag" }, "Made by dotnet ef"));
     })),
-    p.patch
-      ? h("details", { class: "diff-box" }, h("summary", { class: "linkbtn" }, "Show the change, line by line"), diffView(p.patch))
-      : h("p", { class: "body" }, "No change was proposed."));
+    p.patch ? h("details", { class: "diff-box" }, h("summary", { class: "linkbtn" }, "Show the change, line by line"), diffView(p.patch)) : h("p", { class: "body" }, "No change was proposed."),
+    (p.outside ?? []).length > 0 && [h("h3", { class: "card-title" }, "Changed outside the spec"),
+      h("p", { class: "small muted" }, p.outsideAccepted ? `You accepted ${p.outside.length === 1 ? "this file" : "these files"} ${when(p.outsideAccepted.acceptedAt)}.` : "The spec did not name these files. A pull request needs your OK for them first."),
+      h("div", { class: "rows" }, p.outside.map((o) => h("div", {}, h("span", { class: "grow" }, h("span", { class: "strong break" }, o.file), h("br"), h("span", { class: "small muted" }, o.why)),
+        h("span", { class: `state ${p.outsideAccepted ? "good" : "warn"}` }, p.outsideAccepted ? "Accepted" : "Needs your OK"))))],
+    p.refused.length > 0 && [h("h3", { class: "card-title" }, "Edits refused by DevCrew"),
+      h("div", { class: "rows" }, p.refused.map((r) => h("div", {}, h("span", { class: "strong break" }, r.file), h("span", { class: "small muted" }, r.reason))))],
+  ];
+  const checksTab = () => p.checks.length === 0 ? h("p", { class: "body" }, "The spec has no code checks.")
+    : h("div", { class: "rows" }, p.checks.map((c) => h("div", {},
+      h("span", { class: "grow" }, h("span", { class: "strong" }, c.why), h("br"),
+        h("span", { class: "small muted" }, `${c.file}${c.line ? `:${c.line}` : ""} must ${c.must} `, h("code", { class: "inline" }, c.pattern))),
+      h("span", { class: `state ${c.passed ? "good" : "bad"}` }, c.passed ? "Passed" : "Failed"))));
+  const findingsTab = () => !p.review ? h("p", { class: "body" }, "It was not reviewed.") : [
+    reviewerRows(p.review),
+    findings.length === 0 ? h("p", { class: "body" }, "Nothing worth raising.") : findings.map((item) =>
+      h("div", { class: "finding" },
+        h("div", { class: "row" }, h("span", { class: `tag ${item.tag.tone}` }, item.tag.label), h("span", { class: "muted small" }, `${item.file}:${item.line} · ${item.by} · ${item.sure}`)),
+        h("h3", { class: "finding-title" }, item.title),
+        h("details", { class: "pc-full", open: item.tag.tone === "bad" }, h("summary", {}, "Why, and how to fix it"),
+          h("div", {}, h("p", { class: "body" }, withCode(item.why)), item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix))))))),
+  ];
+  const testsTab = () => !p.tests ? h("p", { class: "body" }, "The project's tests were not run.")
+    : suites.length > 1
+      ? [h("p", { class: "body" }, p.tests.summary), suites.map((s) => h("div", { class: "suite" }, h("h3", { class: "card-title" }, s.suite), testBlock(s)))]
+      : testBlock(p.tests);
+  const roundsTab = () => (p.rounds ?? []).length === 0
+    ? [h("h3", { class: "card-title" }, "What the implementer says"), p.handoff ? prose(p.handoff) : h("p", { class: "body" }, "It left no note.")]
+    : h("div", { class: "pc-rounds" }, p.rounds.map((r) => h("section", { class: "pc-round", id: `pc-round-${r.round}`, "aria-label": `Round ${r.round}` },
+      h("span", { class: `pc-dot ${r.kept ? "kept" : "lost"}`, "aria-hidden": "true" }, `R${r.round}`),
+      h("div", { class: "pc-round-body" },
+        h("div", { class: "row between" }, h("strong", {}, r.round === 1 ? "Wrote the change" : `Asked to fix ${plural(r.asked.length, "thing")}`),
+          h("span", { class: "small muted mono" }, `${money(r.costUsd)}`)),
+        h("div", { class: "row" }, h("span", { class: `state ${r.kept ? "warn" : "bad"}` }, r.kept ? "Kept" : "Thrown away"),
+          h("span", { class: "small" }, r.verdict === "ready" ? "Ready." : r.reasons.map(sentence).join(" "))),
+        r.note && h("p", { class: "small muted" }, "Your note: ", h("em", {}, r.note)),
+        r.asked.length > 0 && h("ul", { class: "small pc-asked" }, r.asked.map((a) => h("li", {}, a))),
+        (r.refused ?? []).length > 0 && h("ul", { class: "small pc-asked" }, r.refused.map((x) => h("li", {}, h("span", { class: "break" }, x.file), `: refused, ${x.reason}`))),
+        r.stopped && h("p", { class: "small muted" }, `Then it stopped: ${r.stopped}.`),
+        r.handoff && h("details", { class: "pc-full" }, h("summary", {}, "What the implementer said"), h("div", {}, prose(r.handoff)))))));
+  const goalTab = () => [
+    h("p", { class: "pc-goal" }, withCode(p.goal)),
+    (p.spec?.forYou ?? []).length > 0 && [h("h3", { class: "card-title" }, "Left for you by the spec"), h("ul", { class: "body prose-list" }, p.spec.forYou.map((f) => h("li", {}, withCode(f))))],
+    (p.spec?.files ?? []).length > 0 && [h("h3", { class: "card-title" }, `Files the change may touch · ${p.spec.files.length}`), h("ul", { class: "pc-spec-files" }, p.spec.files.map((f) => h("li", {}, f)))],
+  ];
+  const prTab = () => [h("div", { class: "pr-box-wrap" }, prBox(p)), applyBlock()];
 
-  const details = h("div", { class: "proposal-main" },
-    p.implementerError && h("div", { class: "notice bad" }, p.implementerError),
-    section("The goal", h("p", { class: "body" }, withCode(p.goal))),
-    fileList,
-    (p.outside ?? []).length > 0 && section("Changed outside the spec",
-      h("p", { class: "body" }, p.outsideAccepted
-        ? `You accepted ${p.outside.length === 1 ? "this file" : "these files"} ${when(p.outsideAccepted.acceptedAt)}.`
-        : "The spec did not name these files. The implementer changed them anyway and says why. Look at them in the change: a pull request needs your OK for them first."),
-      h("div", { class: "rows" }, p.outside.map((o) =>
-        h("div", {},
-          h("span", { class: "grow" }, h("span", { class: "strong break" }, o.file), h("br"), h("span", { class: "small muted" }, o.why)),
-          h("span", { class: `state ${p.outsideAccepted ? "good" : "warn"}` }, p.outsideAccepted ? "Accepted" : "Needs your OK"))))),
-    p.checks.length > 0 && section("Checks from the spec",
-      h("div", { class: "rows" }, p.checks.map((c) =>
-        h("div", {},
-          h("span", { class: "grow" },
-            h("span", { class: "strong" }, c.id), h("br"),
-            h("span", { class: "small muted" }, c.why), h("br"),
-            h("span", { class: "small muted" }, `${c.file}${c.line ? `:${c.line}` : ""} must ${c.must} `, h("code", { class: "inline" }, c.pattern))),
-          h("span", { class: `state ${c.passed ? "good" : "bad"}` }, c.passed ? "Passed" : "Failed"))))),
-    p.tests && section("The project's tests",
-      // Several suites (v5, E3): the combined verdict, then each suite on its own; one suite reads as before.
-      p.tests.suites && p.tests.suites.length > 1
-        ? [
-            h("div", { class: "row" }, h("span", { class: `state ${p.tests.verdict === "run yourself" ? "warn" : p.tests.ok ? "good" : p.tests.suites.every((s) => s.ok || s.verdict === "could not run") ? "warn" : "bad"}` }, TEST_VERDICT[p.tests.verdict] ?? p.tests.verdict)),
-            h("p", { class: "body" }, p.tests.verdict === "run yourself"
-              ? `${p.tests.suites.filter((s) => s.verdict !== "run yourself").length} of ${p.tests.suites.length} test suites pass with the change. DevCrew cannot run the others: run them yourself before merging.`
-              : p.tests.ok
-              ? `All ${p.tests.suites.length} test suites pass with the change, or fail only where they already failed.`
-              : p.tests.suites.every((s) => s.ok || s.verdict === "could not run")
-                ? `${p.tests.suites.filter((s) => s.ok).length} of ${p.tests.suites.length} test suites pass with the change; ${p.tests.suites.filter((s) => !s.ok).length} could not run in the test box. Nothing failed.`
-                : `${p.tests.suites.filter((s) => !s.ok).length} of ${p.tests.suites.length} test suites are not passing.`),
-            p.tests.suites.map((s) => h("div", { class: "suite" }, h("h3", { class: "card-title" }, s.suite), testBlock(s))),
-          ]
-        : testBlock(p.tests)),
-    p.handoff && section("What the implementer says", prose(p.handoff)),
-    p.review && section("What the reviewers found",
-      reviewerRows(p.review),
-      findings.length === 0
-        ? h("p", { class: "body" }, "Nothing worth raising.")
-        : findings.map((item) =>
-            h("div", { class: "finding" },
-              h("div", { class: "row" }, h("span", { class: `tag ${item.tag.tone}` }, item.tag.label), h("span", { class: "muted small" }, `${item.file}:${item.line} · ${item.by} · ${item.sure}`)),
-              h("h3", { class: "finding-title" }, item.title),
-              h("p", { class: "body" }, withCode(item.why)),
-              item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix)))))),
-    p.refused.length > 0 && section("Edits refused by DevCrew",
-      h("div", { class: "rows" }, p.refused.map((r) => h("div", {}, h("span", { class: "strong" }, r.file), h("span", { class: "small muted" }, r.reason))))));
+  const tabs = [
+    ["files", "run-index", "Files", String(files.length), filesTab],
+    ["checks", "ui-check", "Checks", `${p.checks.filter((c) => c.passed).length}/${p.checks.length}`, checksTab],
+    ["findings", "station-review", "Findings", p.review ? `${count("blocker")}·${count("should-fix")}·${count("nit") + (p.review.unsure?.length ?? 0)}` : "", findingsTab],
+    ["tests", "run-plan", "Tests", passing > 0 ? passing.toLocaleString("en-US") : p.tests ? "" : "none", testsTab],
+    ["rounds", "ui-refresh", (p.rounds ?? []).length > 0 ? "Rounds" : "Handoff", (p.rounds ?? []).length > 0 ? String(p.rounds.length) : "", roundsTab],
+    ["goal", "run-spec", "Goal", "", goalTab],
+    ...(notReady || p.status === "failed" ? [["pr", "station-history", "Pull request", "", prTab]] : []),
+  ];
+  if (!tabs.some((t) => t[0] === proposalTab)) proposalTab = "files";
+  const tabList = h("div", { class: "pc-tabs", role: "tablist", "aria-label": "Details" });
+  const sheet = h("div", { class: "sheet pc-sheet", role: "tabpanel", tabindex: "0" });
+  function showTab() {
+    for (const b of tabList.children) {
+      const on = b.dataset.tab === proposalTab;
+      b.setAttribute("aria-selected", String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
+    sheet.setAttribute("aria-labelledby", `pc-tab-${proposalTab}`);
+    fill(sheet, tabs.find((t) => t[0] === proposalTab)[4]());
+  }
+  for (const [key, ico, label, n] of tabs) {
+    tabList.append(h("button", { class: "pc-tab", type: "button", role: "tab", id: `pc-tab-${key}`, "data-tab": key, "aria-controls": "pc-sheet", onclick: () => { proposalTab = key; showTab(); } },
+      glyph(ico, 20), label, n && h("b", {}, n)));
+  }
+  sheet.id = "pc-sheet";
+  tabList.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const keys = tabs.map((t) => t[0]);
+    proposalTab = keys[(keys.indexOf(proposalTab) + (e.key === "ArrowRight" ? 1 : keys.length - 1)) % keys.length];
+    showTab();
+    document.getElementById(`pc-tab-${proposalTab}`)?.focus();
+  });
+  showTab();
 
-  // What you can do next, on the right: the pull request (after your OK on outside files), or apply it yourself.
-  const next = h("aside", { class: "proposal-next", "aria-label": "What you can do next" },
-    h("section", { class: "sheet" },
-      h("h2", { class: "sheet-k with-icon" }, icon("rule-merge", { size: 32 }), "Draft pull request"),
-      prBox(p)),
-    p.applyCommand && h("section", { class: "sheet" },
-      h("h2", { class: "sheet-k" }, "Apply it yourself"),
-      h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
-      h("code", { class: "inline cmd" }, p.applyCommand),
-      h("p", { class: "small muted" }, p.applyOn
-        ? `DevCrew does not run this. It is a fix on top of ${p.applyOn}: run it yourself in a checkout of that branch if you want it there.`
-        : "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project.")),
-    h("a", { class: "btn", href: "#/implement" }, "All proposals"));
-
-  return [h("section", { class: "page" },
-    head,
-    h("section", { class: "sheet receipt", "aria-label": "How it went" }, written, checks, review, tests),
-    h("div", { class: "proposal-cols" }, details, next))];
+  return [h("section", { class: "page pc-page" },
+    meta, hero, card,
+    h("section", { class: "pc-details", "aria-label": "Details" }, tabList, sheet),
+    h("a", { class: "btn pc-back", href: "#/implement" }, "All proposals"))];
 }
 
 // ---------------------------------------------------------------- router

@@ -83,7 +83,8 @@ test("the suites a change is tested with (v5, E3): a person's setup wins; else e
   ];
   assert.deepEqual(await getTestSuites(db, "shop"), [
     // Ready, but its recipe (and with it the run script handed to the box) could not be read here: not run on a guess.
-    { name: ".NET 8.0 (xunit) in Shop.Tests/Shop.Tests.csproj", image: "devcrew-test/shop-dotnet-shop.tests:aaaa", command: ["/devcrew/run-tests"], scope: { folder: "Shop.Tests", own: false }, unavailable: "DevCrew has no run script for its test box (refresh the project)" },
+    // A .NET box is marked: migrations are made in it (2026-11-23).
+    { name: ".NET 8.0 (xunit) in Shop.Tests/Shop.Tests.csproj", image: "devcrew-test/shop-dotnet-shop.tests:aaaa", command: ["/devcrew/run-tests"], scope: { folder: "Shop.Tests", own: false }, dotnet: true, unavailable: "DevCrew has no run script for its test box (refresh the project)" },
     // A Node box's packages volume goes with it (mounted at shop.client/node_modules when it runs).
     { name: "Node (karma) in shop.client", image: "devcrew-test/shop-node-shop.client:bbbb", command: ["/devcrew/run-tests"], scope: { folder: "shop.client", own: true }, packages: { volume: "devcrew-pkgs-shop-node-shop.client-bbbb", dir: "shop.client" }, unavailable: "its test box failed to build (see the Projects page)" },
     { name: "Flutter (flutter) in mobile", image: "devcrew-test/shop-flutter-mobile:cccc", command: ["/devcrew/run-tests"], scope: { folder: "mobile", own: true }, unavailable: "its test box is still being built" },

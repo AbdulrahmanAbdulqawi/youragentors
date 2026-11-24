@@ -18,6 +18,7 @@ import {
   databaseRunArgs,
   dockerRunArgs,
   RESULTS_DIR,
+  removeLeftoverSandboxes,
   reserveMemory,
   runInSandbox,
   SandboxError,
@@ -408,4 +409,26 @@ test("the tests' output reaches whoever watches, as text, after they are told th
   } finally {
     rmSync(t.root, { recursive: true, force: true });
   }
+});
+
+test("test containers a cut-off run left behind are removed when the screen starts; with none, or no Docker, nothing is done", async () => {
+  const calls: string[][] = [];
+  // docker ps lists `listed`; null: Docker is not there at all.
+  const docker = (listed: string | null): Spawner => (_program, args, opts) => {
+    calls.push(args);
+    if (args[0] === "ps") {
+      if (listed === null) return { done: Promise.reject(new Error("spawn docker ENOENT")), kill: () => {} };
+      opts.onOutput?.(Buffer.from(listed));
+    }
+    return { done: Promise.resolve(0), kill: () => {} };
+  };
+  // A run and its database, left by the run the restart cut off (2026-11-22).
+  const left = await removeLeftoverSandboxes(docker("devcrew-sandbox-he6wde-1795388207981\ndevcrew-sandbox-he6wde-1795388207981-db\n"));
+  assert.deepEqual(left, ["devcrew-sandbox-he6wde-1795388207981", "devcrew-sandbox-he6wde-1795388207981-db"]);
+  assert.deepEqual(calls[0]!.slice(0, 4), ["ps", "-a", "--filter", "name=^devcrew-sandbox-"], "only DevCrew's own test containers");
+  assert.deepEqual(calls.at(-1), ["rm", "-f", "devcrew-sandbox-he6wde-1795388207981", "devcrew-sandbox-he6wde-1795388207981-db"]);
+  calls.length = 0;
+  assert.deepEqual(await removeLeftoverSandboxes(docker("")), []);
+  assert.equal(calls.length, 1, "nothing to remove: nothing removed");
+  assert.deepEqual(await removeLeftoverSandboxes(docker(null)), [], "no Docker: nothing thrown");
 });

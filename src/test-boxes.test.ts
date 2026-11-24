@@ -49,6 +49,9 @@ test(".NET: the SDK of the found version, only project files copied, packages ke
   assert.match(r.dockerfile, /^FROM mcr\.microsoft\.com\/dotnet\/sdk:8\.0\n/);
   assert.match(r.dockerfile, /dotnet restore "Shop\.Tests\/Shop\.Tests\.csproj"/);
   assert.match(r.dockerfile, /ENV RestoreSources=\/opt\/nuget/);
+  // dotnet-ef for migrations (2026-11-23): the project's own EF Core Design version, installed from the root folder.
+  assert.match(r.dockerfile, /grep -rhoE 'Include="Microsoft\\\.EntityFrameworkCore\\\.Design"/);
+  assert.match(r.dockerfile, /cd \/ && NUGET_HTTP_CACHE_PATH=\/devcrew-cache dotnet tool install dotnet-ef --version "\$v" --tool-path \/opt\/dotnet-tools/);
   assert.match(r.runScript, /exec dotnet test "Shop\.Tests\/Shop\.Tests\.csproj" --logger "trx;LogFileName=r\.trx" --results-directory \/work\/\.devcrew-results/);
   // NuGet's one-time migration cannot take its named lock in the test box (found on ReelHub, 2026-11-21): its marker goes first.
   assert.match(r.runScript, /touch "\$HOME\/\.local\/share\/NuGet\/Migrations\/1"\ncd \/work\nexport ShouldRunNpmInstall=false ShouldRunBuildScript=false\nexec dotnet test/);

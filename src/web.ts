@@ -24,7 +24,8 @@ import path from "node:path";
 import type { CallModel } from "./agent.ts";
 import { BudgetError, spendThisMonth, spentThisMonth } from "./budget.ts";
 import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey, updateSettings } from "./config.ts";
-import type { Db } from "./db.ts";
+import { checkpointInfo, type Db, readCheckpoint, writeCheckpoint } from "./db.ts";
+import { checkpointKey, checkpointStore } from "./checkpoint.ts";
 import { DiffError, readChange, resolveCommit } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
 import { describeSuite, type FoundSuite } from "./detect-tests.ts";
@@ -32,12 +33,15 @@ import { indexRepo, type IndexResult } from "./indexer.ts";
 import { buildBoxes, currentRecipes, isBuilding, suiteKey } from "./test-boxes.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
-import { planImplement, proposalFiles, runImplement } from "./implement.ts";
-import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
+import { EXTRA_ROUNDS, planImplement, proposalFiles, runImplement } from "./implement.ts";
+import { adviseFix, FIX_ADVICE_MAX_USD, type FixAdviceInput, prepareFixAdvisor } from "./fix-advisor.ts";
+import { specOffersMigrations } from "./edits.ts";
+import { FIX_NOTE_CHARS, IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { gitHubPullRequests, OpenPrError, openPr, planOpenPr, type PullRequestApi, type Runner } from "./open-pr.ts";
 import { baseRunCache, getTestSuites, parseTestCommand, setProjectTests } from "./project-tests.ts";
 import { runInSandbox, type SandboxRequest, type SandboxResult, SandboxError } from "./sandbox.ts";
-import { acceptOutsideFiles, findReadyProposal, listProposals, ProposalNotFound, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import { acceptOutsideFiles, builtOnFile, chainOf, findReadyChain, listProposals, ProposalNotFound, type ProposalView, readProposal, recordPullRequest, saveProposal } from "./proposals.ts";
+import type { EarlierProposal } from "./plan-run.ts";
 import { indexSearchTool, prepareReview, REVIEW_TOOL_CALLS, runReview } from "./review.ts";
 import { readFileAtCommit } from "./review-tools.ts";
 import type { Finding, ReviewerResult } from "./reviewer.ts";
@@ -48,7 +52,7 @@ import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
-import { PrBranchError, type PrBranchOptions, repoForBase, stackProposals } from "./pr-branch.ts";
+import { fetchPrBranch, PrBranchError, type PrBranchOptions, repoForBase, sameTree, stackProposals } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
 import { JOBS_DIR, loadJobs, saveJob } from "./job-store.ts";
 import { estimates, type JobStep, loadStepHistory, median, plannedSteps, type Progress, progressOf, recordStepTimes, STEP_LABELS } from "./progress.ts";
@@ -254,6 +258,15 @@ interface Job {
   /** For a plan-run job: what the plan spent, of its total. */
   spentUsd?: number;
   totalUsd?: number;
+  /** What the job was asked to do, for an implement or plan run: to start it again from its saved steps (2026-11-22). */
+  request?: { route: "plans/run" | "implement" | "fix"; body: Record<string, unknown> };
+  /** For a fix run (the proposal page's "Fix it", 2026-11-23): the proposal it fixes. */
+  fixes?: string;
+  /** It was running when DevCrew stopped (src/job-store.ts). */
+  cutOff?: boolean;
+  /** The cut-off job this one carries on, and the job that carried this one on. */
+  carriedFrom?: string;
+  carriedOnBy?: string;
 }
 
 const json = (response: ServerResponse, status: number, body: unknown): void => {
@@ -288,6 +301,33 @@ const text = (body: Record<string, unknown>, name: string): string => {
   }
   return value.trim();
 };
+
+/** What the fix advisor reads of a proposal: its spec, why it is not ready, and every round (2026-11-23). */
+function adviceInput(view: ProposalView): FixAdviceInput {
+  type StoredIssue = { severity?: string; file?: string; line?: number; title?: string; notes?: { explanation?: string; suggestion?: string }[] };
+  const order = ["blocker", "should-fix", "nit"];
+  const issues = ((view.review?.issues ?? []) as StoredIssue[])
+    .map((i) => ({
+      severity: String(i.severity ?? "nit"),
+      file: String(i.file ?? ""),
+      line: Number(i.line ?? 0),
+      title: String(i.title ?? ""),
+      explanation: String(i.notes?.[0]?.explanation ?? ""),
+      suggestion: String(i.notes?.[0]?.suggestion ?? ""),
+    }))
+    .sort((a, b) => order.indexOf(a.severity) - order.indexOf(b.severity));
+  return {
+    goal: view.spec?.goal ?? view.goal,
+    files: view.spec?.files ?? [],
+    migrations: specOffersMigrations(view.spec?.files ?? []),
+    forYou: view.spec?.forYou ?? [],
+    reasons: view.reasons,
+    findings: issues.slice(0, 8),
+    failedChecks: view.checks.filter((c) => !c.passed).map(({ id, file, must, pattern, why }) => ({ id, file, must, pattern, why })),
+    ...(view.tests && view.tests.ok === false ? { tests: view.tests.summary } : {}),
+    rounds: view.rounds.map(({ round, asked, reasons, refused, stopped, handoff }) => ({ round, asked, reasons, refused, stopped, handoff })),
+  };
+}
 
 /** A longer text a person wrote, such as a ticket. */
 const longText = (body: Record<string, unknown>, name: string, max: number): string => {
@@ -447,7 +487,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     meter.expected = expected;
   }
 
-  function start(kind: Job["kind"], project: string, message: string, work: (job: Job) => Promise<void>, options: { tests?: boolean } = {}): Job {
+  function start(
+    kind: Job["kind"],
+    project: string,
+    message: string,
+    work: (job: Job) => Promise<void>,
+    options: { tests?: boolean; request?: Job["request"]; carriedFrom?: string } = {},
+  ): Job {
     const busy = running();
     if (busy) {
       throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
@@ -459,6 +505,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       state: "running",
       message,
       startedAt: new Date().toISOString(),
+      ...(options.request ? { request: options.request } : {}),
+      ...(options.carriedFrom ? { carriedFrom: options.carriedFrom } : {}),
     };
     jobs.set(job.id, job);
     void persist(job);
@@ -549,6 +597,276 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       out.set(id, forRun);
     }
     return out;
+  }
+
+  /** The key a plan run's spec is marked done under, once its proposal is saved. */
+  const savedKey = (jobId: string, spec: string) => `${checkpointKey(jobId, spec)}#saved`;
+
+  /**
+   * Runs the specs the person approved, two at a time under DEVCREW_MAX_USD_PER_PLAN; each writes its own proposal.
+   * `from`: a cut-off plan run to carry on (2026-11-22).
+   */
+  async function startPlanRun(body: Record<string, unknown>, from?: Job): Promise<Job> {
+    const { name, root: projectRoot } = await project(text(body, "project"));
+    const base = ref(body, "base");
+    const root = await readAt(projectRoot, base);
+    const baseCommit = await resolveCommit(root, base);
+    if (!Array.isArray(body.specs) || body.specs.length === 0 || body.specs.length > MAX_PLAN_SPECS) {
+      throw new HttpError(400, `Send between 1 and ${MAX_PLAN_SPECS} approved specs.`);
+    }
+    // Each must be approved (no draft line) and valid; all are checked before anything runs.
+    const items = (body.specs as unknown[]).map((s, i) => {
+      const named = (s ?? {}) as { name?: unknown; spec?: unknown; after?: unknown };
+      const label = typeof named.name === "string" && /^spec-\d+$/.test(named.name) ? named.name : `spec-${i + 1}`;
+      // The specs it builds on (decision D11): it runs after them, on their proposals.
+      const after = Array.isArray(named.after) ? named.after.filter((a): a is string => typeof a === "string" && /^spec-\d+$/.test(a)) : [];
+      return { name: label, spec: parseSpec(named.spec, `The ${label}`), ...(after.length > 0 ? { after } : {}) };
+    });
+    const testSuites = await getTestSuites(db, name);
+    // Specs it builds on that are not in this run: their newest ready proposal of exactly the plan's spec is built on
+    // instead of running them again (asked for by Abdulrahman, 2026-11-22), with the exact chain of proposals it was
+    // itself built on, rebuilt on this base and checked file for file against what it was tested on (2026-11-23).
+    const earlier = new Map<string, EarlierProposal>();
+    const earlierMissing = new Map<string, string>();
+    await loaded;
+    const planJob = typeof body.plan === "string" && /^[0-9a-f]{12}$/.test(body.plan) ? jobs.get(body.plan) : undefined;
+    if (planJob?.kind === "plan" && planJob.plan) {
+      const plan = planJob.plan;
+      const inRun = new Set(items.map((item) => item.name));
+      // Each spec of the plan as the person approved it now; undefined for one that is not an approved spec.
+      const wanted = (spec: string): string | undefined => {
+        const number = Number(spec.slice("spec-".length));
+        const edited = plan.saved?.specs.find((s) => s.number === number)?.spec ?? plan.specs.find((s) => s.number === number)?.spec;
+        try {
+          return JSON.stringify(parseSpec(edited, `The ${spec}`));
+        } catch {
+          return undefined; // not an approved spec now: nothing sound to build on
+        }
+      };
+      const deps_ = {
+        sameSpec: (spec: string, text: string) => {
+          const want = wanted(spec);
+          try {
+            return want !== undefined && JSON.stringify(parseSpec(JSON.parse(text), "The proposal's spec")) === want;
+          } catch {
+            return false;
+          }
+        },
+        // The chain rebuilt on this base, in DevCrew's own copy, and compared with what the proposal was tested on.
+        sameFiles: async (patches: readonly { name: string; patch: string }[], testedOn: string) => {
+          const stacked = await stackProposals(root, baseCommit, patches, { dir: deps.stacksDir });
+          return sameTree(stacked.repoRoot, stacked.commit, testedOn);
+        },
+      };
+      for (const parent of new Set(items.flatMap((item) => item.after ?? []))) {
+        if (inRun.has(parent)) continue;
+        const found = await findReadyChain(proposalsDir, name, baseCommit, parent, deps_);
+        if ("why" in found) {
+          earlierMissing.set(parent, found.why);
+          continue;
+        }
+        // Built on a spec this run makes again: its old proposal and the new one cannot both be stacked.
+        const again = found.found.chain.find((l) => inRun.has(l.spec));
+        if (again) {
+          earlierMissing.set(parent, `its ready proposal was built on ${again.spec}'s older proposal, and ${again.spec} runs again in this run`);
+          continue;
+        }
+        earlier.set(parent, found.found);
+      }
+    }
+    // Carrying on a cut-off run (2026-11-22): a spec whose proposal it saved is done, and the specs built on it use that
+    // proposal (when ready) like an earlier one; the others carry on from their saved steps.
+    const done: NonNullable<Job["results"]> = [];
+    if (from) {
+      for (const item of items) {
+        const kept = (await readCheckpoint(db, savedKey(from.id, item.name))) as { proposalId: string; status: string; headline: string; costUsd: number } | undefined;
+        if (!kept) continue;
+        done.push({ name: item.name, state: "done", status: kept.status, headline: kept.headline, proposalId: kept.proposalId, costUsd: kept.costUsd });
+        if (kept.status === "ready") {
+          earlier.set(item.name, { patch: (await readProposal(proposalsDir, kept.proposalId)).patch ?? "", proposalId: kept.proposalId, chain: await chainOf(proposalsDir, kept.proposalId) });
+        }
+      }
+    }
+    const left = items.filter((item) => !done.some((d) => d.name === item.name));
+    const request = { route: "plans/run" as const, body };
+    return start("plan-run", name, `Implementing ${left.length} approved spec${left.length === 1 ? "" : "s"}, two at a time.`, async (job) => {
+      job.results = [...done];
+      // Done specs stay done for a run that carries this one on.
+      for (const d of done) await writeCheckpoint(db, savedKey(job.id, d.name), { proposalId: d.proposalId, status: d.status, headline: d.headline, costUsd: d.costUsd });
+      if (left.length === 0) {
+        job.message = "Every spec had already saved its proposal.";
+        return;
+      }
+      const result = await runPlanSpecs(
+        {
+          db,
+          config,
+          callModel: deps.callModel,
+          index: { repo: name, embed: await embed() },
+          tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
+          repoPath: root,
+          base,
+          // A spec that builds on others starts from their proposals, stacked in DevCrew's own copy (D11).
+          stack: (patches) => stackProposals(root, baseCommit, patches, { dir: deps.stacksDir }),
+          ...(earlier.size > 0 ? { earlier } : {}),
+          earlierMissing,
+          checkpointFor: (item) => checkpointStore(db, checkpointKey(job.id, item.name), from ? checkpointKey(from.id, item.name) : undefined),
+          ...watching(job),
+          log: (line) => watching(job).onActivity({ text: line, stage: true }),
+          save: async (item, planned, outcome, builtOn) => {
+            // Two runs can end in the same millisecond: the folder name is then taken, so try the next one.
+            for (let ms = 0; ; ms++) {
+              try {
+                const files = proposalFiles(config, item.spec, planned, outcome);
+                // Built on other specs' proposals: said in its result, so its page and its pull request know.
+                if (item.after && item.after.length > 0) {
+                  files["result.json"] = `${JSON.stringify({ ...JSON.parse(files["result.json"]!), stackedOn: item.after }, null, 2)}\n`;
+                }
+                // Its family tree: the exact proposals it was built on, bottom first (2026-11-23).
+                if (builtOn.length > 0) files["built-on.json"] = builtOnFile(builtOn, planned.baseCommit, "recorded");
+                const { id } = await saveProposal(proposalsDir, name, planned.baseCommit, files, new Date(Date.now() + ms));
+                // Saved: a run that carries this one on treats the spec as done (2026-11-22).
+                await writeCheckpoint(db, savedKey(job.id, item.name), { proposalId: id, status: outcome.status, headline: outcome.headline, costUsd: outcome.costUsd });
+                return id;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "EEXIST" || ms >= 5) throw error;
+              }
+            }
+          },
+        },
+        left,
+      );
+      job.results = [...done, ...result.items.map((r) =>
+        r.state === "done"
+          ? { name: r.name, state: r.state, status: r.outcome.status, headline: r.outcome.headline, proposalId: r.folder, costUsd: r.outcome.costUsd }
+          : r.state === "error"
+            ? { name: r.name, state: r.state, headline: r.error, costUsd: r.costUsd }
+            : { name: r.name, state: r.state, headline: r.reason, costUsd: 0 },
+      )];
+      job.spentUsd = result.spentUsd;
+      job.totalUsd = result.totalUsd;
+      const ready = result.items.filter((r) => r.state === "done" && r.outcome.status === "ready").length + done.filter((d) => d.status === "ready").length;
+      job.message = `${ready} of ${items.length} ready, $${result.spentUsd.toFixed(2)} of $${result.totalUsd.toFixed(2)} spent.`;
+    }, { request, ...(from ? { carriedFrom: from.id } : {}) });
+  }
+
+  /** Runs the implementer on the approved spec; the proposal is written to proposals/, never applied. `from` as above. */
+  async function startImplement(body: Record<string, unknown>, from?: Job): Promise<Job> {
+    const { spec, name, planned } = await implementPlan(body);
+    const testSuites = await getTestSuites(db, name);
+    return start("implement", name, "The implementer is writing the change; then the checks and the reviewers run.", async (job) => {
+      const outcome = await runImplement(
+        {
+          db,
+          config,
+          callModel: deps.callModel,
+          index: { repo: name, embed: await embed() },
+          tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
+          ...watching(job),
+          // Its steps, saved under this job; read from the cut-off job's when carrying on (2026-11-22).
+          checkpoint: checkpointStore(db, checkpointKey(job.id), from ? checkpointKey(from.id) : undefined),
+        },
+        spec,
+        planned,
+      );
+      const { id } = await saveProposal(proposalsDir, name, planned.baseCommit, proposalFiles(config, spec, planned, outcome));
+      job.proposalId = id;
+      job.message = outcome.headline;
+    }, { tests: testSuites.length > 0, request: { route: "implement", body }, ...(from ? { carriedFrom: from.id } : {}) });
+  }
+
+  /**
+   * Where a proposal's saved steps are kept (src/checkpoint.ts): under the implement or fix run that made it, or under
+   * its spec's name in the plan run that did. Several when a plan run was carried on: the run that carried it on lists
+   * the proposal too, but its steps are under the run that made it.
+   */
+  async function stepsKeysOf(id: string): Promise<string[]> {
+    await loaded;
+    const keys: string[] = [];
+    for (const job of jobs.values()) {
+      if (job.kind === "implement" && job.proposalId === id) keys.push(checkpointKey(job.id));
+      const item = job.kind === "plan-run" ? job.results?.find((r) => r.proposalId === id) : undefined;
+      if (item) keys.push(checkpointKey(job.id, item.name));
+    }
+    return keys;
+  }
+
+  /**
+   * Whether "Fix it" can run on a proposal (2026-11-23): only a not-ready one, not yet a pull request, whose run's
+   * saved steps are still kept for exactly its spec and base. Otherwise why not, in plain words for the page.
+   */
+  async function fixOffer(view: ProposalView): Promise<{ can: true; key: string; spec: Spec; round: number } | { can: false; why: string }> {
+    if (view.status === "ready") return { can: false, why: "It is ready." };
+    if (view.status !== "not ready") return { can: false, why: "It did not finish, so there is no change to fix. Run its spec again." };
+    if (view.pullRequest) return { can: false, why: "It is already a pull request." };
+    let key: string | undefined;
+    let info: Awaited<ReturnType<typeof checkpointInfo>>;
+    for (const k of await stepsKeysOf(view.id)) {
+      info = await checkpointInfo(db, k);
+      if (info) {
+        key = k;
+        break;
+      }
+    }
+    if (!key || !info || info.stage !== "tested" || info.baseCommit !== view.baseCommit) {
+      return { can: false, why: "Its saved work is not kept any more (DevCrew keeps a run's steps for 30 days), so its spec would have to run again from the start." };
+    }
+    try {
+      const spec = parseSpec(JSON.parse(info.spec), "The saved spec");
+      // The run carries on only for exactly the spec its steps were saved for.
+      if (JSON.stringify(spec) !== info.spec) throw new SpecError("The saved spec", ["it is not the spec as saved"]);
+      return { can: true, key, spec, round: info.round };
+    } catch {
+      return { can: false, why: "Its saved spec can no longer be read, so its spec would have to run again from the start." };
+    }
+  }
+
+  /**
+   * Fixes a not-ready proposal (2026-11-23): its run carries on from its saved steps, with EXTRA_ROUNDS more fix rounds
+   * and the person's note, under the usual caps; the result is a new proposal that says which one it fixes. `from` as
+   * above, for a fix run that was cut off.
+   */
+  async function startFix(body: Record<string, unknown>, from?: Job): Promise<Job> {
+    const id = text(body, "proposal");
+    if (body.note !== undefined && typeof body.note !== "string") throw new HttpError(400, "The note must be text.");
+    const note = typeof body.note === "string" ? body.note.trim() : "";
+    if (note.length > FIX_NOTE_CHARS) throw new HttpError(400, `Keep the note under ${FIX_NOTE_CHARS} characters.`);
+    const view = await readProposal(proposalsDir, id);
+    const offer = await fixOffer(view);
+    if (!offer.can) throw new HttpError(409, `This proposal cannot be fixed: ${offer.why}`);
+    // Set when the fix first starts, so a cut-off fix carried on stops where the first meant to.
+    const lastRound = typeof body.lastRound === "number" && Number.isInteger(body.lastRound) ? body.lastRound : offer.round + EXTRA_ROUNDS;
+    // Planned on exactly what it was built on: the same copy and commit (for a stacked one, DevCrew's stack copy).
+    const planned = await planImplement({ db, config, searchAvailable: true }, view.repoRoot, view.baseCommit, offer.spec);
+    const testSuites = await getTestSuites(db, view.project);
+    const more = lastRound - offer.round;
+    // A cut-off fix run carries on from its own steps when it saved any; else it starts from the finished run's.
+    const fresh = !from || (await checkpointInfo(db, checkpointKey(from.id))) === undefined;
+    return start("implement", view.project, `Fixing ${view.title || "the proposal"} from its saved work: up to ${more} more round${more === 1 ? "" : "s"}.`, async (job) => {
+      job.fixes = id;
+      const outcome = await runImplement(
+        {
+          db,
+          config,
+          callModel: deps.callModel,
+          index: { repo: view.project, embed: await embed() },
+          tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
+          ...watching(job),
+          // Its own steps; read from a cut-off fix run's when carrying on, else from the run that made the proposal.
+          checkpoint: checkpointStore(db, checkpointKey(job.id), [...(from ? [checkpointKey(from.id)] : []), offer.key]),
+          fix: { lastRound, fresh, ...(note ? { note } : {}) },
+        },
+        offer.spec,
+        planned,
+      );
+      const files = proposalFiles(config, offer.spec, planned, outcome);
+      // Built on what the proposal it fixes was built on, and says which one it fixes.
+      files["result.json"] = `${JSON.stringify({ ...JSON.parse(files["result.json"]!), ...(view.stackedOn.length > 0 ? { stackedOn: view.stackedOn } : {}), fixes: id }, null, 2)}\n`;
+      if (view.builtOn && view.builtOn.length > 0) files["built-on.json"] = builtOnFile(view.builtOn, planned.baseCommit, "recorded");
+      const saved = await saveProposal(proposalsDir, view.project, planned.baseCommit, files);
+      job.proposalId = saved.id;
+      job.message = outcome.headline;
+    }, { tests: testSuites.length > 0, request: { route: "fix", body: { proposal: id, note, lastRound } }, ...(from ? { carriedFrom: from.id } : {}) });
   }
 
   const routes: Array<{
@@ -1018,7 +1336,40 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/proposals\/([^/]+)$/,
-      run: async (match) => readProposal(proposalsDir, decodeURIComponent(match[1]!)),
+      run: async (match) => {
+        const id = decodeURIComponent(match[1]!);
+        const view = await readProposal(proposalsDir, id);
+        // Whether "Fix it" can run, and the proposals made by fixing this one (2026-11-23).
+        const offer = await fixOffer(view);
+        const fixedBy = (await listProposals(proposalsDir)).filter((p) => p.fixes === id).map((p) => ({ id: p.id, status: p.status, startedAt: p.startedAt }));
+        return {
+          ...view,
+          fix: offer.can ? { can: true, rounds: EXTRA_ROUNDS, limitUsd: config.budget.maxUsdPerImplement, noteChars: FIX_NOTE_CHARS, adviceUsd: Math.min(config.budget.maxUsdPerRun, FIX_ADVICE_MAX_USD) } : { can: false, why: offer.why },
+          fixedBy,
+        };
+      },
+    },
+    {
+      // Suggests the note for a not-ready proposal's next fix round (2026-11-23): one model call, no tools, under the
+      // caps; it changes nothing, the person reads and edits it before "Fix it".
+      method: "POST",
+      pattern: /^\/api\/proposals\/([^/]+)\/fix-advice$/,
+      run: async (match) => {
+        const view = await readProposal(proposalsDir, decodeURIComponent(match[1]!));
+        const offer = await fixOffer(view);
+        if (!offer.can) throw new HttpError(409, `This proposal cannot be fixed: ${offer.why}`);
+        const prepared = await prepareFixAdvisor({ db, config }, adviceInput(view));
+        return adviseFix({ db, config, callModel: deps.callModel }, prepared, { project: view.project, proposalId: view.id });
+      },
+    },
+    {
+      // Fixes a not-ready proposal from its saved work, with the person's note (2026-11-23). Writes a new proposal.
+      method: "POST",
+      pattern: /^\/api\/proposals\/([^/]+)\/fix$/,
+      run: async (match, request) => {
+        const body = await readJson(request);
+        return startFix({ proposal: decodeURIComponent(match[1]!), ...(body.note !== undefined ? { note: body.note } : {}) });
+      },
     },
     {
       // A person accepts the files a proposal changed outside its spec (decision D10). Writes only in proposals/.
@@ -1126,97 +1477,27 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Runs the specs the person approved, two at a time under DEVCREW_MAX_USD_PER_PLAN; each writes its own proposal.
       method: "POST",
       pattern: /^\/api\/plans\/run$/,
-      run: async (_match, request) => {
-        const body = await readJson(request);
-        const { name, root: projectRoot } = await project(text(body, "project"));
-        const base = ref(body, "base");
-        const root = await readAt(projectRoot, base);
-        const baseCommit = await resolveCommit(root, base);
-        if (!Array.isArray(body.specs) || body.specs.length === 0 || body.specs.length > MAX_PLAN_SPECS) {
-          throw new HttpError(400, `Send between 1 and ${MAX_PLAN_SPECS} approved specs.`);
-        }
-        // Each must be approved (no draft line) and valid; all are checked before anything runs.
-        const items = (body.specs as unknown[]).map((s, i) => {
-          const named = (s ?? {}) as { name?: unknown; spec?: unknown; after?: unknown };
-          const label = typeof named.name === "string" && /^spec-\d+$/.test(named.name) ? named.name : `spec-${i + 1}`;
-          // The specs it builds on (decision D11): it runs after them, on their proposals.
-          const after = Array.isArray(named.after) ? named.after.filter((a): a is string => typeof a === "string" && /^spec-\d+$/.test(a)) : [];
-          return { name: label, spec: parseSpec(named.spec, `The ${label}`), ...(after.length > 0 ? { after } : {}) };
-        });
-        const testSuites = await getTestSuites(db, name);
-        // Specs it builds on that are not in this run: their newest ready proposal of exactly the plan's spec, on
-        // this base, is built on instead of running them again (asked for by Abdulrahman, 2026-11-22).
-        const earlier = new Map<string, { patch: string; proposalId: string }>();
+      run: async (_match, request) => startPlanRun(await readJson(request)),
+    },
+    {
+      // Carries on a run DevCrew stopped part-way (2026-11-22): the same request, from its saved steps. What is already
+      // written, checked, reviewed or tested is not done again, and is not paid for again.
+      method: "POST",
+      pattern: /^\/api\/jobs\/([0-9a-f]{12})\/carry-on$/,
+      run: async (match) => {
         await loaded;
-        const planJob = typeof body.plan === "string" && /^[0-9a-f]{12}$/.test(body.plan) ? jobs.get(body.plan) : undefined;
-        if (planJob?.kind === "plan" && planJob.plan) {
-          const inRun = new Set(items.map((item) => item.name));
-          for (const parent of new Set(items.flatMap((item) => item.after ?? []))) {
-            if (inRun.has(parent)) continue;
-            const number = Number(parent.slice("spec-".length));
-            const edited = planJob.plan.saved?.specs.find((s) => s.number === number)?.spec ?? planJob.plan.specs.find((s) => s.number === number)?.spec;
-            let wanted: string;
-            try {
-              wanted = JSON.stringify(parseSpec(edited, `The ${parent}`));
-            } catch {
-              continue; // not an approved spec now: nothing sound to build on
-            }
-            const found = await findReadyProposal(proposalsDir, name, baseCommit, (text) => {
-              try {
-                return JSON.stringify(parseSpec(JSON.parse(text), "The proposal's spec")) === wanted;
-              } catch {
-                return false;
-              }
-            });
-            if (found) earlier.set(parent, { patch: found.patch, proposalId: found.id });
-          }
-        }
-        return start("plan-run", name, `Implementing ${items.length} approved spec${items.length === 1 ? "" : "s"}, two at a time.`, async (job) => {
-          job.results = [];
-          const result = await runPlanSpecs(
-            {
-              db,
-              config,
-              callModel: deps.callModel,
-              index: { repo: name, embed: await embed() },
-              tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
-              repoPath: root,
-              base,
-              // A spec that builds on others starts from their proposals, stacked in DevCrew's own copy (D11).
-              stack: (patches) => stackProposals(root, baseCommit, patches, { dir: deps.stacksDir }),
-              ...(earlier.size > 0 ? { earlier } : {}),
-              ...watching(job),
-              log: (line) => watching(job).onActivity({ text: line, stage: true }),
-              save: async (item, planned, outcome) => {
-                // Two runs can end in the same millisecond: the folder name is then taken, so try the next one.
-                for (let ms = 0; ; ms++) {
-                  try {
-                    const files = proposalFiles(config, item.spec, planned, outcome);
-                    // Built on other specs' proposals: said in its result, so its page and its pull request know.
-                    if (item.after && item.after.length > 0) {
-                      files["result.json"] = `${JSON.stringify({ ...JSON.parse(files["result.json"]!), stackedOn: item.after }, null, 2)}\n`;
-                    }
-                    return (await saveProposal(proposalsDir, name, planned.baseCommit, files, new Date(Date.now() + ms))).id;
-                  } catch (error) {
-                    if ((error as NodeJS.ErrnoException).code !== "EEXIST" || ms >= 5) throw error;
-                  }
-                }
-              },
-            },
-            items,
-          );
-          job.results = result.items.map((r) =>
-            r.state === "done"
-              ? { name: r.name, state: r.state, status: r.outcome.status, headline: r.outcome.headline, proposalId: r.folder, costUsd: r.outcome.costUsd }
-              : r.state === "error"
-                ? { name: r.name, state: r.state, headline: r.error, costUsd: r.costUsd }
-                : { name: r.name, state: r.state, headline: r.reason, costUsd: 0 },
-          );
-          job.spentUsd = result.spentUsd;
-          job.totalUsd = result.totalUsd;
-          const ready = result.items.filter((r) => r.state === "done" && r.outcome.status === "ready").length;
-          job.message = `${ready} of ${items.length} ready, $${result.spentUsd.toFixed(2)} of $${result.totalUsd.toFixed(2)} spent.`;
-        });
+        const from = jobs.get(match[1]!);
+        if (!from) throw new HttpError(404, "There is no such job.");
+        if (!from.cutOff || !from.request) throw new HttpError(409, "Only an implement or plan run that DevCrew stopped part-way can carry on.");
+        if (from.carriedOnBy) throw new HttpError(409, "This run was already carried on.");
+        const job = from.request.route === "plans/run"
+          ? await startPlanRun(from.request.body, from)
+          : from.request.route === "fix"
+            ? await startFix(from.request.body, from)
+            : await startImplement(from.request.body, from);
+        from.carriedOnBy = job.id;
+        void persist(from);
+        return job;
       },
     },
     {
@@ -1238,27 +1519,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Runs the implementer on the approved spec; the proposal is written to proposals/, never applied.
       method: "POST",
       pattern: /^\/api\/implement$/,
-      run: async (_match, request) => {
-        const { spec, name, planned } = await implementPlan(await readJson(request));
-        const testSuites = await getTestSuites(db, name);
-        return start("implement", name, "The implementer is writing the change; then the checks and the reviewers run.", async (job) => {
-          const outcome = await runImplement(
-            {
-              db,
-              config,
-              callModel: deps.callModel,
-              index: { repo: name, embed: await embed() },
-              tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
-              ...watching(job),
-            },
-            spec,
-            planned,
-          );
-          const { id } = await saveProposal(proposalsDir, name, planned.baseCommit, proposalFiles(config, spec, planned, outcome));
-          job.proposalId = id;
-          job.message = outcome.headline;
-        }, { tests: testSuites.length > 0 });
-      },
+      run: async (_match, request) => startImplement(await readJson(request)),
     },
     {
       // What open-pr would do, for the person to read. Reads GitHub; pushes nothing.
@@ -1275,6 +1536,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           files: plan.files,
           title: plan.title,
           baseMoved: plan.remoteBaseCommit !== plan.baseCommit,
+          // Built on another spec's pull request (2026-11-23): it goes into that one's branch, and can join its stack.
+          parent: plan.parent ?? null,
+          canJoinStack: plan.parent !== undefined && plan.stackPrs !== undefined,
         };
       },
     },
@@ -1291,11 +1555,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           job.proposalId = id;
           job.branch = plan.branch;
           // The person has already typed yes; openPr's own question is answered with that.
-          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner, github: pullRequests() });
+          // Joined to the GitHub stack under it only when the person ticked it (2026-11-23).
+          const joinStack = body.joinStack === true && plan.parent !== undefined;
+          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner, github: pullRequests(), joinStack });
           if (!opened) throw new Error("Nothing was pushed.");
-          await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit });
+          await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit, ...(opened.stack ? { stack: opened.stack } : {}) });
           job.prUrl = opened.url;
-          job.message = `The draft pull request is open: ${opened.url}`;
+          const stacked = !opened.stack ? "" : "number" in opened.stack ? ` It is in GitHub stack ${opened.stack.number}.` : ` It was not joined to the GitHub stack: ${opened.stack.notJoined}`;
+          job.message = `The draft pull request is open: ${opened.url}${stacked}`;
         });
       },
     },
@@ -1313,7 +1580,12 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   /** The open-pr plan for a proposal that exists in proposals/; refusals come back as OpenPrError. */
   async function prPlan(id: string) {
     await readProposal(proposalsDir, id); // a plain folder name inside proposals/, or a 404
-    return planOpenPr(path.join(path.resolve(proposalsDir), id), { run: deps.openPrRunner, github: pullRequests() });
+    return planOpenPr(path.join(path.resolve(proposalsDir), id), {
+      run: deps.openPrRunner,
+      github: pullRequests(),
+      // A proposal built on another goes into its pull request branch, read into DevCrew's own copy (2026-11-23).
+      fetchBranch: (root, branch) => fetchPrBranch(root, branch, deps.prBranches),
+    });
   }
 
   /** open-pr's GitHub API, with the pull-request token as the Settings page last saved it. */

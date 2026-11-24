@@ -22,6 +22,8 @@ test("jobs kept on disk come back after a restart; one that was running comes ba
     const back = await loadJobs<typeof run & { plan?: unknown }>(dir, now);
     assert.deepEqual(back.map((j) => [j.id, j.state]), [["bbbbbbbbbbbb", "failed"], ["aaaaaaaaaaaa", "done"]], "newest first");
     assert.match(back[0]!.message, /DevCrew was stopped while this was running/);
+    // Marked as cut off, so the screen can offer to carry it on from its saved steps (2026-11-22); a finished one is not.
+    assert.deepEqual(back.map((j) => (j as { cutOff?: boolean }).cutOff ?? false), [true, false]);
     assert.deepEqual(back[1]!.plan, plan.plan, "the plan with the person's edits and approvals");
 
     // Old jobs, broken files and names that are not job ids are left out, never thrown on.
@@ -35,5 +37,18 @@ test("jobs kept on disk come back after a restart; one that was running comes ba
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(path.join(dir, "../escape.json"), { force: true });
+  }
+});
+
+test("many saves of one job at once all succeed, and the last one is what is kept (2026-11-23)", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "devcrew-jobs-"));
+  try {
+    const id = "0123456789ab";
+    await Promise.all(Array.from({ length: 40 }, (_, i) => saveJob(dir, { id, state: "done", message: `save ${i}`, startedAt: "2026-11-23T00:00:00.000Z" })));
+    const [job] = await loadJobs(dir, new Date("2026-11-23T01:00:00.000Z"));
+    assert.equal(job!.message, "save 39");
+    assert.deepEqual(readdirSync(dir), [`${id}.json`], "no temporary file left");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

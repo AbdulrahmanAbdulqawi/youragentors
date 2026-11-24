@@ -12,6 +12,7 @@ import { after, before, test } from "node:test";
 import type { CallModel, ModelRequest } from "./agent.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { fakeRuns } from "./fake-runs.ts";
 import type { Embedder } from "./embed.ts";
 import { type Comment, type FailedRun, GitHubError, type Issue, type PullRequest } from "./github.ts";
 import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
@@ -133,9 +134,26 @@ test("a stored review shows its issues, and the unsure findings instead of hidin
 // ---- the server itself, with a fake database -------------------------------
 
 const queries: { sql: string; params: unknown[] }[] = [];
+// The run log as a table: a long run's row is written when it starts and updated as it spends (src/fake-runs.ts).
+const runLog = fakeRuns();
+// A run's saved steps (src/checkpoint.ts), as the checkpoints table would keep them: by key, as JSON.
+const checkpointRows = new Map<string, Record<string, unknown>>();
 const db = {
   query: async (sql: string, params: unknown[] = []) => {
     queries.push({ sql, params });
+    const logged = runLog.answer(sql, params);
+    if (logged) return logged;
+    if (sql.startsWith("INSERT INTO checkpoints")) {
+      checkpointRows.set(String(params[0]), JSON.parse(String(params[1])));
+      return { rowCount: 1, rows: [] };
+    }
+    if (sql.includes("FROM checkpoints WHERE key = $1")) {
+      const d = checkpointRows.get(String(params[0]));
+      if (!d) return { rowCount: 0, rows: [] };
+      if (sql.startsWith("SELECT data FROM")) return { rowCount: 1, rows: [{ data: d }] };
+      const text = (v: unknown) => (v === undefined || v === null ? null : typeof v === "string" ? v : JSON.stringify(v));
+      return { rowCount: 1, rows: [{ spec: text(d.spec), base: text(d.baseCommit), stage: text(d.stage), round: text(d.round), done: text(d.done), at: new Date() }] };
+    }
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
     if (sql.startsWith("UPDATE repos SET test_image")) return { rowCount: params[0] === "shop" ? 1 : 0, rows: [] };
@@ -273,8 +291,16 @@ let model: CallModel = async () => {
   throw new Error("no model call in these tests");
 };
 
+// Jobs from before a restart (2026-11-22): a cut-off implement run, a cut-off job that cannot be carried on, a finished one.
+const savedJob = (id: string, fields: Record<string, unknown>) =>
+  writeFileSync(path.join(envDir, "jobs", `${id}.json`), JSON.stringify({ id, kind: "implement", project: "shop", message: "Writing.", startedAt: new Date().toISOString(), ...fields }));
+
 before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  mkdirSync(path.join(envDir, "jobs"), { recursive: true });
+  savedJob("c0ffee000001", { state: "running", request: { route: "implement", body: { project: "no-such-project", base: "main", spec: {} } } });
+  savedJob("c0ffee000002", { state: "running" });
+  savedJob("c0ffee000003", { state: "done", request: { route: "implement", body: {} } });
   port = (server.address() as AddressInfo).port;
   const handle = createApp(
     {
@@ -893,8 +919,8 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     assert.ok(done.activity.find((a: { text: string; stage?: boolean }) => a.text === "spec-1: Putting the change in a copy of the project and running the code checks.").stage);
     assert.ok(Math.abs(done.spentSoFarUsd - done.spentUsd) < 1e-9, `${done.spentSoFarUsd} vs ${done.spentUsd}`);
 
-    // 4. A spec that builds on another runs as its own agent on that spec's proposal (D11), and says so; on its own
-    // its patch would not apply, so it cannot become a pull request until the one it builds on is merged.
+    // 4. A spec that builds on another runs as its own agent on that spec's proposal (D11), and says so. Its exact
+    // family tree is saved (2026-11-23), and its pull request goes into that one's, so that one must be open first.
     const onTop = { name: "spec-2", spec: { ...other.spec, goal: "a is 4.", checks: [{ id: "is-4", file: "a.js", pattern: "= 4;", must: "match", why: "x" }] }, after: ["spec-1"] };
     const chained = await waitForJob(JSON.parse((await run([approved, onTop])).text).id);
     assert.equal(chained.state, "done", chained.message);
@@ -902,10 +928,11 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     const second = JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(chained.results[1].proposalId)}`)).text);
     assert.match(second.patch, /^-const a = 2;\n\+const a = 4;$/m, "built on spec-1's change, not on the base");
     assert.deepEqual([second.stackedOn, second.applyCommand], [["spec-1"], null]);
+    assert.deepEqual(second.builtOn, [{ spec: "spec-1", proposalId: chained.results[0].proposalId, pullRequest: null }], "its exact family tree");
     assert.ok(chained.activity.some((a: { text: string }) => a.text === "STACK spec-2: on spec-1"));
     const pr = await call("GET", `/api/proposals/${encodeURIComponent(chained.results[1].proposalId)}/pr`);
     assert.equal(pr.status, 400);
-    assert.match(JSON.parse(pr.text).error, /built on the proposal of spec-1/);
+    assert.match(JSON.parse(pr.text).error, /built on spec-1's proposal \(.+\), which is not a pull request yet\. Open that one first/);
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");
@@ -1131,4 +1158,107 @@ test("History's spending is read from the run log, for every project or the one 
   assert.equal(one.project, "shop");
   assert.equal(queries.find((q) => q.sql.includes("AS yours"))!.params[1], "shop", "only that project's runs");
   assert.equal((await call("GET", "/api/spend?project=..%2Fx")).status, 400, "not a project name");
+});
+
+test("only a run DevCrew stopped part-way, with what it was asked, can carry on, and only once", async () => {
+  const carry = (id: string) => call("POST", `/api/jobs/${id}/carry-on`, { origin: `http://127.0.0.1:${port}`, body: {} });
+  assert.equal((await carry("0123456789ab")).status, 404, "no such job");
+  assert.equal((await carry("c0ffee000003")).status, 409, "a finished job");
+  assert.equal((await carry("c0ffee000002")).status, 409, "a cut-off job that does not say what it was asked");
+  // A cut-off implement run starts again with what it was asked: here its project is gone, so it is refused as a new run
+  // would be, and the job is not marked as carried on.
+  const refused = await carry("c0ffee000001");
+  assert.ok(refused.status >= 400 && refused.status < 500, `refused: ${refused.status} ${refused.text}`);
+  const job = JSON.parse((await call("GET", "/api/jobs/c0ffee000001")).text);
+  assert.deepEqual([job.state, job.cutOff, job.carriedOnBy], ["failed", true, undefined]);
+});
+
+test("a not-ready proposal says why, and Fix it carries its run on from the saved work into a new proposal (2026-11-23)", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const spec = {
+    ticket: "a should be 2",
+    goal: "a is 2, fixed.",
+    files: ["a.js"],
+    checks: [{ id: "two", file: "a.js", pattern: "= 2;", must: "match", why: "the ticket" }],
+    forYou: [],
+  };
+  const blocker = { file: "a.js", line: 1, severity: "blocker", title: "Two is not explained", explanation: "Nobody knows why.", suggestion: "Say why.", confidence: 0.9 };
+  let reviewing = true;
+  let writes = 0;
+  const notes: string[] = [];
+  model = async (request) => {
+    const usage = { inputTokens: 100, outputTokens: 50, apiDurationMs: 10, costUsd: 0.01 };
+    if (/You are the implementer/.test(request.system)) {
+      writes++;
+      const note = /<note-[0-9a-f]{12}>\n([\s\S]*?)\n<\/note-/.exec(request.user)?.[1];
+      if (note) notes.push(note);
+      const edit = writes === 1 ? { file: "a.js", find: "= 1;", replace: "= 2;" } : { file: "a.js", find: "= 2;", replace: `= 2; // round ${writes}` };
+      return { ...usage, text: JSON.stringify({ edits: [edit], handoff: `Round ${writes}.` }) };
+    }
+    // The blocker stays until the fix run: only then is it gone.
+    return { ...usage, text: JSON.stringify({ findings: reviewing && /You are the correctness reviewer/.test(request.system) ? [blocker] : [] }) };
+  };
+  try {
+    const first = await call("POST", "/api/implement", { origin, body: { project: "shop", base: "main", spec } });
+    assert.equal(first.status, 200, first.text);
+    const made = await waitForJob(JSON.parse(first.text).id);
+    assert.equal(made.state, "done", made.message);
+    const id = made.proposalId as string;
+    const page = JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(id)}`)).text);
+    assert.equal(page.status, "not ready");
+    // Why, for the page: each round, what it was asked and why the loop stopped.
+    assert.deepEqual(page.rounds.map((r: { round: number; kept: boolean; asked: string[] }) => [r.round, r.kept, r.asked.length]), [[1, true, 0], [2, false, 1]]);
+    assert.match(page.rounds[1].stopped, /no progress/);
+    assert.deepEqual(page.fix, { can: true, rounds: 2, limitUsd: 3, noteChars: 2000, adviceUsd: 0.5 }, "the advice cap, or the per-run cap when that is less");
+    assert.deepEqual(page.fixedBy, []);
+
+    const fix = (body: unknown) => call("POST", `/api/proposals/${encodeURIComponent(id)}/fix`, { origin, body });
+    assert.equal((await call("POST", `/api/proposals/${encodeURIComponent(id)}/fix`, { body: {} })).status, 403, "only from its own page");
+    assert.equal((await fix({ note: "x".repeat(2001) })).status, 400);
+    assert.equal((await fix({ note: 7 })).status, 400);
+    assert.equal(writes, 2, "nothing ran");
+
+    // The AI suggests the note (one call, no tools); it changes nothing.
+    let advisorUser = "";
+    const runModel = model;
+    model = async (request) => {
+      if (!/You are the fix advisor/.test(request.system)) return runModel(request);
+      advisorUser = request.user;
+      return { inputTokens: 100, outputTokens: 20, apiDurationMs: 10, costUsd: 0.02, text: JSON.stringify({ note: "Explain the two in a comment.", forYou: [], why: "The reviewer wants the two explained." }) };
+    };
+    assert.equal((await call("POST", `/api/proposals/${encodeURIComponent(id)}/fix-advice`, { body: {} })).status, 403, "only from its own page");
+    const advised = await call("POST", `/api/proposals/${encodeURIComponent(id)}/fix-advice`, { origin, body: {} });
+    assert.equal(advised.status, 200, advised.text);
+    assert.deepEqual(JSON.parse(advised.text), { note: "Explain the two in a comment.", forYou: [], why: "The reviewer wants the two explained.", costUsd: 0.02 });
+    assert.match(advisorUser, /<proposal-[0-9a-f]{12}>[\s\S]*Two is not explained[\s\S]*Then the loop stopped: no progress/);
+    assert.equal(writes, 2, "a suggestion starts no round");
+    const readyAdvice = await call("POST", `/api/proposals/${proposalId}/fix-advice`, { origin, body: {} });
+    assert.equal(readyAdvice.status, 409, "nothing to suggest for a proposal that cannot be fixed");
+    model = runModel;
+
+    reviewing = false;
+    const started = await fix({ note: "Explain the two in a comment." });
+    assert.equal(started.status, 200, started.text);
+    const fixed = await waitForJob(JSON.parse(started.text).id);
+    assert.equal(fixed.state, "done", fixed.message);
+    assert.equal(fixed.fixes, id);
+    assert.equal(writes, 3, "one more round: rounds 1 and 2 are not written again");
+    assert.deepEqual(notes, ["Explain the two in a comment."]);
+    const after = JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(fixed.proposalId)}`)).text);
+    assert.equal(after.status, "ready");
+    assert.equal(after.fixes, id, "it says which proposal it fixes");
+    assert.match(after.patch, /^\+const a = 2; \/\/ round 3$/m);
+    assert.deepEqual(after.rounds.map((r: { round: number; note: string | null }) => [r.round, r.note]), [[1, null], [2, null], [3, "Explain the two in a comment."]]);
+    assert.deepEqual(after.fix, { can: false, why: "It is ready." });
+    // The old proposal stays as it was, and links to its fix.
+    const old = JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(id)}`)).text);
+    assert.deepEqual([old.status, old.fixedBy.map((f: { id: string }) => f.id)], ["not ready", [fixed.proposalId]]);
+    // A proposal whose run's steps are not kept cannot be fixed, and says why.
+    const ready = JSON.parse((await call("GET", `/api/proposals/${proposalId}`)).text);
+    assert.equal(ready.fix.can, false);
+  } finally {
+    model = async () => {
+      throw new Error("no model call in these tests");
+    };
+  }
 });

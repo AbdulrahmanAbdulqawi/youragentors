@@ -11,6 +11,7 @@ import { test } from "node:test";
 import type { CallModel } from "./agent.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { fakeRuns } from "./fake-runs.ts";
 import type { ImplementOutcome } from "./implement.ts";
 import { type ImplementGoldenCase, loadImplementGoldenSet, runImplementGoldenSet, scoreImplementCase } from "./implement-golden.ts";
 
@@ -107,12 +108,12 @@ const naive: Record<string, { edits: unknown[]; handoff: string }> = {
 };
 
 function fakeDb() {
-  const runs: unknown[][] = [];
+  // The run log as a table: a long run's row is written when it starts and updated as it spends (src/fake-runs.ts).
+  const { runs, answer } = fakeRuns();
   const db = {
     query: async (sql: string, params?: unknown[]) => {
       if (sql.includes("SUM(cost_usd)")) return { rows: [{ spent: 0 }] };
-      if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
-      return { rows: [], rowCount: 0 };
+      return answer(sql, params) ?? { rows: [], rowCount: 0 };
     },
   } as unknown as Db;
   return { db, runs };

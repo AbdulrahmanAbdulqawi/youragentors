@@ -14,6 +14,7 @@ import {
   describePlan,
   fixBranchName,
   gitHubPullRequests,
+  joinStack,
   OpenPrError,
   openPr,
   parseGitHubRemote,
@@ -23,6 +24,7 @@ import {
   runProgram,
 } from "./open-pr.ts";
 import { acceptOutsideFiles, readProposal } from "./proposals.ts";
+import { fetchPrBranch } from "./pr-branch.ts";
 
 const GITHUB_URL = "https://github.com/acme/shop.git";
 const NOW = new Date("2026-11-18T11:30:00Z");
@@ -365,4 +367,103 @@ test("GitHub's API with the pull-request token: one GET to check, one POST for a
   assert.match(offline.message, /GitHub could not be reached/);
   errors.push(offline.message);
   assert.ok(errors.every((m) => !m.includes(token) && !m.includes("secretsecret")), "no error message holds the token");
+});
+
+test("a proposal built on another goes into that one's pull request branch, checked file for file, and joins its GitHub stack when asked (2026-11-23)", async () => {
+  const w = makeWorld();
+  try {
+    // Spec 1's proposal is pull request #7 on its devcrew/* branch: the base with a = 2.
+    const proposals = path.join(w.root, "proposals");
+    const parentId = "shop-aaaaaaa-2026-11-22T10-00-00-000Z";
+    const childId = "shop-bbbbbbb-2026-11-22T11-00-00-000Z";
+    const parentDir = path.join(proposals, parentId);
+    const childDir = path.join(proposals, childId);
+    mkdirSync(parentDir, { recursive: true });
+    writeFileSync(path.join(w.target, "app.js"), "const a = 2;\n");
+    git(w.target, "commit", "-q", "-am", "spec 1");
+    const spec1 = git(w.target, "rev-parse", "HEAD").trim();
+    git(w.target, "reset", "-q", "--hard", w.base);
+    const parentBranch = "devcrew/raise-a-to-2-20261118-0900";
+    git(w.target, "push", "-q", w.bare, `${spec1}:refs/heads/${parentBranch}`);
+    writeFileSync(path.join(parentDir, "result.json"), JSON.stringify({ status: "ready", headline: "Ready.", repoRoot: w.target, base: "main", baseCommit: w.base }));
+    writeFileSync(path.join(parentDir, "pr.json"), JSON.stringify({ url: "https://github.com/acme/shop/pull/7", branch: parentBranch, commit: spec1, openedAt: NOW.toISOString() }));
+
+    // Spec 2's proposal, built and tested on spec 1's change (here the same commit stands in for DevCrew's stack copy).
+    mkdirSync(childDir);
+    for (const name of ["handoff.md", "review.md"]) writeFileSync(path.join(childDir, name), readFileSync(path.join(w.proposal, name)));
+    writeFileSync(path.join(childDir, "spec.json"), JSON.stringify({ ticket: "t", goal: "Raise a to 3.", files: ["app.js"], checks: [] }));
+    writeFileSync(path.join(childDir, "change.patch"), "diff --git a/app.js b/app.js\n--- a/app.js\n+++ b/app.js\n@@ -1 +1 @@\n-const a = 2;\n+const a = 3;\n");
+    writeFileSync(path.join(childDir, "result.json"), JSON.stringify({ status: "ready", headline: "Ready.", repoRoot: w.target, base: spec1, baseCommit: spec1, edits: { files: ["app.js"] }, stackedOn: ["spec-1"] }));
+    const fetchBranch = (root: string, branch: string) => fetchPrBranch(root, branch, { dir: path.join(w.root, "copies"), fetchUrl: () => w.bare });
+
+    // Without its family tree, it says how to get one.
+    await assert.rejects(planOpenPr(childDir, { run: w.run, github: w.github, now: NOW, fetchBranch }), /does not know yet exactly which of their proposals/);
+    writeFileSync(path.join(childDir, "built-on.json"), JSON.stringify({ builtOn: [{ spec: "spec-1", proposalId: parentId }], testedOn: spec1, how: "recorded", recordedAt: NOW.toISOString() }));
+
+    const plan = await planOpenPr(childDir, { run: w.run, github: w.github, now: NOW, fetchBranch });
+    assert.deepEqual(plan.parent, { spec: "spec-1", proposalId: parentId, url: "https://github.com/acme/shop/pull/7", branch: parentBranch });
+    assert.equal(plan.baseBranch, parentBranch, "into spec 1's pull request branch");
+    assert.equal(plan.fix, false, "not a fix of that pull request");
+    assert.equal(plan.baseCommit, spec1);
+    assert.deepEqual(plan.stackPrs, [7]);
+    assert.equal(plan.branch, "devcrew/raise-a-to-3-20261118-1130");
+    assert.match(plan.body, /Built on spec-1's pull request \(https:\/\/github\.com\/acme\/shop\/pull\/7\)\.\*\* It goes into that branch/);
+    assert.match(describePlan(plan), /Into: +devcrew\/raise-a-to-2-20261118-0900, as a DRAFT[\s\S]*Built on spec-1's pull request/);
+
+    // Opened, then joined to a new GitHub stack of #7 and itself, because the person asked.
+    const stacks: string[] = [];
+    const github: PullRequestApi = {
+      ...w.github,
+      openDraft: async (r, pr) => (w.opened.push({ repo: `${r.owner}/${r.repo}`, ...pr }), "https://github.com/acme/shop/pull/8"),
+      stackOf: async (_r, pr) => (stacks.push(`stackOf #${pr}`), null),
+      createStack: async (_r, prs) => (stacks.push(`create ${prs.join(",")}`), { number: 3 }),
+      addToStack: async () => assert.fail("nothing to add to"),
+    };
+    const opened = await openPr(plan, { run: w.run, github, confirm: async () => true, joinStack: true });
+    assert.deepEqual(opened!.stack, { number: 3 });
+    assert.deepEqual(stacks, ["stackOf #7", "create 7,8"]);
+    assert.deepEqual([w.opened[0]!.base, w.opened[0]!.head], [parentBranch, plan.branch]);
+    assert.equal(git(w.bare, "rev-parse", `${plan.branch}^`).trim(), spec1, "one commit on top of spec 1's pull request, so it shows only its own change");
+    assert.equal(git(w.bare, "show", `${plan.branch}:app.js`), "const a = 3;\n");
+    assert.equal(git(w.bare, "rev-parse", parentBranch).trim(), spec1, "spec 1's branch is never pushed to");
+
+    // Spec 1's branch has changed on GitHub since: no longer exactly what spec 2 was tested on, so refused.
+    git(w.target, "checkout", "-q", spec1);
+    writeFileSync(path.join(w.target, "app.js"), "const a = 5;\n");
+    git(w.target, "commit", "-q", "-am", "someone else");
+    git(w.target, "push", "-q", w.bare, `HEAD:refs/heads/${parentBranch}`);
+    await assert.rejects(planOpenPr(childDir, { run: w.run, github: w.github, now: NOW, fetchBranch }), /no longer holds exactly what this proposal was built and tested on/);
+
+    // Spec 1 not a pull request yet: that one first.
+    rmSync(path.join(parentDir, "pr.json"));
+    rmSync(path.join(childDir, "pr.json"), { force: true });
+    await assert.rejects(planOpenPr(childDir, { run: w.run, github: w.github, now: NOW, fetchBranch }), /built on spec-1's proposal \(shop-aaaaaaa-.*\), which is not a pull request yet\. Open that one first/);
+  } finally {
+    rmSync(w.root, { recursive: true, force: true });
+  }
+});
+
+test("a GitHub stack is a straight line: a pull request joins on top, or stays a plain one and says why (2026-11-23)", async () => {
+  const repo = { owner: "acme", repo: "shop" };
+  const added: string[] = [];
+  const api = (stack: { number: number; pullRequests: number[] } | null, fail?: string): PullRequestApi => ({
+    check: async () => {},
+    openDraft: async () => "",
+    stackOf: async () => {
+      if (fail) throw new OpenPrError(fail);
+      return stack;
+    },
+    createStack: async (_r, prs) => (added.push(`create ${prs.join(",")}`), { number: 9 }),
+    addToStack: async (_r, n, prs) => (added.push(`add ${prs.join(",")} to ${n}`), { number: n }),
+  });
+  // #7 is the top of stack 4: #8 goes on top.
+  assert.deepEqual(await joinStack(api({ number: 4, pullRequests: [5, 7] }), repo, [5, 7], 8), { number: 4 });
+  assert.deepEqual(added, ["add 8 to 4"]);
+  // Two specs built on the same one, run side by side: the second cannot join, and says so.
+  const second = await joinStack(api({ number: 4, pullRequests: [5, 7, 8] }), repo, [5, 7], 9);
+  assert.ok("notJoined" in second && /#7 already has #8 on top of it in its GitHub stack\. A stack is a straight line/.test(second.notJoined), JSON.stringify(second));
+  // GitHub refuses (a token without the right, say): the pull request is open anyway, and why is kept.
+  assert.deepEqual(await joinStack(api(null, "GitHub answered 403."), repo, [7], 8), { notJoined: "GitHub answered 403." });
+  // A pull-request API that cannot join stacks.
+  assert.deepEqual(await joinStack({ check: async () => {}, openDraft: async () => "" }, repo, [7], 8), { notJoined: "this DevCrew cannot join GitHub stacks" });
 });

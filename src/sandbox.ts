@@ -121,6 +121,24 @@ export const spawnProgram: Spawner = (program, args, options) => {
   return { done, kill: () => child.kill("SIGKILL") };
 };
 
+/**
+ * Removes test containers left running by a run that was cut off (2026-11-22): every container named like DevCrew's
+ * own (SANDBOX_PREFIX), a test run or its database. Called when the screen starts, before it runs anything; a run of
+ * another DevCrew process at that very moment (one started from the command line) would be stopped too. Returns their
+ * names; with Docker missing there is nothing to remove, and nothing is thrown.
+ */
+export async function removeLeftoverSandboxes(spawner: Spawner = spawnProgram): Promise<string[]> {
+  let names: string[];
+  try {
+    const listed = await capture(spawner, "docker", ["ps", "-a", "--filter", `name=^${SANDBOX_PREFIX}`, "--format", "{{.Names}}"]);
+    names = listed.split(/\s+/).filter((name) => name.startsWith(SANDBOX_PREFIX));
+  } catch {
+    return [];
+  }
+  if (names.length > 0) await capture(spawner, "docker", ["rm", "-f", ...names]).catch(() => undefined);
+  return names;
+}
+
 /** Runs a program to the end and returns its output, or throws with it. */
 async function capture(spawner: Spawner, program: string, args: string[]): Promise<string> {
   const chunks: Buffer[] = [];
