@@ -364,6 +364,8 @@ const SIGN_IN_STATIC: Record<string, { file: string; type: string }> = {
   "/sign-in.js": { file: "sign-in.js", type: "text/javascript; charset=utf-8" },
   "/sign-in.css": { file: "sign-in.css", type: "text/css; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+  // The bot beside the name: drawings only, no data.
+  "/icons.js": { file: "icons.js", type: "text/javascript; charset=utf-8" },
 };
 
 const SECURITY_HEADERS = {

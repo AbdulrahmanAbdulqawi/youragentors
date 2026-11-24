@@ -2,6 +2,10 @@
 // session cookie, and the same address then opens the screen itself.
 "use strict";
 
+// The bot beside the name, standing still (icons.js, loaded first), with its paper outline so it shows on the dark
+// card too.
+document.getElementById("word-bot").append(bot("stand", { size: 32, live: false, halo: true }));
+
 const form = document.getElementById("sign-in");
 const input = document.getElementById("password");
 const problem = document.getElementById("problem");

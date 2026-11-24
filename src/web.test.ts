@@ -468,9 +468,10 @@ test("behind a proxy with a password, the address opens the sign-in page and not
     assert.match(signInPage.text, /<input id="password"[^>]*type="password"/);
     assert.match(signInPage.text, /<script src="\/sign-in\.js"><\/script>/);
     assert.doesNotMatch(signInPage.text, /app\.js|<script>|style="/, "not the screen, and nothing inline: the policy would block it");
-    for (const pathname of ["/sign-in.js", "/sign-in.css", "/app.css"]) assert.equal((await send("GET", pathname)).status, 200, pathname);
-    // Everything else waits for the sign-in, the screen's own script included.
-    for (const pathname of ["/app.js", "/icons.js", "/api/reviews/41", "/api/projects"]) {
+    for (const pathname of ["/sign-in.js", "/sign-in.css", "/app.css", "/icons.js"]) assert.equal((await send("GET", pathname)).status, 200, pathname);
+    // Everything else waits for the sign-in, the screen's own script included (icons.js is only drawings: the
+    // sign-in page shows the bot).
+    for (const pathname of ["/app.js", "/api/reviews/41", "/api/projects"]) {
       const refused = await send("GET", pathname);
       assert.equal(refused.status, 401, pathname);
       assert.match(JSON.parse(refused.text).error, /Sign in first/);

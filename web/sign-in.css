@@ -1,7 +1,13 @@
 /* The sign-in page, shown at "/" until a person signs in (only when the screen has a password). */
-.sign-in-page { align-items: center; justify-content: center; padding: 24px 16px; }
+.sign-in-page { align-items: center; justify-content: center; gap: 18px; padding: 24px 16px; }
+/* The name with the bot at the end, as on youragentors.com, centred at the top of the card. */
+.sign-in-word { display: flex; justify-content: center; align-items: flex-end; gap: 4px; margin-bottom: 8px; font-size: 26px; font-weight: 700; line-height: 1; letter-spacing: -0.03em; }
+.sign-in-word span { display: inline-flex; margin-bottom: -2px; }
+.sign-in-home { font-size: 14px; }
+.sign-in-home a { color: inherit; }
 .sign-in { width: 100%; max-width: 420px; }
-.sign-in h1 { font-size: 30px; font-weight: 600; letter-spacing: -0.02em; }
+.sign-in h1 { font-size: 30px; font-weight: 600; letter-spacing: -0.02em; text-align: center; }
+.sign-in h1 + .muted { text-align: center; }
 .sign-in form { display: flex; flex-direction: column; gap: 16px; }
 .sign-in .field { flex: none; }
 .sign-in .btn { width: 100%; }
