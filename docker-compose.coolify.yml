@@ -1,11 +1,15 @@
-# DevCrew on Coolify: the screen and its database (roadmap item 6.4).
+# DevCrew on Coolify: the public homepage, the screen and its database
+# (roadmap item 6.4).
 #
 # In Coolify: a Docker Compose resource from this repository, with this file
-# as its compose file. Give the `web` service its domain there, with the
-# port: https://devcrew.example.com:4400. Coolify's proxy adds HTTPS.
+# as its compose file. Give each service its domain there, with the port.
+# Coolify's proxy adds HTTPS.
+#   site  https://youragentors.com:8080      the public homepage (site/)
+#   web   https://app.youragentors.com:4400  the screen, behind its sign-in
 #
 # Typed in Coolify's environment variables, never committed:
-#   DEVCREW_WEB_PUBLIC_URL  the same address, without the port
+#   DEVCREW_WEB_PUBLIC_URL  the screen's address, without the port:
+#                           https://app.youragentors.com
 #   DEVCREW_WEB_PASSWORD    for the screen's sign-in page, at least 12 characters
 #   ANTHROPIC_API_KEY       billed per token
 #   DEVCREW_GITHUB_TOKEN    optional, read-only (decision D5)
@@ -16,6 +20,15 @@
 # and the open-pr token (open-pr pushes with a person's own git sign-in).
 
 services:
+  # The public homepage: plain files, no secrets, no database.
+  site:
+    build:
+      context: .
+      dockerfile: site/Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8080"
+
   db:
     image: pgvector/pgvector:pg17
     restart: unless-stopped

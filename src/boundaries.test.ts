@@ -9,8 +9,8 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
-/** Every folder of DevCrew's own code: the orchestrator, its scripts, the screen. */
-const CODE_DIRS = ["src", "scripts", "web"];
+/** Every folder of DevCrew's own code: the orchestrator, its scripts, the screen, the public homepage. */
+const CODE_DIRS = ["src", "scripts", "web", "site"];
 const CODE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
 
 interface CodeFile {
