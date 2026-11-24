@@ -2726,6 +2726,193 @@ async function refreshSpend() {
   }
 }
 
+// The learning section (Mentor v1, item M8): Arabic, right to left, in the Ledger look. The server decides what the
+// learner may see (src/lesson.ts, learnerView); these pages only show it. Every text is set as text, never as HTML.
+
+const LEARN_STATES = {
+  draft: "يبدأ الدرس",
+  planned: "يبدأ الدرس",
+  guessing: "دورك تخمّن",
+  watching: "الفريق يشتغل",
+  "your-turn": "دورك",
+  checking: "سؤال الفهم",
+  done: "تم",
+  stopped: "وقف",
+  "not-ready": "ما جهز",
+};
+const LEARN_FINAL = ["done", "stopped", "not-ready"];
+
+/** The learner's name, kept in this browser only, so the start page can list their lessons. */
+const learnerName = {
+  get: () => { try { return localStorage.getItem("learner") ?? ""; } catch { return ""; } },
+  set: (name) => { try { localStorage.setItem("learner", name); } catch { /* the page works without it */ } },
+};
+
+/** A page of the learning section: Arabic, right to left. */
+const learnPage = (...children) => h("section", { class: "page learn", dir: "rtl", lang: "ar" }, ...children);
+
+/** Three options as buttons. `state(i)` gives "picked", "right" or "wrong" for an option once it is answered. */
+function learnOptions(options, onPick, state = () => "", code = false) {
+  return h("div", { class: "learn-options", role: "group" }, options.map((option, i) =>
+    h("button", {
+      type: "button",
+      class: `learn-option ${state(i)}${code ? " code" : ""}`,
+      ...(code ? { dir: "ltr" } : {}),
+      disabled: !onPick,
+      onclick: onPick ? () => onPick(i) : undefined,
+    }, option)));
+}
+
+async function learnStartView() {
+  const [{ bugs, capUsd }, mine] = await Promise.all([
+    api("/api/learn/bugs"),
+    learnerName.get() ? api(`/api/learn/lessons?learner=${encodeURIComponent(learnerName.get())}`) : { lessons: [] },
+  ]);
+  let level = "beginner";
+  let bugId = bugs[0]?.id;
+  const status = h("div", { role: "status" });
+  const name = h("input", { id: "learn-name", autocomplete: "name", maxlength: "60", value: learnerName.get(), placeholder: "مثلًا: سالم" });
+  const levels = h("div", { class: "learn-options" });
+  const lessons = h("div", { class: "learn-options" });
+  const drawChoices = () => {
+    fill(levels, [["beginner", "أول مرة أشوف كود", "نشرح لك كل شي من الصفر"], ["junior", "أعرف الأساسيات", "نركّز على الشغل الاحترافي مع الذكاء الاصطناعي"]].map(([key, title, sub]) =>
+      h("button", { type: "button", class: `learn-option${level === key ? " picked" : ""}`, "aria-pressed": String(level === key), onclick: () => { level = key; drawChoices(); } },
+        h("strong", {}, title), h("span", { class: "small muted" }, sub))));
+    fill(lessons, bugs.map((b) =>
+      h("button", { type: "button", class: `learn-option${bugId === b.id ? " picked" : ""}`, "aria-pressed": String(bugId === b.id), onclick: () => { bugId = b.id; drawChoices(); } },
+        h("strong", {}, b.title), h("span", { class: "small muted" }, `الصعوبة ${"●".repeat(b.difficulty)}${"○".repeat(3 - b.difficulty)}`))));
+  };
+  drawChoices();
+  const go = h("button", {
+    type: "button",
+    class: "btn primary big",
+    onclick: async () => {
+      go.disabled = true;
+      fill(status, h("div", { class: "notice" }, "المعلّم يجهّز الدرس، والفريق يبدأ الشغل…"));
+      try {
+        learnerName.set(name.value.trim());
+        const lesson = await api("/api/learn/lessons", { learner: name.value, level, bugId });
+        location.hash = `#/learn/${lesson.id}`;
+      } catch (error) {
+        go.disabled = false;
+        fill(status, failure(error));
+      }
+    },
+  }, "ابدأ الدرس");
+  return [learnPage(
+    h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "تعلّم وأنت تشتغل")),
+    h("p", { class: "learn-lede" }, "تشاهد فريق Your Agentors يصلّح مشكلة حقيقية في موقع مطعم، والمعلّم يشرح لك كل خطوة. تخمّن قبل ما ينكشف الحل، وتسوّي جزء بنفسك، وما توافق إلا وأنت فاهم."),
+    h("section", { class: "sheet", "aria-label": "ابدأ درس" },
+      h("div", { class: "field" }, h("label", { for: "learn-name" }, "اسمك"), name),
+      h("div", { class: "field" }, h("span", { class: "label" }, "كم تعرف عن البرمجة؟"), levels),
+      h("div", { class: "field" }, h("span", { class: "label" }, "اختر الدرس"), lessons),
+      h("div", { class: "row" }, go, h("span", { class: "small muted" }, `حد الدرس ${money(capUsd)}`)),
+      status),
+    mine.lessons.length > 0 && h("section", { class: "sheet", "aria-label": "دروسك" },
+      h("h2", { class: "sheet-k" }, "دروسك"),
+      h("ul", { class: "learn-list" }, mine.lessons.map((l) =>
+        h("li", {}, h("a", { href: `#/learn/${l.id}` }, h("span", {}, l.bug.title), h("span", { class: "small muted" }, `${LEARN_STATES[l.state] ?? l.state} · ${when(l.startedAt)}`)))))),
+  )];
+}
+
+/** One lesson's page. It redraws itself as the lesson moves, until it has ended or the learner leaves. */
+async function learnLessonView(id) {
+  const here = location.hash;
+  const body = h("div", { class: "learn-body" });
+  const status = h("div", { role: "status" });
+  let lesson = await api(`/api/learn/lessons/${id}`);
+
+  async function send(kind, picked) {
+    try {
+      lesson = await api(`/api/learn/lessons/${id}/${kind}`, kind === "approve" ? {} : { picked });
+      fill(status);
+      draw();
+    } catch (error) {
+      fill(status, failure(error));
+    }
+  }
+
+  const choiceState = (question, answers) => (i) => {
+    const last = answers.at(-1);
+    if (question.correct !== undefined && i === question.correct) return "right";
+    if (answers.some((a) => a.picked === i && !a.correct)) return "wrong";
+    return last?.picked === i ? "picked" : "";
+  };
+
+  function stepsBlock() {
+    if (lesson.steps.length === 0) return false;
+    return h("section", { class: "sheet", "aria-label": "شغل الفريق" },
+      h("h2", { class: "sheet-k" }, "شغل الفريق"),
+      h("ol", { class: "learn-steps" }, lesson.steps.map((s) => s.stage
+        ? h("li", { class: "learn-stage" },
+          h("strong", { dir: "ltr" }, s.text),
+          s.explanation ? h("p", {}, s.explanation) : h("p", { class: "small muted" }, "المعلّم يكتب الشرح…"),
+          s.moment && h("div", { class: "learn-moment" }, h("strong", {}, "لحظة تعلّم"), h("p", {}, s.moment.text)))
+        : h("li", { class: "learn-line", dir: "ltr" }, s.text))));
+  }
+
+  function draw() {
+    const g = lesson.guess;
+    const parts = [
+      lesson.plan && h("section", { class: "sheet" }, h("h2", { class: "sheet-k" }, "المهمة"), h("p", {}, lesson.plan)),
+    ];
+    if (g) {
+      const guessed = lesson.guessAnswer !== undefined;
+      parts.push(h("section", { class: "sheet learn-ask", "aria-label": "وقّف وتوقّع" },
+        h("h2", { class: "sheet-k" }, "وقّف وتوقّع"),
+        h("p", { class: "learn-q" }, g.question),
+        learnOptions(g.options, guessed ? undefined : (i) => send("guess", i), guessed ? (i) => (i === g.correct ? "right" : i === lesson.guessAnswer.picked ? "wrong" : "") : undefined),
+        guessed && h("div", { class: `notice ${lesson.guessAnswer.correct ? "good-notice" : ""}` }, lesson.guessAnswer.correct ? "صح! " : "قريب، بس الجواب غير. ", g.why),
+        !guessed && lesson.stepsWaiting > 0 && h("p", { class: "small muted" }, `الفريق بدأ الشغل (${lesson.stepsWaiting} خطوة). خطواته تظهر بعد ما تخمّن.`)));
+    }
+    parts.push(stepsBlock());
+    if (lesson.exercise) {
+      const e = lesson.exercise;
+      const over = e.correct !== undefined;
+      parts.push(h("section", { class: "sheet learn-ask", "aria-label": "دورك" },
+        h("h2", { class: "sheet-k" }, "دورك: اختر السطر الناقص من الاختبار"),
+        h("pre", { class: "learn-code", dir: "ltr" }, e.code),
+        learnOptions(e.options, over || lesson.state !== "your-turn" ? undefined : (i) => send("exercise", i), choiceState(e, lesson.exerciseAnswers), true),
+        lesson.exerciseAnswers.length > 0 && h("div", { class: `notice ${lesson.exerciseAnswers.at(-1).correct ? "good-notice" : ""}` },
+          lesson.exerciseAnswers.at(-1).correct ? "ممتاز! هذا السطر يتأكد إن المشكلة ما ترجع." : over ? "هذا هو السطر الصحيح، مظلّل فوق." : "مو هذا. فكّر: إيش لازم تكون النتيجة الصحيحة؟ جرّب مرة ثانية.")));
+    }
+    if (lesson.understand) {
+      const u = lesson.understand;
+      const right = u.correct !== undefined;
+      parts.push(h("section", { class: "sheet learn-ask", "aria-label": "سؤال الفهم" },
+        h("h2", { class: "sheet-k" }, "قبل ما توافق: سؤال الفهم"),
+        h("p", { class: "learn-q" }, u.question),
+        learnOptions(u.options, right || lesson.state !== "checking" ? undefined : (i) => send("understand", i), choiceState(u, lesson.understandAnswers)),
+        lesson.again.map((text) => h("div", { class: "learn-moment" }, h("strong", {}, "المعلّم يشرح ثاني"), h("p", {}, text))),
+        right && h("div", { class: "notice good-notice" }, "صح. ", u.why),
+        lesson.state === "checking" && h("button", { type: "button", class: "btn primary big", disabled: !right, onclick: () => send("approve") },
+          right ? "موافق على التعديل" : "جاوب صح عشان تقدر توافق")));
+    }
+    if (lesson.state === "done") parts.push(h("section", { class: "sheet learn-done" }, h("h2", {}, "تم! وافقت وأنت فاهم كل سطر."), h("a", { class: "btn primary", href: "#/learn" }, "درس جديد")));
+    if (lesson.state === "stopped" || lesson.state === "not-ready") parts.push(h("div", { class: "notice bad", role: "alert" }, lesson.stopReason ?? "وقف الدرس."), h("a", { class: "btn", href: "#/learn" }, "ارجع للدروس"));
+    fill(body, parts);
+    fill(meta, `${LEARN_STATES[lesson.state] ?? lesson.state} · ${money(lesson.spentUsd)} من ${money(lesson.capUsd)}`);
+  }
+
+  const meta = h("span", { class: "kicker" });
+  draw();
+  // While the crew works, the page asks again every two seconds; it stops when the lesson ends or the learner leaves.
+  const waiting = () => !LEARN_FINAL.includes(lesson.state) && (lesson.state === "guessing" || lesson.state === "watching" || lesson.steps.some((s) => s.stage && !s.explanation));
+  (async function poll() {
+    while (location.hash === here && waiting()) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (location.hash !== here) return;
+      try {
+        lesson = await api(`/api/learn/lessons/${id}`);
+        draw();
+      } catch {
+        // A missed answer is tried again on the next round.
+      }
+    }
+  })();
+  return [learnPage(h("div", { class: "page-head" }, h("div", {}, h("h1", { class: "page-title" }, lesson.bug.title), meta), h("a", { class: "btn", href: "#/learn" }, "الدروس")), status, body)];
+}
+
 /**
  * A page drawn as the old two columns (a side, then the main column) laid out the Ledger way, as the canvas pages
  * are (asked for by Abdulrahman, 2026-11-22): the side's first card (its title and words) on the desk as the page's
@@ -2768,6 +2955,8 @@ async function route() {
     if (section === "projects") content = await projectsView();
     else if (section === "history") content = await historyView();
     else if (section === "settings") content = await settingsView();
+    else if (section === "learn" && id) content = await learnLessonView(id);
+    else if (section === "learn") content = await learnStartView();
     else if (section === "implement" && id === "plan" && sub) content = await planView(sub);
     else if (section === "implement" && id === "runs" && sub) content = await planRunView(sub);
     else if (section === "implement" && id === "new" && sub) content = await specJobView(sub);
