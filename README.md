@@ -11,6 +11,7 @@ This repository is private and internal. It is not a product.
 | **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
 | v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built, with a local screen; posting is a dry run. See [v1 design](#v1-design-the-review-crew) |
 | v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Implementer built and tested with a fake model, not yet run on a real one; see [v2 design](#v2-design-the-implementer) and the v2 summary in PROGRESS.md. Incident scout planned |
+| Mentor v1 | **Learning section**: a teacher agent explains the crew's work in Arabic, a guess before the answer, one part done by the learner, and no approval without understanding | Planned; see [Mentor v1 design](#mentor-v1-design-the-learning-section) |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
 
@@ -396,6 +397,84 @@ node src/cli.ts implement-golden golden/implement.json
 - The screen.
 - Langfuse traces for `implement`.
 - The incident scout.
+
+## Mentor v1 design: the learning section
+
+> Planned, not built. The [Mentor v1 checklist](PROGRESS.md#checklist-mentor-v1) builds this, one item at a time; each part below names its item.
+
+The learning section lets someone new to coding learn by watching the crew fix a real bug, explained in Arabic at their level. It is the same workshop with a teacher beside the apprentice: the implementer, the checks, the test box and the review crew do the work exactly as for a client, and a new agent, the teacher, explains it and asks questions. The learner guesses before the answer is shown, does one small part, and must answer a question about the change before they can approve it.
+
+**Not in v1:** pricing and the client message, the learner's own GitHub project, and turning an idea into a plan.
+
+### A lesson, step by step
+
+| State | What happens | Who acts |
+| --- | --- | --- |
+| `draft` | The learner picks a level (beginner or junior) and a practice bug | Learner |
+| `planned` | The teacher explains the task and writes the "where is the bug?" question, from the spec alone | Teacher |
+| `guessing` | The implement run starts in the background; its steps are kept but not shown | Learner |
+| `watching` | The guess is in: the run's steps appear with the teacher's explanation per stage, and learning moments | Implement run, teacher |
+| `your-turn` | The run is ready: the learner picks the missing line of the new test from three choices | Learner, reviewer's verdict |
+| `checking` | The understanding question about the change; a wrong answer gets a second explanation and another try | Learner, teacher |
+| `done` | The learner approved, which the server allows only after a correct answer. Skills are saved with their proof | Learner |
+
+Two stops can come from any running state: `stopped` when the lesson's cap is reached (nothing more is spent, and the page says how much was spent and where it stopped), and `not ready` when the implement run ends not ready (the page shows why, as the proposal page does).
+
+Two rules are enforced in code, each with a test (M3, M7):
+
+- **No approval without understanding.** `approve` is refused unless the lesson holds a correct answer to its understanding question.
+- **No answer before the guess.** The guess question is written before the implementer's output exists, and the API returns no implementer step for a lesson whose guess is not answered.
+
+### What is reused, and what is new
+
+Reused as it is:
+
+- **The implement pipeline** (`runImplement`): the implementer, the spec's contract checks, the project's tests in a test box, the review crew and fix rounds, with `onActivity` for the live steps and `checkpoint` so a restart resumes.
+- **Model calls and money:** `callClaude` behind the `CallModel` type, the monthly cap (`spentThisMonth`) and the per-run allowance (`allowanceForRun`); runs are logged in `runs`.
+- **The screen:** its sign-in, its job store (`.cache/jobs/`, one JSON file per job), its Ledger look and router.
+- **Test boxes:** the practice project is a Node project with `node --test`, so the existing Node box runs its tests.
+
+New:
+
+| Part | File | Item |
+| --- | --- | --- |
+| The practice project, three bugs of rising difficulty, each with a spec and a known fix kept outside it | `practice/restaurant/`, `practice/specs/`, `practice/fixes/` | M2 |
+| A fresh git copy of the practice project per lesson, in DevCrew's own folder, so lessons never touch the original | `src/practice.ts` | M2 |
+| The lesson and its moves between states, pure | `src/lesson.ts` | M3 |
+| The teacher: six kinds of call, each with a fixed system prompt and a checked JSON reply | `src/teacher.ts` | M4 |
+| The teacher's golden set | `golden/teacher.json` | M5 |
+| The lesson runner: plans, starts the implement run, waits for answers, saves its state | `src/lesson-run.ts` | M6 |
+| The learning API under `/api/learn/` | `src/web.ts` | M7 |
+| The learning pages, `#/learn`, Arabic and right to left | `web/app.js`, `web/app.css` | M8 |
+| Skills with their proof | table `learner_skills` | M9 |
+
+### The teacher
+
+One agent with no tools: it explains what it is given and asks questions, and it cannot read files or run anything. Each call has a fixed system prompt in English that asks for Arabic text at the learner's level. The data goes in the user message inside tags that carry a random boundary, as the implementer's do: the spec, the activity lines, the diff and the review are untrusted, and so is anything the learner types.
+
+| Call | Gets | Replies (JSON) | Checked in code |
+| --- | --- | --- | --- |
+| `plan` | spec, level | `explanation` | Arabic, length |
+| `guess` | spec, level (nothing from the run) | `question`, three `options`, `correct`, `why` | exactly three options, one correct, Arabic |
+| `stage` | one stage's activity lines, level | `explanation`, optional `moment` (a concept such as "token" or "test" and two sentences on it) | Arabic, length, a moment from a fixed list |
+| `exercise` | the new test from the diff, level | the line to hide, three `options`, `correct` | the correct option must be the hidden line exactly as it is in the diff; the others must differ from it |
+| `understand` | diff, review summary, level | `question`, three `options`, `correct`, `why` | three options, one correct, Arabic |
+| `again` | the question, the wrong answer, level | `explanation` in other words | Arabic, length, does not name the correct option's letter |
+
+"Arabic" means most letters in the text are Arabic; code, file names and numbers may stay as they are. A reply that fails a check is not shown: the call is tried once more, then the lesson says the teacher could not explain this step, and goes on.
+
+The teacher explains per stage of the run (writing, checking, testing, reviewing), not per tool call, so a lesson makes about six to ten teacher calls.
+
+### Money
+
+Every call goes through the caps. A lesson has its own cap, `DEVCREW_MAX_USD_PER_LESSON` (default $0.75, decision L2), inside the monthly cap. The implement run gets what is left of the lesson's cap after a reserve for the teacher, and no more than `DEVCREW_MAX_USD_PER_IMPLEMENT`. Each teacher call has a small cap of its own, and they are logged as runs of kind `teach`. When the lesson's money runs out, it stops in `stopped`; it never asks for more.
+
+### The data kept
+
+- **The lesson:** one screen job (`.cache/jobs/<id>.json`) holding its state, level, practice bug, the teacher's texts, the learner's answers and the implement run's job id. A restart loses nothing, and a lesson cut off in its implement run carries on from the saved step.
+- **The practice copy:** `.cache/practice/<lesson id>/`, a git repository made from `practice/restaurant/`, removed after 30 days.
+- **Skills:** table `learner_skills` (learner, skill, lesson, proof kind, proof text, time). A skill is added only with its proof: an exercise answered correctly, or an understanding answer.
+- **The learner:** in v1 there are no accounts. The learning section is behind the team sign-in (decision L1), and a learner types a name on the start page; skills are kept under that name.
 
 ## Conventions
 
