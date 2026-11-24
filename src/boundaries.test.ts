@@ -118,7 +118,7 @@ test("only the listed files start other programs", () => {
       "src/sandbox.ts":
         "decision D1 (v3): runs git archive and tar to copy a commit into its own temp folder, and docker to run a project's test command there with no network, no env, no root and hard limits; never pulls or builds images",
       "src/practice.ts":
-        "Mentor v1 (item M2): runs git (init, add, commit, rev-parse) in a lesson's own copy of the practice project under DevCrew's git-ignored .cache/practice/, never in practice/ itself or any other repository"
+        "Mentor v1 (item M2): runs git (init, add, commit, rev-parse, diff) in a lesson's own copy of the practice project under DevCrew's git-ignored .cache/practice/, or in a throwaway copy under the system temp folder for the teacher's golden set (item M5); never in practice/ itself or any other repository"
       ,
       "src/implement-golden.ts":
         "runs scripts/make-implement-fixtures.mjs to build the scratch implement-golden repository; implement only reads it",
@@ -192,7 +192,7 @@ test("only the listed files write files", () => {
         "the Settings page saves the spending and confidence limits, and the keys and tokens listed in KEYS (write-only: never read back to the page), to .env (to a temporary file first, then renamed into place)",
       "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",
       "src/practice.ts":
-        "Mentor v1 (item M2): copies practice/restaurant/ into a new folder per lesson under DevCrew's git-ignored .cache/practice/ (never overwriting one), and removes those copies after 30 days; never practice/ itself"
+        "Mentor v1 (item M2): copies practice/restaurant/ into a new folder per lesson under DevCrew's git-ignored .cache/practice/ (never overwriting one), and removes those copies after 30 days; for the teacher's golden set (item M5), makes, fills and removes a throwaway copy under the system temp folder; never practice/ itself"
       ,
       "src/proposal.ts":
         "creates, fills and removes its own scratch repository (mkdtemp under the system temp folder) to build an implementer's proposal, copying the target's shallow file into it when there is one; never writes the target repository",

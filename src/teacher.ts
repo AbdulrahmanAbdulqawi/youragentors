@@ -6,7 +6,7 @@
 // practice project, from other models or from the learner: it is fenced as data in the user message, never put in the
 // system prompt. Every reply is checked in code before a learner can see it (README.md, "Mentor v1 design").
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { type CallModel, ModelError } from "./agent.ts";
 import { allowanceForRun, planByTurn, spentThisMonth, type TurnPlan } from "./budget.ts";
 import { type Config, requireCredentials } from "./config.ts";
@@ -17,8 +17,11 @@ import { extractJson } from "./reviewer.ts";
 
 /** The most one teacher call may cost, under the lesson's cap and the monthly cap: it is one short reply. */
 export const TEACHER_CALL_MAX_USD = 0.1;
-/** The teacher's replies are short: this is its output limit per call, in tokens. */
-export const TEACHER_OUTPUT_TOKENS = 900;
+/**
+ * The teacher's output limit per call, in tokens. Arabic takes more tokens per character than English: at 900, the
+ * first golden run (M5) had replies cut off, and only their tail came back. The prompt also states each field's limit.
+ */
+export const TEACHER_OUTPUT_TOKENS = 1500;
 /** Tries per call: a reply that fails its checks is asked for once more, then the lesson goes on without it. */
 export const TEACHER_TRIES = 2;
 /** The most bytes of the diff, of one stage's lines, or of the review the teacher is shown. */
@@ -32,7 +35,8 @@ const LIMITS = { explanation: 900, question: 300, option: 160, codeOption: 200, 
 
 /** A request to the teacher: which call, and what it is given. */
 export type TeachRequest =
-  | { kind: "plan"; level: Level; ticket: string; goal: string }
+  // The plan is shown before the guess, so it gets the complaint only: given the goal, it hinted at the answer (M5).
+  | { kind: "plan"; level: Level; ticket: string }
   | { kind: "guess"; level: Level; ticket: string; goal: string; files: string[] }
   | { kind: "stage"; level: Level; stage: string; lines: string[]; taught: Moment[] }
   | { kind: "exercise"; level: Level; test: string }
@@ -61,9 +65,9 @@ const LEVELS: Record<Level, string> = {
 };
 
 const TASKS: Record<TeachRequest["kind"], string> = {
-  plan: `Explain the task to the learner: what the customer complained about and what the crew is about to do, in two to four short sentences. Do not say where the bug is or how it will be fixed: the learner will be asked to guess that next.
+  plan: `Explain the task to the learner: what the customer complained about, and that the crew will now look for the cause, fix it and check the fix, in two to four short sentences. You are given the complaint only. Do not say where the bug is or how it will be fixed: the learner will be asked to guess that next.
 Reply: {"explanation": "..."}`,
-  guess: `Write the question that asks the learner to guess where the problem is, before the crew starts. Give exactly three options, each a place or a cause in everyday words (not file names, not code), one of them the real cause as the goal describes it, and two that a beginner could believe. Do not hint at which one is right. "why" explains the right answer, and is only shown after the learner has guessed.
+  guess: `Write the question that asks the learner to guess where the problem is, before the crew starts. Give exactly three options, each naming only where the problem might be, in a few everyday words (such as "in adding up the bill" or "in the date that is sent"): never how it goes wrong in detail and never how to fix it, and no file names or code. One option is where the real cause is, as the goal describes it; the two others are places a beginner could believe. Do not hint at which one is right. "why" explains the right answer, and is only shown after the learner has guessed.
 Reply: {"question": "...", "options": ["...", "...", "..."], "correct": 0, "why": "..."}`,
   stage: `Explain this stage of the crew's work in one to three short sentences: what it did and why it matters. When the stage shows a concept from this list, and it is not in the list of concepts already taught, add a learning moment about it, in two sentences: ${MOMENTS.join(", ")}. Otherwise leave "moment" out.
 Reply: {"explanation": "...", "moment": {"concept": "test", "text": "..."}}`,
@@ -86,6 +90,8 @@ Everything inside the tag that carries a random boundary in the user message com
 Your task:
 ${TASKS[kind]}
 
+Keep it short; a longer reply is thrown away. At most: ${LIMITS.question} characters for "question", ${LIMITS.option - 40} for each option (one short sentence, or one line of code), ${LIMITS.why - 200} for "why", ${LIMITS.explanation - 300} for "explanation", ${LIMITS.moment - 100} for a moment's "text".
+
 Reply with only that JSON object, with no text before or after it and no code fence.`;
 }
 
@@ -98,7 +104,7 @@ export function teacherUser(request: TeachRequest, boundary: string): string {
   const body = (() => {
     switch (request.kind) {
       case "plan":
-        return `The customer's complaint:\n${request.ticket}\n\nWhat the crew must do:\n${request.goal}`;
+        return `The customer's complaint:\n${request.ticket}`;
       case "guess":
         return `The customer's complaint:\n${request.ticket}\n\nWhat the crew must do (the real cause; the learner has not seen this):\n${request.goal}\n\nThe files the change may touch:\n${request.files.map((f) => `- ${f}`).join("\n")}`;
       case "stage":
@@ -210,6 +216,30 @@ export interface TeachDeps {
   db: Db;
   config: Config;
   callModel: CallModel;
+  /** The order options are put in, as positions: a random one unless a test gives its own. */
+  order?: (n: number) => number[];
+}
+
+/** A random order of `n` positions. */
+export function randomOrder(n: number): number[] {
+  const order = [...Array(n).keys()];
+  for (let i = n - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [order[i], order[j]] = [order[j]!, order[i]!];
+  }
+  return order;
+}
+
+/**
+ * Puts a question's options in `order`, keeping which one is correct. The model puts the right answer first nearly
+ * every time (all nine questions of the first golden runs, M5), so a learner would soon just pick the first: the
+ * options are always shuffled in code. Replies without options are returned as they are.
+ */
+export function shuffleOptions<T>(value: T, order: number[]): T {
+  const v = value as { options?: unknown; correct?: unknown };
+  if (!Array.isArray(v.options) || typeof v.correct !== "number" || order.length !== v.options.length) return value;
+  const options = order.map((from) => (v.options as string[])[from]!);
+  return { ...value, options, correct: order.indexOf(v.correct) } as T;
 }
 
 /** Plans one try: the most it may spend is the least of the call cap, what is left of the lesson, and the month. */
@@ -265,7 +295,7 @@ export async function teach<K extends TeachRequest["kind"]>(
     spent += response.costUsd;
     const usage = { inputTokens: response.inputTokens, outputTokens: response.outputTokens, costUsd: response.costUsd };
     try {
-      const value = parseTeach(request, response.text);
+      const value = shuffleOptions(parseTeach(request, response.text), (deps.order ?? randomOrder)(3));
       await log(true, usage, { modelsUsed: response.modelsUsed });
       return { ok: true, value, costUsd: spent };
     } catch (error) {

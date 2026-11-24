@@ -8,6 +8,8 @@ import {
   HIDDEN_LINE,
   mostlyArabic,
   parseTeach,
+  randomOrder,
+  shuffleOptions,
   teach,
   TEACHER_CALL_MAX_USD,
   TEACHER_OUTPUT_TOKENS,
@@ -84,7 +86,7 @@ test("a long diff is cut before it reaches the teacher", () => {
 
 test("good replies of each kind pass their checks", () => {
   assert.equal(parseTeach(guessRequest, goodGuess).correct, 2);
-  assert.equal(parseTeach({ kind: "plan", level: "beginner", ticket, goal }, '{"explanation": "الزبون يحجز والحجز ما يوصل. الفريق بيدوّر على السبب."}').explanation.length > 0, true);
+  assert.equal(parseTeach({ kind: "plan", level: "beginner", ticket }, '{"explanation": "الزبون يحجز والحجز ما يوصل. الفريق بيدوّر على السبب."}').explanation.length > 0, true);
   const stage = parseTeach(
     { kind: "stage", level: "beginner", stage: "testing", lines: ["Ran the tests: 1 failed"], taught: [] },
     '```json\n{"explanation": "الفريق شغّل الاختبارات وواحد فشل.", "moment": {"concept": "test", "text": "الاختبار كود يتأكد إن الكود الثاني يشتغل صح."}}\n```',
@@ -117,7 +119,7 @@ test("a reply that breaks a check is refused, one check at a time", () => {
     [guessRequest, JSON.stringify({ ...JSON.parse(goodGuess), options: ["the button", "في الاتصال", "في التاريخ"] }), /option 0 is not written in Arabic/],
     [guessRequest, JSON.stringify({ ...JSON.parse(goodGuess), why: "ب".repeat(601) }), /"why" is too long/],
     [guessRequest, JSON.stringify({ ...JSON.parse(goodGuess), why: "" }), /"why" is missing/],
-    [{ kind: "plan", level: "beginner", ticket, goal }, '{"explanation": "The crew will fix the date."}', /not written in Arabic/],
+    [{ kind: "plan", level: "beginner", ticket }, '{"explanation": "The crew will fix the date."}', /not written in Arabic/],
     [{ kind: "stage", level: "beginner", stage: "s", lines: [], taught: [] }, '{"explanation": "شرح.", "moment": {"concept": "blockchain", "text": "شرح."}}', /not one of the learning moments/],
     [exerciseRequest, JSON.stringify({ line: "assert.ok(true);", options: ["assert.ok(true);", "a", "b"], correct: 0 }), /not a line of the test/],
     [exerciseRequest, JSON.stringify({ line: 'assert.equal(booking.date, "2026-11-24");', options: ['assert.equal(booking.date, "2026-11-24")', "a", "b"], correct: 0 }), /not the hidden line exactly/],
@@ -135,7 +137,7 @@ test("Arabic means most letters are Arabic; code and names may stay in English",
 test("one call under the teacher's cap, logged as a teach run with its lesson", async () => {
   const { db, runs } = fakeDb();
   const { callModel, asked } = fakeModel(goodGuess);
-  const result = await teach({ db, config, callModel }, guessRequest, { lessonId: "0123456789ab", lessonLeftUsd: 0.75 });
+  const result = await teach({ db, config, callModel, order: (n) => [...Array(n).keys()] }, guessRequest, { lessonId: "0123456789ab", lessonLeftUsd: 0.75 });
   assert.equal(result.ok, true);
   assert.equal(result.ok && result.value.correct, 2);
   assert.equal(asked.length, 1);
@@ -172,4 +174,33 @@ test("no call is made when the month is spent", async () => {
   const { callModel, asked } = fakeModel(goodGuess);
   await assert.rejects(teach({ db, config, callModel }, guessRequest, { lessonId: "0123456789ab", lessonLeftUsd: 0.75 }), BudgetError);
   assert.equal(asked.length, 0);
+});
+
+test("the plan gets the customer's complaint only, never the goal, so it cannot hint at the answer", () => {
+  const user = teacherUser({ kind: "plan", level: "beginner", ticket }, "b");
+  assert.ok(!user.includes("2026-11-24") && !user.includes("year-month-day"), "nothing of the goal reaches the plan call");
+  assert.match(user, /الحجز ما يوصل/);
+});
+
+test("options are shuffled in code, and the correct one stays correct", () => {
+  const choice = { question: "س", options: ["أ", "ب", "ج"], correct: 0, why: "و" };
+  const moved = shuffleOptions(choice, [2, 0, 1]);
+  assert.deepEqual(moved.options, ["ج", "أ", "ب"]);
+  assert.equal(moved.options[moved.correct], "أ");
+  assert.deepEqual(shuffleOptions({ explanation: "x" }, [1, 0, 2]), { explanation: "x" }, "a reply without options is left alone");
+  const firsts = new Set<number>();
+  for (let i = 0; i < 60; i++) {
+    const order = randomOrder(3);
+    assert.deepEqual([...order].sort(), [0, 1, 2]);
+    firsts.add(shuffleOptions(choice, order).correct);
+  }
+  assert.deepEqual([...firsts].sort(), [0, 1, 2], "over many lessons the right answer lands in every position");
+});
+
+test("teach shuffles the options of every question it returns", async () => {
+  const { db } = fakeDb();
+  const result = await teach({ db, config, callModel: fakeModel(goodGuess).callModel, order: () => [2, 0, 1] }, guessRequest, { lessonId: "0123456789ab", lessonLeftUsd: 0.75 });
+  assert.ok(result.ok);
+  assert.equal(result.value.correct, 0, "the right option, last in the reply, is now first");
+  assert.equal(result.value.options[result.value.correct], "في صيغة التاريخ اللي ينرسل");
 });

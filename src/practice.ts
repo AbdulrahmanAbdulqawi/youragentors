@@ -5,7 +5,9 @@
 // never touches the original in practice/restaurant/, and two lessons never share a copy.
 
 import { execFile } from "node:child_process";
-import { cp, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -134,4 +136,19 @@ export async function removeOldCopies(into: string = PRACTICE_COPIES, now: Date 
     }
   }
   return removed;
+}
+
+/**
+ * The known fix of a bug as a git diff against the practice project, for the teacher's golden set: made in a
+ * throwaway copy under the system temp folder, which is removed afterwards.
+ */
+export async function fixDiff(bug: Pick<PracticeBug, "fixDir">, project: string = path.join(PRACTICE_DIR, "restaurant")): Promise<string> {
+  const scratch = await mkdtemp(path.join(tmpdir(), "devcrew-practice-diff-"));
+  try {
+    const { root } = await copyPractice(randomBytes(6).toString("hex"), scratch, project);
+    for (const [file, text] of await readFix(bug)) await writeFile(path.join(root, file), text);
+    return await git(root, ["diff", "--no-color"]);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }

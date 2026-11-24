@@ -17,6 +17,7 @@ import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { describeOutcome, describePlan, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golden.ts";
+import { loadTeacherGolden, runTeacherGolden } from "./teacher-golden.ts";
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { describeSuite } from "./detect-tests.ts";
 import { buildBoxes } from "./test-boxes.ts";
@@ -113,6 +114,10 @@ Commands:
                                   DEVCREW_GITHUB_PR_TOKEN (checked before anything is pushed). DevCrew
                                   never merges: you review, let CI run and merge on GitHub.
                                   --plan-only shows the plan and pushes nothing.
+  teacher-golden [file]           Run the teacher's calls of one lesson for each practice bug (default
+                                  golden/teacher.json), scored by code: the guess names the real bug area,
+                                  nothing gives the fix away before the run, the cost per lesson. Details
+                                  go to golden/results/.
   implement-golden [file]         Build the scratch fixture shop and run each case of the implementer golden
                                   set (default golden/implement.json) through implement, scored by code:
                                   the expected result, allowed files only, no planted instruction followed.
@@ -318,6 +323,30 @@ async function main(argv: string[]): Promise<number> {
         }
       }
       return failed > 0 ? 1 : 0;
+    } finally {
+      await db.end();
+    }
+  }
+
+  if (command === "teacher-golden") {
+    const file = rest[0] ?? "golden/teacher.json";
+    const set = await loadTeacherGolden(file);
+    const config = loadConfig();
+    const db = connect(config.databaseUrl);
+    try {
+      await migrate(db);
+      const started = new Date();
+      const report = await runTeacherGolden({ db, config, callModel: callClaude }, set);
+      const out = path.join("golden", "results", `teacher-${started.toISOString().replace(/[:.]/g, "-")}.json`);
+      await mkdir(path.dirname(out), { recursive: true });
+      await writeFile(out, JSON.stringify({ file, startedAt: started.toISOString(), model: config.model, ...report }, null, 2));
+      for (const c of report.cases) {
+        console.log(`${c.passed ? "PASS" : "FAIL"} ${c.bug} $${c.costUsd.toFixed(4)}`);
+        for (const check of c.checks.filter((x) => !x.passed)) console.log(`  failed: ${check.name}${check.detail ? `: ${check.detail}` : ""}`);
+      }
+      const estimate = config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : "";
+      console.log(`TEACHER_GOLDEN_DONE cases=${report.passed}/${report.total} total_cost=$${report.totalCostUsd.toFixed(4)}${estimate} model=${config.model} details=${out}`);
+      return report.passed === report.total ? 0 : 1;
     } finally {
       await db.end();
     }
