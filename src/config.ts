@@ -45,6 +45,8 @@ const schema = z.object({
   DEVCREW_MAX_USD_PER_IMPLEMENT: usd("DEVCREW_MAX_USD_PER_IMPLEMENT", 3),
   // Decision D4: what running one plan's specs may spend in all.
   DEVCREW_MAX_USD_PER_PLAN: usd("DEVCREW_MAX_USD_PER_PLAN", 8),
+  // Mentor v1, decision L2: what one lesson of the learning section may spend, its implement run and teacher together.
+  DEVCREW_MAX_USD_PER_LESSON: usd("DEVCREW_MAX_USD_PER_LESSON", 0.75),
   DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
     .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
     .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
@@ -145,6 +147,8 @@ export interface Config {
     readonly maxUsdPerImplement: number;
     /** What running one plan's specs may spend in all, side by side (decision D4). */
     readonly maxUsdPerPlan: number;
+    /** What one lesson of the learning section may spend: its implement run and the teacher together (decision L2). */
+    readonly maxUsdPerLesson: number;
   };
   readonly databaseUrl: string;
   readonly embedding: {
@@ -248,6 +252,9 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     if (e.DEVCREW_MAX_USD_PER_REVIEW > e.DEVCREW_MAX_USD_PER_MONTH) {
       problems.push("DEVCREW_MAX_USD_PER_REVIEW cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
     }
+    if (e.DEVCREW_MAX_USD_PER_LESSON > e.DEVCREW_MAX_USD_PER_MONTH) {
+      problems.push("DEVCREW_MAX_USD_PER_LESSON cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
+    }
     // DEVCREW_MAX_USD_PER_IMPLEMENT is not checked against the month: an implement
     // run's allowance is already the smaller of the two (allowanceForRun), and the
     // Settings page, which cannot change this cap, would otherwise refuse a monthly
@@ -285,6 +292,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerReview: e.DEVCREW_MAX_USD_PER_REVIEW,
       maxUsdPerImplement: e.DEVCREW_MAX_USD_PER_IMPLEMENT,
       maxUsdPerPlan: e.DEVCREW_MAX_USD_PER_PLAN,
+      maxUsdPerLesson: e.DEVCREW_MAX_USD_PER_LESSON,
     }),
     databaseUrl: e.DATABASE_URL,
     embedding: Object.freeze({
