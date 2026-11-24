@@ -16,3 +16,6 @@ reviews/
 
 # Proposals written by the implement command (they quote the target code)
 proposals/
+
+# Local agent workspace: loop notes, launch settings, worktrees
+.claude/
