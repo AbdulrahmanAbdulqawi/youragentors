@@ -15,6 +15,7 @@ import { loadJobs, saveJob, type StoredJob } from "./job-store.ts";
 import { FINAL_STATES, type LearnerView, learnerView, LessonError, type Level, stop } from "./lesson.ts";
 import { answer, carryOn, type ImplementArgs, type ImplementRun, implementWithPipeline, type LessonRecord, type LessonRunDeps, startLesson } from "./lesson-run.ts";
 import { copyPractice, loadPracticeBugs, PRACTICE_COPIES, type PracticeBug, removeOldCopies } from "./practice.ts";
+import { learnerSkills, levelFrom, recordSkills, skillsFromLesson } from "./skills.ts";
 
 /** Where lessons are kept, in DevCrew's git-ignored folder. */
 export const LESSONS_DIR = path.join(".cache", "lessons");
@@ -53,7 +54,15 @@ export interface LearnRoute {
 }
 
 /** What the page gets for a lesson: what the learner may see, the money, and the bug's title. */
-export type LessonView = LearnerView & { spentUsd: number; capUsd: number; bug: { title: string; difficulty: number } };
+export type LessonView = LearnerView & {
+  spentUsd: number;
+  capUsd: number;
+  bug: { title: string; difficulty: number };
+  /** The skills this lesson proved, once it is done (src/skills.ts). */
+  skills: Array<{ skill: string; proofKind: string }>;
+  /** The learner's level from all their lessons, and how many more lessons move it up (decision L4). */
+  progress: { level: Level; counted: number; toNext: number };
+};
 
 const LEVELS: readonly Level[] = ["beginner", "junior"];
 
@@ -120,8 +129,13 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       spentUsd: stored.record.spentUsd,
       capUsd: deps.config().budget.maxUsdPerLesson,
       bug: { title: bug?.title ?? stored.record.lesson.bugId, difficulty: bug?.difficulty ?? 0 },
+      skills: skillsFromLesson(stored.record.lesson).map((s) => ({ skill: s.skill, proofKind: s.proofKind })),
+      progress: levelFrom(lessonsOf(stored.record.lesson.learner)),
     };
   }
+
+  /** A learner's lessons, by the name they typed (decision L1). */
+  const lessonsOf = (learner: string) => [...lessons.values()].map((s) => s.record.lesson).filter((l) => l.learner === learner);
 
   async function lesson(id: string): Promise<StoredLesson> {
     await ready;
@@ -204,7 +218,20 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
           if (error instanceof LessonError) throw new LearnError(409, error.message);
           throw error;
         }
+        // Approved: the skills it proved are kept, each with its proof (item M9).
+        if (kind === "approve") await recordSkills(deps.db, stored.record.lesson);
         return view(stored);
+      },
+    },
+    {
+      // A learner's level and kept skills, each with the lesson that proved it.
+      method: "GET",
+      pattern: /^\/api\/learn\/progress$/,
+      run: async (_match, _request, url) => {
+        await ready;
+        const learner = (url.searchParams.get("learner") ?? "").replace(/\s+/g, " ").trim();
+        if (learner === "") throw new LearnError(400, "Say whose progress: ?learner=<name>.");
+        return { learner, ...levelFrom(lessonsOf(learner)), skills: await learnerSkills(deps.db, learner) };
       },
     },
   ];

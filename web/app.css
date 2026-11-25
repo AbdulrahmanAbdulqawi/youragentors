@@ -1431,3 +1431,6 @@ button.pc-dot { cursor: pointer; }
 .learn-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .learn-list a { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 0; border-bottom: 1px dashed var(--line); text-decoration: none; color: var(--text); }
 .learn-done h2 { margin: 0; font-size: 22px; }
+.learn-done h3 { margin: 4px 0 0; }
+.learn-skills { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.learn-skills li { padding: 6px 12px; border-radius: 999px; background: var(--warn-bg); font-size: 14px; }

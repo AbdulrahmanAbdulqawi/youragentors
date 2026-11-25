@@ -1364,6 +1364,11 @@ test("the learning API: a lesson from start to done, with its order and its gate
     const done = JSON.parse((await post(`/api/learn/lessons/${id}/approve`)).text);
     assert.equal(done.state, "done");
     assert.ok(done.spentUsd > 0.2 && done.spentUsd < done.capUsd, `spent $${done.spentUsd}`);
+    assert.deepEqual(done.skills.map((s: { proofKind: string }) => s.proofKind), ["exercise", "understanding"], "the skills this lesson proved");
+    assert.deepEqual(done.progress, { level: "beginner", counted: 1, toNext: 2 }, "understood on the second try: it counts");
+    const progress = await get("/api/learn/progress?learner=Salem");
+    assert.equal(progress.level, "beginner");
+    assert.equal((await call("GET", "/api/learn/progress")).status, 400, "whose progress must be said");
 
     // An answer sent to another lesson is judged by that lesson's state: one still guessing takes no exercise.
     const other = JSON.parse((await post("/api/learn/lessons", { learner: "Huda", level: "junior", bugId: "booking-date" })).text);

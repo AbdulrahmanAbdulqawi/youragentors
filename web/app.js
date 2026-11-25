@@ -2764,11 +2764,14 @@ function learnOptions(options, onPick, state = () => "", code = false) {
 }
 
 async function learnStartView() {
-  const [{ bugs, capUsd }, mine] = await Promise.all([
+  const known = learnerName.get();
+  const [{ bugs, capUsd }, mine, progress] = await Promise.all([
     api("/api/learn/bugs"),
-    learnerName.get() ? api(`/api/learn/lessons?learner=${encodeURIComponent(learnerName.get())}`) : { lessons: [] },
+    known ? api(`/api/learn/lessons?learner=${encodeURIComponent(known)}`) : { lessons: [] },
+    known ? api(`/api/learn/progress?learner=${encodeURIComponent(known)}`) : undefined,
   ]);
-  let level = "beginner";
+  // A learner who has moved up starts at their level; they can still pick the other one.
+  let level = progress?.level ?? "beginner";
   let bugId = bugs[0]?.id;
   const status = h("div", { role: "status" });
   const name = h("input", { id: "learn-name", autocomplete: "name", maxlength: "60", value: learnerName.get(), placeholder: "مثلًا: سالم" });
@@ -2888,7 +2891,17 @@ async function learnLessonView(id) {
         lesson.state === "checking" && h("button", { type: "button", class: "btn primary big", disabled: !right, onclick: () => send("approve") },
           right ? "موافق على التعديل" : "جاوب صح عشان تقدر توافق")));
     }
-    if (lesson.state === "done") parts.push(h("section", { class: "sheet learn-done" }, h("h2", {}, "تم! وافقت وأنت فاهم كل سطر."), h("a", { class: "btn primary", href: "#/learn" }, "درس جديد")));
+    if (lesson.state === "done") {
+      const p = lesson.progress;
+      parts.push(h("section", { class: "sheet learn-done" },
+        h("h2", {}, "تم! وافقت وأنت فاهم كل سطر."),
+        lesson.skills.length > 0 && [h("h3", { class: "sheet-k" }, "مهارات أثبتّها في هذا الدرس"),
+          h("ul", { class: "learn-skills" }, lesson.skills.map((s) => h("li", {}, s.skill)))],
+        h("p", { class: "small muted" }, p.level === "junior"
+          ? "مستواك الحين: مبرمج مبتدئ. الشرح بيركّز على «ليش» والشغل الاحترافي."
+          : `مستواك: مبتدئ. ${p.toNext === 1 ? "درس واحد كمان" : `${p.toNext} دروس كمان`} تفهمها من أول أو ثاني محاولة، وتنتقل للمستوى الثاني.`),
+        h("a", { class: "btn primary", href: "#/learn" }, "درس جديد")));
+    }
     if (lesson.state === "stopped" || lesson.state === "not-ready") parts.push(h("div", { class: "notice bad", role: "alert" }, lesson.stopReason ?? "وقف الدرس."), h("a", { class: "btn", href: "#/learn" }, "ارجع للدروس"));
     fill(body, parts);
     fill(meta, `${LEARN_STATES[lesson.state] ?? lesson.state} · ${money(lesson.spentUsd)} من ${money(lesson.capUsd)}`);
