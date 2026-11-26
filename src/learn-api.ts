@@ -13,9 +13,27 @@ import type { Db } from "./db.ts";
 import { baseFileReader } from "./edits.ts";
 import { loadJobs, saveJob, type StoredJob } from "./job-store.ts";
 import { FINAL_STATES, type LearnerView, learnerView, LessonError, type Level, stop } from "./lesson.ts";
-import { answer, carryOn, type ImplementArgs, type ImplementRun, implementWithPipeline, lessonCapUsd, type LessonRecord, type LessonRunDeps, startLesson } from "./lesson-run.ts";
+import {
+  answer,
+  carryOn,
+  changeTheTask,
+  type ImplementArgs,
+  type ImplementRun,
+  implementWithPipeline,
+  lessonCapUsd,
+  type LessonRecord,
+  type LessonRunDeps,
+  okThePlan,
+  specWriterForLessons,
+  startLesson,
+  startProjectLesson,
+  type WritePlanArgs,
+  type WrittenPlan,
+} from "./lesson-run.ts";
+import { branchesOf, filesAt, listProjects, projectSource, projectsIn, SourceError } from "./lesson-source.ts";
 import { copyPractice, loadPracticeBugs, PRACTICE_COPIES, type PracticeBug, removeOldCopies } from "./practice.ts";
 import { learnerSkills, levelFrom, recordSkills, skillsFromLesson } from "./skills.ts";
+import { SpecError } from "./spec.ts";
 
 /** Where lessons are kept, in DevCrew's git-ignored folder. */
 export const LESSONS_DIR = path.join(".cache", "lessons");
@@ -36,7 +54,23 @@ export interface LearnDeps {
   practiceCopies?: string;
   /** How a lesson's implement run is made; the real pipeline unless a test gives a fake. */
   implement?: (args: ImplementArgs) => Promise<ImplementRun>;
+  /** How a project lesson's plan is drafted; the real spec writer unless a test gives a fake. */
+  writePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
 }
+
+/** The parts of a unified patch, one per file it changes, as the code panel shows them. */
+export function patchByFile(patch: string): { file: string; diff: string }[] {
+  return patch
+    .split(/^(?=diff --git )/m)
+    .filter((part) => part.startsWith("diff --git "))
+    .map((diff) => {
+      const after = /^\+\+\+ b\/(.+)$/m.exec(diff)?.[1] ?? /^diff --git a\/.+ b\/(.+)$/m.exec(diff)?.[1] ?? "";
+      return { file: after.trim(), diff: diff.trimEnd() };
+    });
+}
+
+/** A path the code panel may be asked for: relative, forward slashes, no way out of the project. */
+const SAFE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*[\\\0:])[^\s].{0,400}$/;
 
 /** A refusal for the page: its status and its message, in plain words. */
 export class LearnError extends Error {
@@ -58,6 +92,8 @@ export type LessonView = LearnerView & {
   spentUsd: number;
   capUsd: number;
   bug: { title: string; difficulty: number };
+  /** For a lesson on the learner's own project: which project, branch and commit, and the task as they typed it. */
+  project?: { name: string; branch: string; commit: string; ticket: string };
   /** The skills this lesson proved, once it is done (src/skills.ts). */
   skills: Array<{ skill: string; proofKind: string }>;
   /** The learner's level from all their lessons, and how many more lessons move it up (decision L4). */
@@ -90,6 +126,7 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
         return "text" in found ? found.text : undefined;
       },
       implement: deps.implement ?? implementWithPipeline({ db: deps.db, config, callModel: deps.callModel }),
+      writePlan: deps.writePlan ?? specWriterForLessons({ db: deps.db, config, callModel: deps.callModel }),
       // The record the runner saves is the lesson's: kept on the stored lesson first, as the very first save of a new
       // lesson comes before startLesson has returned it.
       save: (record) => {
@@ -124,11 +161,14 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
 
   async function view(stored: StoredLesson): Promise<LessonView> {
     const bug = (await practiceBugs()).find((b) => b.id === stored.record.lesson.bugId);
+    const source = stored.record.project?.source;
     return {
       ...learnerView(stored.record.lesson),
       spentUsd: stored.record.spentUsd,
       capUsd: lessonCapUsd(deps.config(), stored.record),
-      bug: { title: bug?.title ?? stored.record.lesson.bugId, difficulty: bug?.difficulty ?? 0 },
+      // A project lesson is titled by its task's first line, as the learner wrote it.
+      bug: { title: bug?.title ?? source?.ticket.split("\n")[0]!.slice(0, 120) ?? stored.record.lesson.bugId, difficulty: bug?.difficulty ?? 0 },
+      ...(source ? { project: { name: source.project, branch: source.branch, commit: source.baseCommit, ticket: source.ticket } } : {}),
       skills: skillsFromLesson(stored.record.lesson).map((s) => ({ skill: s.skill, proofKind: s.proofKind })),
       progress: levelFrom(lessonsOf(stored.record.lesson.learner)),
     };
@@ -150,7 +190,23 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
     return value;
   };
 
+  /** A refusal from the lesson rules, the task or the plan, as the page should get it. */
+  const refusal = (error: unknown): never => {
+    if (error instanceof SourceError) throw new LearnError(400, error.message);
+    if (error instanceof LessonError || error instanceof SpecError) throw new LearnError(409, error.message);
+    throw error;
+  };
+
   const routes: LearnRoute[] = [
+    {
+      // The projects on the Projects page and their branches: what a lesson on your own project can start from.
+      method: "GET",
+      pattern: /^\/api\/learn\/projects$/,
+      run: async () => ({
+        projects: await Promise.all((await listProjects(deps.db)).map(async (p) => ({ name: p.name, branches: await branchesOf(p.root) }))),
+        capUsd: deps.config().budget.maxUsdPerProjectLesson,
+      }),
+    },
     {
       method: "GET",
       pattern: /^\/api\/learn\/bugs$/,
@@ -181,10 +237,33 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
         const { learner, level, bugId } = body;
         if (typeof learner !== "string") throw new LearnError(400, "Type your name to start a lesson.");
         if (typeof level !== "string" || !LEVELS.includes(level as Level)) throw new LearnError(400, "Pick a level: beginner or junior.");
-        if (typeof bugId !== "string" || !(await practiceBugs()).some((b) => b.id === bugId)) throw new LearnError(400, "Pick one of the practice lessons.");
         const id = randomBytes(6).toString("hex");
         const now = new Date().toISOString();
         const stored = { id, state: "running", message: "draft", startedAt: now } as StoredLesson;
+
+        // A lesson on the learner's own project (Mentor v2): a project on the Projects page, a branch and a task. The
+        // crew drafts the plan in the background; nothing else runs before the learner's OK.
+        if (body.project !== undefined) {
+          let source;
+          try {
+            source = await projectSource(projectsIn(deps.db), { project: body.project, branch: body.branch, ticket: body.ticket });
+          } catch (error) {
+            refusal(error);
+          }
+          const run = await runDeps(stored);
+          try {
+            const started = await startProjectLesson(run, { id, learner, level: level as Level, source: source! });
+            stored.record = started.record;
+            lessons.set(id, stored);
+            await keep(stored);
+            started.done.catch(whenFailed(stored));
+          } catch (error) {
+            refusal(error);
+          }
+          return view(stored);
+        }
+
+        if (typeof bugId !== "string" || !(await practiceBugs()).some((b) => b.id === bugId)) throw new LearnError(400, "Pick one of the practice lessons.");
         const run = await runDeps(stored);
         try {
           const started = await startLesson(run, { id, learner, level: level as Level, bugId });
@@ -221,6 +300,68 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
         // Approved: the skills it proved are kept, each with its proof (item M9).
         if (kind === "approve") await recordSkills(deps.db, stored.record.lesson);
         return view(stored);
+      },
+    },
+    {
+      // The learner pressed OK on the plan, with one answer per open question: only now does the crew start.
+      method: "POST",
+      pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/plan-ok$/,
+      run: async (match, request) => {
+        const stored = await lesson(match[1]!);
+        const body = await deps.readJson(request);
+        const answers = body.answers ?? [];
+        if (!Array.isArray(answers) || !answers.every((a) => typeof a === "string")) throw new LearnError(400, "Send the plan's answers as a list of texts.");
+        try {
+          const { done } = await okThePlan(await runDeps(stored), stored.record, answers as string[]);
+          done.catch(whenFailed(stored));
+        } catch (error) {
+          refusal(error);
+        }
+        return view(stored);
+      },
+    },
+    {
+      // The learner wants to change the task: back to draft with the task kept, or a new plan from a new task.
+      method: "POST",
+      pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/change-task$/,
+      run: async (match, request) => {
+        const stored = await lesson(match[1]!);
+        const body = await deps.readJson(request);
+        if (body.ticket !== undefined && typeof body.ticket !== "string") throw new LearnError(400, "Send the new task as text.");
+        try {
+          const { done } = await changeTheTask(await runDeps(stored), stored.record, body.ticket as string | undefined);
+          done.catch(whenFailed(stored));
+        } catch (error) {
+          refusal(error);
+        }
+        return view(stored);
+      },
+    },
+    {
+      // The code panel: only what the lesson may show now. Before the guess, the file list at the base and the files
+      // the plan allows; after it, the change by file, and (with ?file=) one changed file before and after.
+      method: "GET",
+      pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/code$/,
+      run: async (match, _request, url) => {
+        const stored = await lesson(match[1]!);
+        const { record } = stored;
+        const guessed = record.lesson.guessAnswer !== undefined;
+        const root = record.root ?? record.project?.source.root;
+        const baseCommit = record.baseCommit ?? record.project?.source.baseCommit;
+        const file = url.searchParams.get("file");
+        if (file !== null) {
+          if (!SAFE_PATH.test(file)) throw new LearnError(400, "That is not a file of the project.");
+          if (!guessed) throw new LearnError(409, "Guess first: the crew's work is shown after your guess.");
+          if (!record.change || !Object.hasOwn(record.change.files, file)) throw new LearnError(403, "The code panel only shows the files the crew changed.");
+          const before = root && baseCommit ? await baseFileReader(root, baseCommit)(file) : { missing: true as const };
+          return { file, before: "text" in before ? before.text : null, after: record.change.files[file] };
+        }
+        const bug = (await practiceBugs()).find((b) => b.id === record.lesson.bugId);
+        return {
+          files: root && baseCommit ? await filesAt(root, baseCommit) : [],
+          allowed: record.lesson.projectPlan?.files ?? bug?.spec.files ?? [],
+          ...(guessed && record.change ? { changed: patchByFile(record.change.patch) } : {}),
+        };
       },
     },
     {

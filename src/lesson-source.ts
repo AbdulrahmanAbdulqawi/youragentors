@@ -8,6 +8,36 @@
 
 import type { Db } from "./db.ts";
 import { DiffError, resolveCommit, resolveRepo } from "./diff.ts";
+import { gitRead } from "./repo.ts";
+
+/** The most branches and files a lesson lists: enough for a big project, never a flood. */
+export const MAX_BRANCHES = 200;
+export const MAX_FILES = 5000;
+
+/** The projects on the Projects page, by name: what a lesson may start from. */
+export async function listProjects(db: Db): Promise<{ name: string; root: string }[]> {
+  return (await db.query("SELECT name, root FROM repos ORDER BY name")).rows as { name: string; root: string }[];
+}
+
+/** A project's branches, most recently changed first; none when its folder cannot be read on this computer. Read-only. */
+export async function branchesOf(root: string): Promise<string[]> {
+  try {
+    const list = await gitRead(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"]);
+    return list.split("\n").map((b) => b.trim()).filter(Boolean).slice(0, MAX_BRANCHES);
+  } catch {
+    return [];
+  }
+}
+
+/** The paths of a repository's files at a commit, for the code panel; none when it cannot be read. Read-only. */
+export async function filesAt(root: string, commit: string): Promise<string[]> {
+  try {
+    const list = await gitRead(root, ["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "-z", commit]);
+    return list.split("\0").filter(Boolean).slice(0, MAX_FILES);
+  } catch {
+    return [];
+  }
+}
 
 /** The longest task a learner may type: a ticket, not a document. */
 export const TICKET_MAX_CHARS = 4000;

@@ -120,7 +120,13 @@ function setup(options: { lessonUsd?: string; projectLessonUsd?: string; decisio
   return { deps, requests, implemented, plans, config };
 }
 
-const start = async (deps: LessonRunDeps) => startProjectLesson(deps, { id: "00000000000c", learner: "Salem", level: "junior", source: await project() });
+/** Starts a project lesson and waits until its plan is shown (or the lesson has stopped). */
+const start = async (deps: LessonRunDeps) => {
+  const { record, done } = await startProjectLesson(deps, { id: "00000000000c", learner: "Salem", level: "junior", source: await project() });
+  assert.notEqual(record.lesson.state, "draft", "the record comes back at once, already writing its plan or past it");
+  await done;
+  return record;
+};
 
 test("the spec writer drafts the plan from the fenced task, at the lesson's cost, and nothing runs before the OK", async () => {
   const { deps, requests, implemented, config } = setup();
@@ -198,7 +204,7 @@ test("changing the task goes back to draft with the task kept; a new task gets a
 
   // Back from a new plan to draft, then a new task: a new plan, drafted from it.
   const again = await start(deps);
-  await changeTheTask(deps, again, "  Checkout crashes on an empty coupon code.  ");
+  await (await changeTheTask(deps, again, "  Checkout crashes on an empty coupon code.  ")).done;
   assert.equal(again.lesson.state, "plan-to-check");
   assert.equal(plans.at(-1)!.ticket, "Checkout crashes on an empty coupon code.");
   assert.equal(implemented.length, 0);

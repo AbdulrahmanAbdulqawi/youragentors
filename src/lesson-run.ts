@@ -79,6 +79,8 @@ export interface LessonRecord {
   /** The repository the lesson reads: its own copy of the restaurant, or the learner's project itself (only read). */
   root?: string;
   baseCommit?: string;
+  /** The crew's change, once its run has built one: the patch and each changed file's new text. */
+  change?: { patch: string; files: Record<string, string> };
 }
 
 /** The most a lesson may spend: a lesson on the learner's own project has its own, larger cap (decision N-D3). */
@@ -287,17 +289,20 @@ export async function startLesson(
 
 /**
  * Starts a lesson on the learner's own project (Mentor v2): the crew drafts the plan from the task, and the lesson
- * waits in `plan-to-check` for the learner's OK (`okThePlan`). Nothing else runs before it.
+ * waits in `plan-to-check` for the learner's OK (`okThePlan`). Nothing else runs before it. Returns the record at once,
+ * already `writing-plan`, and `done`, which settles when the plan is shown or the lesson has stopped.
  */
-export async function startProjectLesson(deps: LessonRunDeps, input: { id: string; learner: string; level: Level; source: ProjectSource }): Promise<LessonRecord> {
+export async function startProjectLesson(
+  deps: LessonRunDeps,
+  input: { id: string; learner: string; level: Level; source: ProjectSource },
+): Promise<{ record: LessonRecord; done: Promise<void> }> {
   const record: LessonRecord = {
     lesson: newLesson(input.id, input.learner, input.level, projectBugId(input.source.project), deps.now()),
     spentUsd: 0,
     project: { source: input.source },
   };
   await deps.save(record);
-  await writeThePlan(deps, record);
-  return record;
+  return { record, done: writeThePlan(deps, record) };
 }
 
 /** Drafts the plan from the record's task, under the lesson's money, and shows it; a draft that fails stops the lesson. */
@@ -362,16 +367,16 @@ export async function okThePlan(deps: LessonRunDeps, record: LessonRecord, answe
  * The learner wants to change the task: the lesson goes back to `draft` with the task kept, so it can be edited. With
  * a new task, the crew drafts a new plan from it at once.
  */
-export async function changeTheTask(deps: LessonRunDeps, record: LessonRecord, ticket?: string): Promise<void> {
+export async function changeTheTask(deps: LessonRunDeps, record: LessonRecord, ticket?: string): Promise<{ done: Promise<void> }> {
   const project = record.project;
   if (!project) throw new LessonError("Only a lesson on your own project has a task to change.");
   const newTicket = ticket === undefined ? undefined : checkTicket(ticket);
   await move(deps, record, changeTask);
   delete project.draft;
   delete project.spec;
-  if (newTicket === undefined) return;
+  if (newTicket === undefined) return { done: Promise.resolve() };
   project.source = { ...project.source, ticket: newTicket };
-  await writeThePlan(deps, record);
+  return { done: writeThePlan(deps, record) };
 }
 
 /** The teacher's plan and guess, the code found, and the run started: the same for practice and project lessons. */
@@ -470,6 +475,8 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
     },
   });
   record.spentUsd += run.costUsd - implementSpent;
+  // The change is kept for the code panel, which shows it only after the guess (src/learn-api.ts).
+  if (run.patch && run.files) record.change = { patch: run.patch, files: Object.fromEntries(run.files) };
   if (currentStage >= 0) explain(currentStage);
   await explaining;
 
