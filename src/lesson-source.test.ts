@@ -144,7 +144,12 @@ test("a whole project lesson reads the project in place, at its base, and leaves
   const source = await projectSource(projectFinder(repo), { project: "shop", branch: "main", ticket: spec.ticket });
   const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
   const { answer: runLog } = fakeRuns();
-  const db = { query: async (sql: string, params?: unknown[]) => (sql.includes("SUM(cost_usd)") ? { rows: [{ spent: 0 }] } : (runLog(sql, params) ?? { rows: [], rowCount: 0 })) } as unknown as Db;
+  // "shop" is on the Projects page, with no tests set up and none found: the run looks it up (item N9) and runs none.
+  const projectsPage = (sql: string) =>
+    sql.includes("SELECT test_image, test_command FROM repos") ? { rows: [{ test_image: null, test_command: null }], rowCount: 1 }
+      : sql.includes("SELECT root, detected_tests FROM repos") ? { rows: [{ root: repo, detected_tests: null }], rowCount: 1 }
+        : undefined;
+  const db = { query: async (sql: string, params?: unknown[]) => (sql.includes("SUM(cost_usd)") ? { rows: [{ spent: 0 }] } : (projectsPage(sql) ?? runLog(sql, params) ?? { rows: [], rowCount: 0 })) } as unknown as Db;
   const { callModel, requests } = lessonModel();
   const pipeline = implementWithPipeline({ db, config, callModel });
   const implemented: ImplementArgs[] = [];

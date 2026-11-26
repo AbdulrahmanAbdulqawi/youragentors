@@ -19,6 +19,8 @@ import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { planImplement, runImplement } from "./implement.ts";
 import { readingToolNames, readingTools } from "./implementer.ts";
+import { baseRunCache, getTestSuites } from "./project-tests.ts";
+import { runInSandbox } from "./sandbox.ts";
 import {
   addStep,
   answerExercise,
@@ -128,6 +130,8 @@ export interface ImplementRun {
 
 export interface ImplementArgs {
   lessonId: string;
+  /** For a lesson on the learner's own project: its name on the Projects page, so its test boxes run on the change. */
+  project?: string;
   root: string;
   baseCommit: string;
   spec: Spec;
@@ -181,17 +185,23 @@ export interface LessonRunDeps {
 /** The key an implement run of a lesson saves its steps under, so a cut-off lesson carries on from them. */
 export const lessonCheckpointKey = (lessonId: string): string => checkpointKey(lessonId, "lesson");
 
-/** The implement pipeline, with the lesson's money as its cap and its steps saved under the lesson. */
+/**
+ * The implement pipeline, with the lesson's money as its cap and its steps saved under the lesson. A project lesson's
+ * change is also run against the project's own tests in its test boxes, when the Projects page has them, exactly as a
+ * change from the Implement page is (Mentor v2, item N9): "ready" then also means its tests pass.
+ */
 export function implementWithPipeline(deps: { db: Db; config: Config; callModel: CallModel }): (args: ImplementArgs) => Promise<ImplementRun> {
   return async (args) => {
     // The run's own cap is the lesson's money left, never more than the usual cap per change.
     const capped: Config = { ...deps.config, budget: { ...deps.config.budget, maxUsdPerImplement: Math.min(deps.config.budget.maxUsdPerImplement, args.capUsd) } };
     const planned = await planImplement({ db: deps.db, config: capped, searchAvailable: false }, args.root, args.baseCommit, args.spec);
+    const suites = args.project ? await getTestSuites(deps.db, args.project) : [];
     const outcome = await runImplement(
       {
         db: deps.db,
         config: capped,
         callModel: deps.callModel,
+        ...(suites.length > 0 ? { tests: { suites, baseCache: baseRunCache(deps.db), run: (request) => runInSandbox({ ...request, limits: deps.config.sandbox }) } } : {}),
         onActivity: args.onActivity,
         onSpent: args.onSpent,
         checkpoint: checkpointStore(deps.db, lessonCheckpointKey(args.lessonId)),
@@ -476,6 +486,7 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
   try {
     run = await deps.implement({
       lessonId: record.lesson.id,
+      ...(record.project ? { project: record.project.source.project } : {}),
       root: record.root,
       baseCommit: record.baseCommit,
       spec,

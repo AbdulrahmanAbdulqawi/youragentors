@@ -150,6 +150,7 @@ test("a lesson cut off in its run carries on in the same copy, under the same ch
   assert.equal(second.copies.length, 0, "the copy is not made again");
   assert.equal(second.calls[0]!.lessonId, record.lesson.id, "the run carries on under the lesson's id");
   assert.equal(second.calls[0]!.root, "/practice-copy");
+  assert.equal(second.calls[0]!.project, undefined, "a practice lesson names no project: no test boxes of anyone's run on it");
   assert.equal(saved.lesson.state, "guessing");
   assert.ok(saved.lesson.run && saved.lesson.understand, "and the lesson is ready for the guess");
   assert.equal(lessonCheckpointKey("0123456789ab"), "0123456789ab/lesson");

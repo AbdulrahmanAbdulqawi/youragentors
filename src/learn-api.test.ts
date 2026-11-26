@@ -252,6 +252,7 @@ test("a project lesson end to end: no crew work before the OK, no change before 
   for (let i = 0; i < 200 && runs.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(runs.length, 1);
   assert.equal(runs[0]!.root, shop, "the crew read the project itself");
+  assert.equal(runs[0]!.project, "shop", "named, so its test boxes run on the change");
   await new Promise((r) => setTimeout(r, 30));
   assert.equal((await call("GET", `/api/learn/lessons/${id}/code`)).changed, undefined, "no change before the guess");
   await refused(call("GET", `/api/learn/lessons/${id}/code?file=src/checkout.js`), 409, /Guess first/);
