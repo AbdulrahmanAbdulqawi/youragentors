@@ -12,7 +12,7 @@ import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { baseFileReader } from "./edits.ts";
 import { loadJobs, saveJob, type StoredJob } from "./job-store.ts";
-import { FINAL_STATES, type LearnerView, learnerView, LessonError, type Level, stop } from "./lesson.ts";
+import { exerciseOver, FINAL_STATES, type Lesson, type LearnerView, learnerView, LessonError, type Level, stop } from "./lesson.ts";
 import {
   answer,
   carryOn,
@@ -33,7 +33,8 @@ import {
 import { branchesOf, filesAt, listProjects, projectSource, projectsIn, SourceError } from "./lesson-source.ts";
 import { copyPractice, loadPracticeBugs, PRACTICE_COPIES, type PracticeBug, removeOldCopies } from "./practice.ts";
 import { learnerSkills, levelFrom, recordSkills, skillsFromLesson } from "./skills.ts";
-import { SpecError } from "./spec.ts";
+import { allowsFile, SpecError } from "./spec.ts";
+import { HIDDEN_LINE } from "./teacher.ts";
 
 /** Where lessons are kept, in DevCrew's git-ignored folder. */
 export const LESSONS_DIR = path.join(".cache", "lessons");
@@ -69,6 +70,25 @@ export function patchByFile(patch: string): { file: string; diff: string }[] {
     });
 }
 
+/**
+ * The crew's code as the code panel may show it now: while the exercise is open, the line it hides is shown as the
+ * marker, in the diffs and in the files alike, so the panel never gives the answer away. `diff` for unified diff text,
+ * whose lines start with a mark (+, - or a space).
+ */
+export function hideAnswer(lesson: Lesson, text: string, diff = false): string {
+  if (!lesson.exercise || exerciseOver(lesson)) return text;
+  const line = lesson.exercise.options[lesson.exercise.correct]!.trim();
+  return text
+    .split("\n")
+    .map((l) => {
+      const mark = diff && /^[+\- ]/.test(l) ? l[0]! : "";
+      const body = l.slice(mark.length);
+      if (body.trim() !== line) return l;
+      return `${mark}${/^\s*/.exec(body)![0]}${HIDDEN_LINE}`;
+    })
+    .join("\n");
+}
+
 /** A path the code panel may be asked for: relative, forward slashes, no way out of the project. */
 const SAFE_PATH = /^(?![/\\])(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*[\\\0:])[^\s].{0,400}$/;
 
@@ -94,6 +114,11 @@ export type LessonView = LearnerView & {
   bug: { title: string; difficulty: number };
   /** For a lesson on the learner's own project: which project, branch and commit, and the task as they typed it. */
   project?: { name: string; branch: string; commit: string; ticket: string };
+  /**
+   * For a project lesson, once it is done: the parts of the project the learner now knows (decision N-D5), the folders
+   * of the files changed in every lesson they approved on this project, with how many lessons met each.
+   */
+  knownParts?: Array<{ folder: string; lessons: number }>;
   /** The skills this lesson proved, once it is done (src/skills.ts). */
   skills: Array<{ skill: string; proofKind: string }>;
   /** The learner's level from all their lessons, and how many more lessons move it up (decision L4). */
@@ -169,10 +194,22 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       // A project lesson is titled by its task's first line, as the learner wrote it.
       bug: { title: bug?.title ?? source?.ticket.split("\n")[0]!.slice(0, 120) ?? stored.record.lesson.bugId, difficulty: bug?.difficulty ?? 0 },
       ...(source ? { project: { name: source.project, branch: source.branch, commit: source.baseCommit, ticket: source.ticket } } : {}),
+      ...(source && stored.record.lesson.state === "done" ? { knownParts: knownParts(stored.record.lesson.learner, source.project) } : {}),
       skills: skillsFromLesson(stored.record.lesson).map((s) => ({ skill: s.skill, proofKind: s.proofKind })),
       progress: levelFrom(lessonsOf(stored.record.lesson.learner)),
     };
   }
+
+  /** The folders a learner met in the lessons they approved on a project, the most met first (decision N-D5). */
+  const knownParts = (learner: string, project: string) => {
+    const met = new Map<string, number>();
+    for (const { record } of lessons.values()) {
+      if (record.lesson.learner !== learner || record.lesson.state !== "done" || record.project?.source.project !== project || !record.change) continue;
+      const folders = new Set(Object.keys(record.change.files).map((f) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "(top folder)")));
+      for (const folder of folders) met.set(folder, (met.get(folder) ?? 0) + 1);
+    }
+    return [...met].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([folder, n]) => ({ folder, lessons: n }));
+  };
 
   /** A learner's lessons, by the name they typed (decision L1). */
   const lessonsOf = (learner: string) => [...lessons.values()].map((s) => s.record.lesson).filter((l) => l.learner === learner);
@@ -354,13 +391,19 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
           if (!guessed) throw new LearnError(409, "Guess first: the crew's work is shown after your guess.");
           if (!record.change || !Object.hasOwn(record.change.files, file)) throw new LearnError(403, "The code panel only shows the files the crew changed.");
           const before = root && baseCommit ? await baseFileReader(root, baseCommit)(file) : { missing: true as const };
-          return { file, before: "text" in before ? before.text : null, after: record.change.files[file] };
+          return { file, before: "text" in before ? before.text : null, after: hideAnswer(record.lesson, record.change.files[file]!) };
         }
         const bug = (await practiceBugs()).find((b) => b.id === record.lesson.bugId);
+        const files = root && baseCommit ? await filesAt(root, baseCommit) : [];
+        const allowed = record.lesson.projectPlan?.files ?? bug?.spec.files ?? [];
         return {
-          files: root && baseCommit ? await filesAt(root, baseCommit) : [],
-          allowed: record.lesson.projectPlan?.files ?? bug?.spec.files ?? [],
-          ...(guessed && record.change ? { changed: patchByFile(record.change.patch) } : {}),
+          files,
+          allowed,
+          // The files the plan lets the crew change, matched as `implement` matches them (paths, folders and globs).
+          inPlan: files.filter((f) => allowsFile(allowed, f)),
+          ...(guessed && record.change
+            ? { changed: patchByFile(record.change.patch).map((c) => ({ ...c, diff: hideAnswer(record.lesson, c.diff, true) })) }
+            : {}),
         };
       },
     },

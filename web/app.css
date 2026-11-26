@@ -1424,8 +1424,10 @@ button.pc-dot { cursor: pointer; }
 .learn-code { margin: 0; padding: 14px 16px; border-radius: 8px; background: #16201d; color: #e8eeec; font: 13px/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
 .learn-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .learn-stage { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px dashed var(--line); }
-.learn-stage > strong { font-family: var(--sans); font-size: 14px; text-align: left; }
-.learn-line { font: 13px/1.6 var(--mono); color: var(--muted); text-align: left; overflow-wrap: anywhere; }
+.learn-stage > strong { font-size: 15px; overflow-wrap: anywhere; }
+.learn-line { font-size: 14px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
+/* A path, a pattern or the model's own words inside an Arabic line: left to right, in mono. */
+.learn-ltr { unicode-bidi: isolate; font-family: var(--mono); font-size: 0.9em; overflow-wrap: anywhere; }
 .learn-moment { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 10px; background: var(--warn-bg); }
 .learn-moment > strong { font-size: 13px; color: var(--text); }
 .learn-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
@@ -1434,3 +1436,95 @@ button.pc-dot { cursor: pointer; }
 .learn-done h3 { margin: 4px 0 0; }
 .learn-skills { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
 .learn-skills li { padding: 6px 12px; border-radius: 999px; background: var(--warn-bg); font-size: 14px; }
+.learn-options.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.learn-project-part { display: flex; flex-direction: column; gap: 16px; }
+.learn-pick { align-items: flex-start; }
+.learn-pick .field { flex: 1 1 200px; }
+.learn-ticket { margin: 0; padding: 12px 16px; border-inline-start: 3px solid var(--strong); border-radius: 6px; background: var(--sunk); white-space: pre-wrap; overflow-wrap: anywhere; }
+.learn-plan-part { display: flex; flex-direction: column; gap: 6px; }
+.learn-plan-part h3 { margin: 0; font-size: 15px; }
+.learn-plan-list { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.learn-plan-list.files { list-style: none; padding: 0; font: 13px/1.7 var(--mono); }
+.learn-plan-list.files li { padding: 2px 10px; border-radius: 6px; background: var(--soft); text-align: left; }
+
+/*
+ * The workbench (Mentor v2, item N7; "Option C" on the canvas "Lessons on your own project"): the top bar with the
+ * crew, then the lesson (Arabic, right to left) and the code panel (English, left to right) side by side. The lesson
+ * comes first, so in this right-to-left page it sits on the right; on a phone the code panel goes under it.
+ */
+.wb-top { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; }
+.wb-head { flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.wb-title { font-size: 32px; line-height: 1.35; overflow-wrap: anywhere; }
+.wb-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 14px; color: var(--muted); }
+.wb-meta > .learn-ltr { padding: 2px 10px; border-radius: 999px; background: var(--chip); color: var(--text-2); font-size: 12px; }
+.wb-state { font-weight: 600; color: var(--accent); }
+.wb-state.bad { color: var(--bad); }
+.wb-crew, .wb-setup { list-style: none; margin: 0; padding: 8px 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border-radius: 999px; background: var(--header-bg); border: 1px solid var(--line); }
+.wb-stamp { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--faint); cursor: default; }
+.wb-ring { width: 30px; height: 30px; box-sizing: border-box; border-radius: 50%; display: grid; place-items: center; border: 2px dashed var(--sep); background: #fbfaf4; }
+.wb-stamp.working { color: var(--text); }
+.wb-stamp.working .wb-ring { border-color: #f6d77a; animation: wb-pulse 0.9s ease-in-out infinite; }
+.wb-stamp.done { color: #f6d77a; }
+.wb-stamp.done .wb-ring { border: 2px solid #f6d77a; background: #f6d77a; }
+.wb-stamp.stopped { color: var(--bad); }
+.wb-stamp.stopped .wb-ring { border-color: var(--bad); background: #3a2a28; color: var(--bad); }
+@keyframes wb-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.1); } }
+@media (prefers-reduced-motion: reduce) { .wb-stamp.working .wb-ring { animation: none; } }
+.wb-setup { padding: 6px; gap: 6px; }
+.wb-setup li { padding: 4px 12px; border-radius: 999px; font-size: 13px; color: var(--faint); border: 1px solid var(--line); }
+.wb-setup li.past { border-color: transparent; background: var(--chip); color: var(--text-2); }
+.wb-setup li.now { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+
+.wb { display: flex; align-items: flex-start; gap: 20px; }
+.wb-lesson { flex: 1 1 0; min-width: 0; }
+.wb-code {
+  flex: 1.2 1 0; min-width: 0; position: sticky; top: 16px;
+  display: flex; flex-direction: column; border-radius: 16px; overflow: hidden;
+  background: #16201d; color: #e8eeec; box-shadow: var(--sheet-shadow); font-family: var(--mono);
+}
+.wb-code-bar { display: flex; align-items: flex-end; gap: 4px 8px; flex-wrap: wrap; min-height: 46px; box-sizing: border-box; padding: 8px 10px 0; background: #111a17; border-bottom: 1px solid #26332f; }
+.wb-code-title { padding: 0 8px 10px; font-size: 13px; font-weight: 600; color: #fbfaf4; }
+.wb-code-note { margin-left: auto; padding: 0 8px 10px; font-size: 12px; color: #8fa8a0; overflow-wrap: anywhere; min-width: 0; }
+.wb-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.wb-tab { padding: 8px 12px; border: 0; border-radius: 8px 8px 0 0; background: transparent; color: #8fa8a0; font: 500 13px var(--mono); cursor: pointer; overflow-wrap: anywhere; text-align: left; }
+.wb-tab:hover { color: #fbfaf4; }
+.wb-tab:focus-visible { outline: 2px solid #f6d77a; outline-offset: -2px; }
+.wb-tab.on { background: #16201d; color: #fbfaf4; box-shadow: inset 0 2px 0 #f6d77a; }
+.wb-code-body { flex: 1 1 auto; max-height: calc(100vh - 140px); overflow-y: auto; font-size: 13px; line-height: 1.75; }
+.wb-code-body.lines, .wb-code-body.files { padding: 12px 0; }
+.wb-line { display: grid; grid-template-columns: 3.2em 1.6em minmax(0, 1fr); }
+.wb-num { padding-right: 10px; text-align: right; color: #5d7770; user-select: none; }
+.wb-mark { color: #8fa8a0; user-select: none; }
+.wb-text { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 12px; }
+.wb-line.add { background: rgba(138, 230, 176, 0.1); }
+.wb-line.add .wb-mark { color: #8ae6b0; }
+.wb-line.del { background: rgba(255, 163, 150, 0.1); }
+.wb-line.del .wb-mark { color: #ffa396; }
+.wb-line.hunk { color: #8fa8a0; background: #1a2622; }
+.wb-line.hidden-line { background: rgba(246, 215, 122, 0.18); box-shadow: inset 3px 0 0 #f6d77a; }
+.wb-line.hidden-line .wb-text { color: #f6d77a; font-weight: 600; }
+.wb-file { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; padding: 0 16px; overflow-wrap: anywhere; }
+.wb-dir { color: #8fa8a0; min-width: 0; }
+.wb-name { color: #e8eeec; min-width: 0; }
+.wb-file.plan, .wb-file.new { background: rgba(246, 215, 122, 0.08); }
+.wb-file.plan .wb-name, .wb-file.new .wb-name { color: #f6d77a; font-weight: 600; }
+.wb-tag { margin-left: auto; padding: 0 8px; border: 1px solid rgba(246, 215, 122, 0.45); border-radius: 999px; font-size: 11px; color: #f6d77a; }
+.wb-file.more { color: #8fa8a0; }
+.wb-code-words { flex: 1 1 auto; min-height: 280px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 24px; text-align: center; color: #c9d6d1; font: 15px/1.7 "IBM Plex Sans Arabic", var(--sans); }
+.wb-code-words strong { font-size: 18px; color: #fbfaf4; }
+.wb-code-body.summary { display: flex; flex-direction: column; gap: 10px; padding: 20px; }
+.wb-code-body.summary .sheet-k { color: #8fa8a0; }
+.wb-sum-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid #26332f; border-radius: 10px; background: #1c2925; color: #e8eeec; font: 13px var(--mono); text-align: left; cursor: pointer; }
+.wb-sum-row:hover { border-color: #3d5049; }
+.wb-sum-path { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.wb-sum-row .add { color: #8ae6b0; }
+.wb-sum-row .del { color: #ffa396; }
+.wb-code-body.summary .wb-code-words { min-height: 0; padding: 8px 0 0; align-items: flex-start; text-align: right; }
+@media (max-width: 1000px) {
+  .wb { flex-direction: column; align-items: stretch; }
+  /* Stacked, each part takes its own height: a flex size of 0 would fold the code panel away. */
+  .wb-lesson, .wb-code { flex: none; }
+  .wb-code { position: static; }
+  .wb-code-body { max-height: 70vh; }
+  .wb-title { font-size: 26px; }
+}

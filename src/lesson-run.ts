@@ -475,14 +475,18 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
     },
   });
   record.spentUsd += run.costUsd - implementSpent;
-  // The change is kept for the code panel, which shows it only after the guess (src/learn-api.ts).
-  if (run.patch && run.files) record.change = { patch: run.patch, files: Object.fromEntries(run.files) };
+  // The change, for the code panel (src/learn-api.ts), which shows it only after the guess. Kept on the record only
+  // once the exercise exists (or there will be none), so the line the exercise hides is never shown before it.
+  const change = run.patch && run.files ? { patch: run.patch, files: Object.fromEntries(run.files) } : undefined;
   if (currentStage >= 0) explain(currentStage);
   await explaining;
 
   if (FINAL_STATES.includes(record.lesson.state)) return;
   if (run.status === "failed") return stopWith(deps, record, `وقف الدرس: ${run.headline}`);
-  if (run.status === "not ready") return move(deps, record, (l) => runNotReady(l, [run.headline, ...run.reasons].join(" ")));
+  if (run.status === "not ready") {
+    if (change) record.change = change;
+    return move(deps, record, (l) => runNotReady(l, [run.headline, ...run.reasons].join(" ")));
+  }
 
   try {
     const exercise = await makeExercise(deps, record, run, capUsd);
@@ -492,6 +496,7 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
       { kind: "understand", level: record.lesson.level, ticket: spec.ticket, diff: run.patch ?? "", review: run.review ?? "The reviewers found no problems." },
       capUsd,
     );
+    if (change) record.change = change;
     if (!understand.ok) return stopWith(deps, record, "المعلّم ما قدر يكتب سؤال الفهم، فما نقدر نكمّل للموافقة. جرّب الدرس مرة ثانية.");
     await move(deps, record, (l) => runReady(l, understand.value, exercise));
   } catch (error) {

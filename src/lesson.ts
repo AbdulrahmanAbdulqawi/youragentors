@@ -321,9 +321,14 @@ export interface LearnerView {
   stopReason?: string;
 }
 
+/** Whether the exercise is answered for good: right once, or wrong as often as it allows. Its answer may be shown then. */
+export function exerciseOver(lesson: Lesson): boolean {
+  return lesson.exerciseAnswers.some((a) => a.correct) || lesson.exerciseAnswers.length >= EXERCISE_TRIES;
+}
+
 export function learnerView(lesson: Lesson): LearnerView {
   const guessed = lesson.guessAnswer !== undefined;
-  const exerciseOver = lesson.exerciseAnswers.some((a) => a.correct) || lesson.exerciseAnswers.length >= EXERCISE_TRIES;
+  const over = exerciseOver(lesson);
   return {
     id: lesson.id,
     learner: lesson.learner,
@@ -340,7 +345,7 @@ export function learnerView(lesson: Lesson): LearnerView {
     // How the run ended is the answer too (a ready change shows where the fix was): kept back until the guess.
     ...(guessed && lesson.run ? { run: lesson.run } : {}),
     ...(guessed && lesson.exercise
-      ? { exercise: { code: lesson.exercise.code, options: lesson.exercise.options, ...(exerciseOver ? { correct: lesson.exercise.correct } : {}) } }
+      ? { exercise: { code: lesson.exercise.code, options: lesson.exercise.options, ...(over ? { correct: lesson.exercise.correct } : {}) } }
       : {}),
     exerciseAnswers: lesson.exerciseAnswers,
     ...(guessed && lesson.understand ? { understand: choiceView(lesson.understand, understood(lesson)) } : {}),

@@ -2726,11 +2726,15 @@ async function refreshSpend() {
   }
 }
 
-// The learning section (Mentor v1, item M8): Arabic, right to left, in the Ledger look. The server decides what the
-// learner may see (src/lesson.ts, learnerView); these pages only show it. Every text is set as text, never as HTML.
+// The learning section (Mentor v1, item M8; the workbench, Mentor v2, item N7): Arabic, right to left, in the Ledger
+// look. The server decides what the learner may see (src/lesson.ts, learnerView; and the code panel's /code, which
+// shows nothing of the crew's work before the guess and hides the exercise's line while it is open); these pages only
+// show it. Every text is set as text, never as HTML.
 
 const LEARN_STATES = {
   draft: "يبدأ الدرس",
+  "writing-plan": "الفريق يكتب الخطة",
+  "plan-to-check": "راجع الخطة",
   planned: "يبدأ الدرس",
   guessing: "دورك تخمّن",
   watching: "الفريق يشتغل",
@@ -2741,6 +2745,10 @@ const LEARN_STATES = {
   "not-ready": "ما جهز",
 };
 const LEARN_FINAL = ["done", "stopped", "not-ready"];
+/** The words in the exercise's marker for its hidden line, as the server writes it (src/teacher.ts, HIDDEN_LINE). */
+const HIDDEN_MARK = "؟ السطر الناقص ؟";
+/** The most files of the project the code panel lists before the guess; the plan's files are always among them. */
+const FILES_SHOWN = 400;
 
 /** The learner's name, kept in this browser only, so the start page can list their lessons. */
 const learnerName = {
@@ -2750,6 +2758,11 @@ const learnerName = {
 
 /** A page of the learning section: Arabic, right to left. */
 const learnPage = (...children) => h("section", { class: "page learn", dir: "rtl", lang: "ar" }, ...children);
+
+/** A path, a pattern or the model's own words inside an Arabic line: kept left to right, as text. */
+const ltr = (text) => h("bdi", { dir: "ltr", class: "learn-ltr" }, text);
+/** An amount in dollars inside an Arabic line, kept as "$2.00". */
+const usd = (amount) => h("bdi", { dir: "ltr" }, money(amount));
 
 /** Three options as buttons. `state(i)` gives "picked", "right" or "wrong" for an option once it is answered. */
 function learnOptions(options, onPick, state = () => "", code = false) {
@@ -2763,38 +2776,261 @@ function learnOptions(options, onPick, state = () => "", code = false) {
     }, option)));
 }
 
+/** A count in Arabic: "ملف واحد", "ملفين", "3 ملفات", "11 ملف". */
+const arCount = (n, [one, two, few, many]) => (n === 1 ? `${one} واحد` : n === 2 ? two : n >= 3 && n <= 10 ? `${n} ${few}` : `${n} ${many}`);
+const AR_FILES = ["ملف", "ملفين", "ملفات", "ملف"];
+const AR_LINES = ["سطر", "سطرين", "أسطر", "سطر"];
+
+/**
+ * The crew's step lines (src/implement.ts, src/activity.ts) in Arabic: each English line's pattern and its words.
+ * Paths, patterns and reasons stay as they came, left to right. A line not in the table is shown as it is.
+ */
+const STEP_WORDS = [
+  [/^The implementer is reading the project and writing the change\.$/, () => ["المنفّذ يقرأ المشروع ويكتب التعديل."]],
+  [/^Putting the change in a copy of the project and running the code checks\.$/, () => ["نحط التعديل في نسخة من المشروع ونشغّل فحوصات الكود."]],
+  [/^Code checks: (\d+) of (\d+) passed\.$/, (m) => [`فحوصات الكود: نجح ${m[1]} من ${m[2]}.`]],
+  [/^The three reviewers are reading the change\.$/, () => ["المراجعون الثلاثة يقرؤون التعديل."]],
+  [/^The review is done: (\d+) must fix, (\d+) worth fixing, (\d+) minor\.$/, (m) => [`خلصت المراجعة: ${m[1]} لازم يتصلّح، ${m[2]} يستاهل يتصلّح، ${m[3]} بسيط.`]],
+  [/^Running the project's own tests on the change(?:: (\d+) suites, one after another)?\.$/, (m) => [m[1] ? `نشغّل اختبارات المشروع نفسه على التعديل: ${m[1]} مجموعات، وحدة بعد وحدة.` : "نشغّل اختبارات المشروع نفسه على التعديل."]],
+  [/^Tests in (.+): (.+)\.$/, (m) => ["الاختبارات في ", ltr(m[1]), ": ", ltr(m[2])]],
+  [/^Making the database migration (.+) with dotnet ef in the \.NET test box\.$/, (m) => ["نسوّي تعديل قاعدة البيانات ", ltr(m[1]), " في صندوق اختبار .NET."]],
+  [/^Fix round (\d+): the implementer is fixing what was found\.$/, (m) => [`جولة إصلاح ${m[1]}: المنفّذ يصلّح اللي لقوه.`]],
+  [/^The implementer is done: it changed nothing\.$/, () => ["خلص المنفّذ: ما غيّر شي."]],
+  [/^The implementer is done: it changed (\d+) files?\.$/, (m) => [`خلص المنفّذ: غيّر ${arCount(Number(m[1]), AR_FILES)}.`]],
+  [/^The implementer stopped before it finished and (?:changed nothing|changed (\d+) files?)\.$/, (m) => [`المنفّذ وقف قبل ما يخلص${m[1] ? `، وغيّر ${arCount(Number(m[1]), AR_FILES)}` : "، وما غيّر شي"}.`]],
+  [/^The implementer failed: (.+)$/, (m) => ["المنفّذ ما نجح: ", ltr(m[1])]],
+  [/^(?:Carrying on where the cut-off run stopped|Fixing the proposal from its saved work)/, () => ["الفريق يكمّل من حيث وقف الشغل."]],
+  [/^Read (.+?)(?: \(lines (\d+)–(\w+)\))?$/, (m) => ["قرأ ", ltr(m[1]), m[2] ? ` (الأسطر ${m[2]} إلى ${m[3] === "end" ? "النهاية" : m[3]})` : ""]],
+  [/^Could not read (.+)$/, (m) => ["ما قدر يقرأ ", ltr(m[1])]],
+  [/^Searched the code for “(.+)”(?: in (.+?))?: (no matches|the search failed|(\d+) matching lines?)$/, (m) =>
+    ["دوّر في الكود عن ", ltr(m[1]), m[2] ? ["، في ", ltr(m[2])] : "", ": ", m[3] === "no matches" ? "ما لقى شي" : m[3] === "the search failed" ? "البحث ما نجح" : `لقى ${arCount(Number(m[4]), AR_LINES)}`]],
+  [/^Looked inside the top folder$/, () => ["فتح المجلد الرئيسي"]],
+  [/^Looked inside (.+)$/, (m) => ["فتح مجلد ", ltr(m[1])]],
+  [/^Searched the project index for “(.+)”$/, (m) => ["دوّر في فهرس المشروع عن ", ltr(m[1])]],
+  [/^(Changed|Created) (.+?)( \(outside the spec: it will need your OK\))?$/, (m) => [m[1] === "Created" ? "أنشأ " : "عدّل ", ltr(m[2]), m[3] ? " (برّا الخطة: يحتاج موافقتك)" : ""]],
+  [/^Refused (a new file|a change to) (.+?): (.+)$/, (m) => [m[1] === "a new file" ? "انرفض ملف جديد " : "انرفض تعديل على ", ltr(m[2]), ": ", ltr(m[3])]],
+  [/^Used (.+)$/, (m) => ["استخدم أداة ", ltr(m[1])]],
+];
+function stepWords(text) {
+  for (const [pattern, words] of STEP_WORDS) {
+    const m = pattern.exec(text);
+    if (m) return words(m);
+  }
+  return [ltr(text)];
+}
+
+/** The crew in the top bar: who starts and ends each part of the run, by its lines (src/implement.ts). */
+const LEARN_CREW = [["crew-implementer", "المنفّذ"], ["crew-runner", "الفحوصات"], ["crew-correctness", "المراجعون"]];
+const LEARN_CREW_START = [/^(The implementer is reading|Fix round|Carrying on|Fixing the proposal)/, /^(Putting the change in a copy|Making the database migration|Running the project's own tests)/, /^The three reviewers/];
+const LEARN_CREW_END = [/^The implementer (is done|stopped|failed)/, /^(Code checks: |Tests in |The migration)/, /^The review is done/];
+const LEARN_CREW_SAID = { waiting: "ينتظر", working: "يشتغل", done: "خلص", stopped: "وقف" };
+
+/** Each of the three as the lesson stands: waiting, working, done or stopped. */
+function crewStates(lesson) {
+  const states = ["waiting", "waiting", "waiting"];
+  let current = -1;
+  for (const s of lesson.steps) {
+    const at = s.stage ? LEARN_CREW_START.findIndex((re) => re.test(s.text)) : -1;
+    if (at >= 0) {
+      if (current >= 0 && states[current] === "working") states[current] = "done";
+      if (at === 0 && current >= 0) states.fill("waiting", 1); // a fix round: the checks and the reviewers go again
+      states[at] = "working";
+      current = at;
+    } else if (current >= 0 && LEARN_CREW_END[current].test(s.text)) states[current] = "done";
+  }
+  if (lesson.run?.status === "ready") return ["done", "done", "done"];
+  // Before the guess the crew's lines are kept back, but it is at work: the implementer first.
+  if (lesson.state === "guessing" && !lesson.guessAnswer) states[0] = "working";
+  if (["stopped", "not-ready"].includes(lesson.state) && current >= 0) states[current] = "stopped";
+  return states;
+}
+
+/** The top bar's right side: the three crew stamps, or for a project lesson before its plan's OK, the three steps. */
+function crewStrip(lesson) {
+  if (lesson.project && !lesson.planOkAt) {
+    const at = lesson.state === "draft" ? 2 : 3;
+    return h("ol", { class: "wb-setup", "aria-label": "خطوات البداية" }, ["مشروعك", "المهمة", "الخطة"].map((label, i) =>
+      h("li", { class: i + 1 === at ? "now" : i + 1 < at ? "past" : "", ...(i + 1 === at ? { "aria-current": "step" } : {}) }, `${i + 1} · ${label}`)));
+  }
+  const states = crewStates(lesson);
+  return h("ol", { class: "wb-crew", "aria-label": "الفريق" }, LEARN_CREW.map(([name, label], i) =>
+    h("li", { class: `wb-stamp ${states[i]}`, title: `${label}: ${LEARN_CREW_SAID[states[i]]}` },
+      h("span", { class: "wb-ring" }, icon(name, { size: 20, tone: states[i] === "stopped" ? "current" : "ink", motion: states[i] === "working" ? "live" : "off", stamp: false })),
+      h("span", {}, label),
+      h("span", { class: "sr-only" }, LEARN_CREW_SAID[states[i]]))));
+}
+
+/** A unified diff's lines as the code panel shows them: its hunks, each line with its new number and its mark. */
+function diffRows(diff) {
+  const rows = [];
+  let n = 0;
+  let inHunk = false;
+  for (const line of diff.split("\n")) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
+    if (hunk) {
+      n = Number(hunk[1]);
+      inHunk = true;
+      rows.push({ kind: "hunk", text: line });
+    } else if (inHunk && line !== "" && !line.startsWith("\\")) {
+      const kind = line[0] === "+" ? "add" : line[0] === "-" ? "del" : "same";
+      rows.push({ kind, num: kind === "del" ? "" : String(n++), text: line.slice(1) });
+    }
+  }
+  return rows;
+}
+
+/** The code panel: left to right, in English, showing only what /code gives now. Redrawn as the lesson moves. */
+function workbenchCode(id) {
+  const el = h("section", { class: "wb-code", dir: "ltr", lang: "en", "aria-label": "The code" });
+  let code;
+  let key = "";
+  let tab;
+  let tabFor = "";
+  let last;
+
+  async function update(lesson) {
+    last = lesson;
+    // Asked again only when something the panel depends on has moved.
+    const next = [lesson.state, lesson.guessAnswer ? "guessed" : "", lesson.exerciseAnswers.length, lesson.run?.status ?? "", lesson.projectPlan?.files.length ?? 0].join("|");
+    if (next !== key) {
+      key = next;
+      try {
+        code = await api(`/api/learn/lessons/${id}/code`);
+      } catch (error) {
+        code = { error: error.message };
+      }
+    }
+    draw();
+  }
+
+  const bar = (left, note) => h("div", { class: "wb-code-bar" }, left, h("span", { class: "wb-code-note" }, note));
+  const tabButton = (value, label, title) =>
+    h("button", { type: "button", class: `wb-tab${tab === value ? " on" : ""}`, "aria-pressed": String(tab === value), title, onclick: () => { tab = value; draw(); } }, label);
+  const words = (...text) => h("div", { class: "wb-code-words", dir: "rtl", lang: "ar" }, ...text);
+
+  function filesBody() {
+    const inPlan = new Set(code.inPlan ?? []);
+    const all = code.files ?? [];
+    // Files the plan names that are not there yet: new files the crew may make, such as a new test.
+    const fresh = (code.allowed ?? []).filter((f) => !f.includes("*") && !f.endsWith("/") && !all.includes(f));
+    const others = all.filter((f) => !inPlan.has(f));
+    const shown = others.slice(0, Math.max(0, FILES_SHOWN - inPlan.size));
+    const row = (path, kind) => {
+      const cut = path.lastIndexOf("/");
+      return h("div", { class: `wb-file ${kind}` },
+        h("span", { class: "wb-dir" }, cut >= 0 ? path.slice(0, cut + 1) : ""),
+        h("span", { class: "wb-name" }, path.slice(cut + 1)),
+        kind !== "plain" && h("span", { class: "wb-tag" }, kind === "new" ? "new · in the plan" : "in the plan"));
+    };
+    return h("div", { class: "wb-code-body files" },
+      [...inPlan].sort().map((f) => row(f, "plan")),
+      fresh.map((f) => row(f, "new")),
+      shown.map((f) => row(f, "plain")),
+      others.length > shown.length && h("div", { class: "wb-file more" }, `… and ${plural(others.length - shown.length, "more file")}`));
+  }
+
+  function diffBody(diff) {
+    return h("div", { class: "wb-code-body lines" }, diffRows(diff).map((r) => r.kind === "hunk"
+      ? h("div", { class: "wb-line hunk" }, h("span", { class: "wb-num" }), h("span", { class: "wb-mark" }), h("span", { class: "wb-text" }, r.text))
+      : h("div", { class: `wb-line ${r.kind}${r.text.includes(HIDDEN_MARK) ? " hidden-line" : ""}` },
+        h("span", { class: "wb-num" }, r.num),
+        h("span", { class: "wb-mark" }, r.kind === "add" ? "+" : r.kind === "del" ? "−" : ""),
+        h("span", { class: "wb-text" }, r.text))));
+  }
+
+  function summaryBody(changed) {
+    return h("div", { class: "wb-code-body summary" },
+      h("span", { class: "sheet-k" }, `${last.state === "done" ? "The change you approved" : "The change so far"} · ${plural(changed.length, "file")}`),
+      changed.map((c) => {
+        const rows = diffRows(c.diff);
+        return h("button", { type: "button", class: "wb-sum-row", onclick: () => { tab = c.file; draw(); } },
+          h("span", { class: "wb-sum-path" }, c.file),
+          h("span", { class: "add" }, `+${rows.filter((r) => r.kind === "add").length}`),
+          h("span", { class: "del" }, `−${rows.filter((r) => r.kind === "del").length}`));
+      }),
+      words(last.project ? "ما انرفع شي لمشروعك: التعديل عاش في نسخة منفصلة، ومجلدك ما تغيّر." : "التعديل عاش في نسخة التدريب، وما لمس شي غيرها."));
+  }
+
+  function draw() {
+    const lesson = last;
+    const guessed = lesson.guessAnswer !== undefined;
+    const final = LEARN_FINAL.includes(lesson.state);
+    const where = lesson.project ? `${lesson.project.name} · ${lesson.project.branch} · ${lesson.project.commit.slice(0, 7)}` : "practice · the restaurant";
+    if (!code) return fill(el, bar(h("span", { class: "wb-code-title" }, "Your code"), ""), words("نجيب الملفات…"));
+    if (code.error) return fill(el, bar(h("span", { class: "wb-code-title" }, "Your code"), where), words(code.error));
+    const changed = code.changed ?? [];
+    if (changed.length > 0) {
+      // Which tab: the learner's pick while the lesson stays where it was; else the new test on "your turn" (its line
+      // hidden) and on the understanding question (complete), the summary once the lesson has ended, the first file
+      // otherwise.
+      if (tabFor !== lesson.state || (tab !== "summary" && !changed.some((c) => c.file === tab))) {
+        tabFor = lesson.state;
+        const test = changed.find((c) => c.diff.includes(HIDDEN_MARK)) ?? changed.find((c) => /(^|[/._-])(test|tests|spec)([/._-]|$)/i.test(c.file)) ?? changed[0];
+        tab = lesson.state === "your-turn" || lesson.state === "checking" ? test.file : final ? "summary" : changed[0].file;
+      }
+      const tabs = [...changed.map((c) => tabButton(c.file, c.file.slice(c.file.lastIndexOf("/") + 1), c.file)), tabButton("summary", "Summary", "The whole change")];
+      const open = changed.find((c) => c.file === tab);
+      return fill(el, bar(h("div", { class: "wb-tabs", role: "group", "aria-label": "Changed files" }, tabs), open ? open.file : where), open ? diffBody(open.diff) : summaryBody(changed));
+    }
+    if (!guessed && ["planned", "guessing", "watching"].includes(lesson.state)) {
+      return fill(el, bar(h("span", { class: "wb-code-title" }, "The crew's work"), "locked"),
+        words(icon("ui-lock", { size: 40, tone: "light", stamp: false }), h("strong", {}, "شغل الفريق يظهر هنا بعد ما تخمّن"),
+          h("span", {}, lesson.project ? "الفريق يشتغل على نسخة منفصلة من مشروعك. القفل في الخادم، مو بس في الصفحة." : "الفريق يشتغل على نسخة التدريب. القفل في الخادم، مو بس في الصفحة.")));
+    }
+    if (guessed && !final) return fill(el, bar(h("span", { class: "wb-code-title" }, "The crew's work"), where), words(h("strong", {}, "الفريق يكتب التعديل"), h("span", {}, "يظهر هنا ملف ملف لما يخلص.")));
+    if (guessed && final) return fill(el, bar(h("span", { class: "wb-code-title" }, "The crew's work"), where), words("ما فيه تعديل نعرضه: الدرس وقف قبل ما يخلص الفريق."));
+    return fill(el, bar(h("span", { class: "wb-code-title" }, `Files · ${(code.files ?? []).length}`), where), filesBody());
+  }
+
+  return { el, update };
+}
+
 async function learnStartView() {
   const known = learnerName.get();
-  const [{ bugs, capUsd }, mine, progress] = await Promise.all([
+  const [{ bugs, capUsd }, projectList, mine, progress] = await Promise.all([
     api("/api/learn/bugs"),
+    api("/api/learn/projects"),
     known ? api(`/api/learn/lessons?learner=${encodeURIComponent(known)}`) : { lessons: [] },
     known ? api(`/api/learn/progress?learner=${encodeURIComponent(known)}`) : undefined,
   ]);
+  const projects = projectList.projects ?? [];
   // A learner who has moved up starts at their level; they can still pick the other one.
   let level = progress?.level ?? "beginner";
   let bugId = bugs[0]?.id;
+  let source = "practice";
   const status = h("div", { role: "status" });
   const name = h("input", { id: "learn-name", autocomplete: "name", maxlength: "60", value: learnerName.get(), placeholder: "مثلًا: سالم" });
+  const sources = h("div", { class: "learn-options two" });
   const levels = h("div", { class: "learn-options" });
   const lessons = h("div", { class: "learn-options" });
-  const drawChoices = () => {
-    fill(levels, [["beginner", "أول مرة أشوف كود", "نشرح لك كل شي من الصفر"], ["junior", "أعرف الأساسيات", "نركّز على الشغل الاحترافي مع الذكاء الاصطناعي"]].map(([key, title, sub]) =>
-      h("button", { type: "button", class: `learn-option${level === key ? " picked" : ""}`, "aria-pressed": String(level === key), onclick: () => { level = key; drawChoices(); } },
-        h("strong", {}, title), h("span", { class: "small muted" }, sub))));
-    fill(lessons, bugs.map((b) =>
-      h("button", { type: "button", class: `learn-option${bugId === b.id ? " picked" : ""}`, "aria-pressed": String(bugId === b.id), onclick: () => { bugId = b.id; drawChoices(); } },
-        h("strong", {}, b.title), h("span", { class: "small muted" }, `الصعوبة ${"●".repeat(b.difficulty)}${"○".repeat(3 - b.difficulty)}`))));
-  };
-  drawChoices();
+  const project = h("select", { id: "learn-project" }, projects.map((p) => h("option", { value: p.name }, p.name)));
+  const branch = h("select", { id: "learn-branch", dir: "ltr" });
+  const ticket = h("textarea", { id: "learn-ticket", rows: "5", maxlength: "4000", dir: "auto", placeholder: "مثلًا: التسجيل مفتوح لفعالية خلصت. المفروض يتقفل بعد تاريخ الفعالية." });
+  const drawBranches = () => fill(branch, (projects.find((p) => p.name === project.value)?.branches ?? []).map((b) => h("option", { value: b }, b)));
+  project.addEventListener("change", drawBranches);
+  drawBranches();
+  const practicePart = h("div", { class: "field" }, h("span", { class: "label" }, "اختر الدرس"), lessons);
+  const projectPart = h("div", { class: "learn-project-part" },
+    projects.length === 0
+      ? h("div", { class: "notice" }, "ما فيه مشاريع بعد. أضف مشروعك من صفحة ", h("a", { href: "#/projects" }, "Projects"), " أول، وبعدين ارجع هنا.")
+      : [h("div", { class: "row learn-pick" },
+        h("div", { class: "field" }, h("label", { for: "learn-project" }, "المشروع"), project),
+        h("div", { class: "field" }, h("label", { for: "learn-branch" }, "الفرع"), branch)),
+      h("div", { class: "field" }, h("label", { for: "learn-ticket" }, "المهمة، بكلامك"), ticket,
+        h("span", { class: "small muted" }, "اكتب إيش يصير، لمين، ومتى. الفريق يكتب منها خطة تراجعها قبل ما يبدأ أي شغل، ولا شي ينكتب في مجلد مشروعك."))]);
+  const cap = h("span", { class: "small muted" });
   const go = h("button", {
     type: "button",
     class: "btn primary big",
     onclick: async () => {
       go.disabled = true;
-      fill(status, h("div", { class: "notice" }, "المعلّم يجهّز الدرس، والفريق يبدأ الشغل…"));
+      fill(status, h("div", { class: "notice" }, source === "project" ? "الفريق يقرأ مشروعك ويكتب الخطة…" : "المعلّم يجهّز الدرس، والفريق يبدأ الشغل…"));
       try {
         learnerName.set(name.value.trim());
-        const lesson = await api("/api/learn/lessons", { learner: name.value, level, bugId });
+        const body = source === "project"
+          ? { learner: name.value, level, project: project.value, branch: branch.value, ticket: ticket.value }
+          : { learner: name.value, level, bugId };
+        const lesson = await api("/api/learn/lessons", body);
         location.hash = `#/learn/${lesson.id}`;
       } catch (error) {
         go.disabled = false;
@@ -2802,14 +3038,32 @@ async function learnStartView() {
       }
     },
   }, "ابدأ الدرس");
+  const drawChoices = () => {
+    fill(sources, [["practice", "موقع المطعم للتدريب", "مشكلة جاهزة في موقع صغير"], ["project", "مشروعك", "مهمة حقيقية في مشروع من صفحة Projects"]].map(([key, title, sub]) =>
+      h("button", { type: "button", class: `learn-option${source === key ? " picked" : ""}`, "aria-pressed": String(source === key), onclick: () => { source = key; drawChoices(); } },
+        h("strong", {}, title), h("span", { class: "small muted" }, sub))));
+    fill(levels, [["beginner", "أول مرة أشوف كود", "نشرح لك كل شي من الصفر"], ["junior", "أعرف الأساسيات", "نركّز على الشغل الاحترافي مع الذكاء الاصطناعي"]].map(([key, title, sub]) =>
+      h("button", { type: "button", class: `learn-option${level === key ? " picked" : ""}`, "aria-pressed": String(level === key), onclick: () => { level = key; drawChoices(); } },
+        h("strong", {}, title), h("span", { class: "small muted" }, sub))));
+    fill(lessons, bugs.map((b) =>
+      h("button", { type: "button", class: `learn-option${bugId === b.id ? " picked" : ""}`, "aria-pressed": String(bugId === b.id), onclick: () => { bugId = b.id; drawChoices(); } },
+        h("strong", {}, b.title), h("span", { class: "small muted" }, `الصعوبة ${"●".repeat(b.difficulty)}${"○".repeat(3 - b.difficulty)}`))));
+    practicePart.hidden = source !== "practice";
+    projectPart.hidden = source !== "project";
+    go.disabled = source === "project" && projects.length === 0;
+    fill(cap, "حد الدرس ", usd(source === "project" ? projectList.capUsd : capUsd));
+  };
+  drawChoices();
   return [learnPage(
     h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "تعلّم وأنت تشتغل")),
-    h("p", { class: "learn-lede" }, "تشاهد فريق Your Agentors يصلّح مشكلة حقيقية في موقع مطعم، والمعلّم يشرح لك كل خطوة. تخمّن قبل ما ينكشف الحل، وتسوّي جزء بنفسك، وما توافق إلا وأنت فاهم."),
+    h("p", { class: "learn-lede" }, "تشاهد فريق Your Agentors يصلّح مشكلة حقيقية، والمعلّم يشرح لك كل خطوة. تخمّن قبل ما ينكشف الحل، وتسوّي جزء بنفسك، وما توافق إلا وأنت فاهم. تقدر تتعلّم على موقع المطعم للتدريب، أو على مشروعك أنت."),
     h("section", { class: "sheet", "aria-label": "ابدأ درس" },
       h("div", { class: "field" }, h("label", { for: "learn-name" }, "اسمك"), name),
+      h("div", { class: "field" }, h("span", { class: "label" }, "على إيش تتعلّم؟"), sources),
       h("div", { class: "field" }, h("span", { class: "label" }, "كم تعرف عن البرمجة؟"), levels),
-      h("div", { class: "field" }, h("span", { class: "label" }, "اختر الدرس"), lessons),
-      h("div", { class: "row" }, go, h("span", { class: "small muted" }, `حد الدرس ${money(capUsd)}`)),
+      practicePart,
+      projectPart,
+      h("div", { class: "row" }, go, cap),
       status),
     mine.lessons.length > 0 && h("section", { class: "sheet", "aria-label": "دروسك" },
       h("h2", { class: "sheet-k" }, "دروسك"),
@@ -2818,18 +3072,25 @@ async function learnStartView() {
   )];
 }
 
-/** One lesson's page. It redraws itself as the lesson moves, until it has ended or the learner leaves. */
+/** One lesson's workbench: the top bar, the lesson (Arabic) and the code panel. Redrawn as the lesson moves. */
 async function learnLessonView(id) {
   const here = location.hash;
   const body = h("div", { class: "learn-body" });
   const status = h("div", { role: "status" });
+  const meta = h("div", { class: "wb-meta" });
+  const crew = h("div", { class: "wb-crew-slot" });
+  const code = workbenchCode(id);
   let lesson = await api(`/api/learn/lessons/${id}`);
+  // The plan's open questions, answered on this page before its OK; and whether the "change the task" form is open.
+  let planAnswers = [];
+  let changing = false;
 
-  async function send(kind, picked) {
+  async function send(kind, payload = {}) {
     try {
-      lesson = await api(`/api/learn/lessons/${id}/${kind}`, kind === "approve" ? {} : { picked });
+      lesson = await api(`/api/learn/lessons/${id}/${kind}`, payload);
       fill(status);
       draw();
+      poll();
     } catch (error) {
       fill(status, failure(error));
     }
@@ -2842,29 +3103,74 @@ async function learnLessonView(id) {
     return last?.picked === i ? "picked" : "";
   };
 
+  /** The task as the learner wrote it, and a form to write a new one (part C2). */
+  function taskForm(title, button) {
+    const text = h("textarea", { id: "learn-new-ticket", rows: "5", maxlength: "4000", dir: "auto" }, lesson.project?.ticket ?? "");
+    const send_ = h("button", { type: "button", class: "btn primary", onclick: () => { send_.disabled = true; changing = false; send("change-task", { ticket: text.value }); } }, button);
+    return h("section", { class: "sheet", "aria-label": title },
+      h("h2", { class: "sheet-k" }, title),
+      h("div", { class: "field" }, h("label", { for: "learn-new-ticket" }, "المهمة، بكلامك"), text,
+        h("span", { class: "small muted" }, "اكتب إيش يصير، لمين، ومتى. الفريق يكتب منها خطة جديدة تراجعها.")),
+      h("div", { class: "row" }, send_, lesson.state === "plan-to-check" && h("button", { type: "button", class: "btn", onclick: () => { changing = false; draw(); } }, "خلّها مثل ما هي")));
+  }
+
+  /** The plan, in simple words, to check before the crew starts (part C3). */
+  function planSheet() {
+    const p = lesson.projectPlan;
+    if (planAnswers.length !== p.decisions.length) planAnswers = p.decisions.map(() => undefined);
+    const answered = planAnswers.every((a) => a !== undefined);
+    const list = (items, code = false) => h("ul", { class: `learn-plan-list${code ? " files" : ""}` }, items.map((item) => h("li", code ? { dir: "ltr" } : { dir: "auto" }, item)));
+    return h("section", { class: "sheet learn-plan", "aria-label": "الخطة" },
+      h("h2", { class: "sheet-k" }, "راجع الخطة قبل ما يبدأ الفريق"),
+      h("blockquote", { class: "learn-ticket", dir: "auto" }, lesson.project.ticket),
+      h("div", { class: "learn-plan-part" }, h("h3", {}, "الهدف"), h("p", { dir: "auto" }, p.goal)),
+      h("div", { class: "learn-plan-part" }, h("h3", {}, "الملفات اللي يقدر الفريق يغيّرها"), list(p.files, true),
+        h("p", { class: "small muted" }, "الملفات هذي ملوّنة بالذهبي في الكود جنبك. الفريق ما يقدر يلمس غيرها.")),
+      p.checks.length > 0 && h("div", { class: "learn-plan-part" }, h("h3", {}, "كيف نعرف إنه خلص"), list(p.checks)),
+      p.forYou.length > 0 && h("div", { class: "learn-plan-part" }, h("h3", {}, "تتأكد منه بنفسك"), list(p.forYou)),
+      p.notes && h("div", { class: "learn-plan-part" }, h("h3", {}, "ملاحظات كاتب الخطة"), h("p", { dir: "auto" }, p.notes)),
+      p.removed.length > 0 && h("div", { class: "learn-plan-part" }, h("h3", {}, "شلناه من الخطة"),
+        h("ul", { class: "learn-plan-list" }, p.removed.map((r) => h("li", { dir: "auto" }, ltr(r.entry), ": ", r.reason)))),
+      p.decisions.map((d, i) => h("div", { class: "learn-plan-part" },
+        h("h3", { dir: "auto" }, d.question),
+        learnOptions(d.options, (k) => { planAnswers[i] = d.options[k]; draw(); }, (k) => (planAnswers[i] === d.options[k] ? "picked" : "")))),
+      h("p", { class: "small muted" }, "حد الدرس ", usd(lesson.capUsd), "، صرفنا منه ", usd(lesson.spentUsd), " على الخطة. ما يبدأ أي شغل قبل ما توافق."),
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "btn primary big", disabled: !answered, onclick: () => send("plan-ok", { answers: planAnswers }) }, answered ? "موافق، ابدأ" : "جاوب الأسئلة فوق أول"),
+        h("button", { type: "button", class: "btn", onclick: () => { changing = true; draw(); } }, "غيّر المهمة")));
+  }
+
   function stepsBlock() {
     if (lesson.steps.length === 0) return false;
     return h("section", { class: "sheet", "aria-label": "شغل الفريق" },
       h("h2", { class: "sheet-k" }, "شغل الفريق"),
       h("ol", { class: "learn-steps" }, lesson.steps.map((s) => s.stage
         ? h("li", { class: "learn-stage" },
-          h("strong", { dir: "ltr" }, s.text),
+          h("strong", {}, stepWords(s.text)),
           s.explanation ? h("p", {}, s.explanation) : h("p", { class: "small muted" }, "المعلّم يكتب الشرح…"),
           s.moment && h("div", { class: "learn-moment" }, h("strong", {}, "لحظة تعلّم"), h("p", {}, s.moment.text)))
-        : h("li", { class: "learn-line", dir: "ltr" }, s.text))));
+        : h("li", { class: "learn-line" }, stepWords(s.text)))));
   }
 
-  function draw() {
+  function lessonParts() {
+    const parts = [];
+    if (lesson.project && (lesson.state === "draft" || changing)) return [taskForm(lesson.state === "draft" ? "اكتب المهمة" : "غيّر المهمة", "اكتب الخطة")];
+    if (lesson.state === "writing-plan") {
+      return [h("section", { class: "sheet", "aria-label": "الخطة" },
+        h("h2", { class: "sheet-k" }, "الفريق يكتب الخطة"),
+        h("blockquote", { class: "learn-ticket", dir: "auto" }, lesson.project?.ticket ?? ""),
+        h("p", {}, "كاتب الخطة يقرأ مشروعك ويكتب منها خطة: الهدف، الملفات اللي يقدر الفريق يغيّرها، وكيف نعرف إنه خلص. ما يتغيّر شي قبل ما توافق عليها."),
+        h("div", { class: "bar", "aria-hidden": "true" }, h("i")))];
+    }
+    if (lesson.state === "plan-to-check") return [planSheet()];
     const g = lesson.guess;
-    const parts = [
-      lesson.plan && h("section", { class: "sheet" }, h("h2", { class: "sheet-k" }, "المهمة"), h("p", {}, lesson.plan)),
-    ];
+    if (lesson.plan) parts.push(h("section", { class: "sheet" }, h("h2", { class: "sheet-k" }, "المهمة"), h("p", {}, lesson.plan)));
     if (g) {
       const guessed = lesson.guessAnswer !== undefined;
       parts.push(h("section", { class: "sheet learn-ask", "aria-label": "وقّف وتوقّع" },
         h("h2", { class: "sheet-k" }, "وقّف وتوقّع"),
         h("p", { class: "learn-q" }, g.question),
-        learnOptions(g.options, guessed ? undefined : (i) => send("guess", i), guessed ? (i) => (i === g.correct ? "right" : i === lesson.guessAnswer.picked ? "wrong" : "") : undefined),
+        learnOptions(g.options, guessed ? undefined : (i) => send("guess", { picked: i }), guessed ? (i) => (i === g.correct ? "right" : i === lesson.guessAnswer.picked ? "wrong" : "") : undefined),
         guessed && h("div", { class: `notice ${lesson.guessAnswer.correct ? "good-notice" : ""}` }, lesson.guessAnswer.correct ? "صح! " : "قريب، بس الجواب غير. ", g.why),
         !guessed && lesson.stepsWaiting > 0 && h("p", { class: "small muted" }, `الفريق بدأ الشغل (${lesson.stepsWaiting} خطوة). خطواته تظهر بعد ما تخمّن.`)));
     }
@@ -2874,8 +3180,9 @@ async function learnLessonView(id) {
       const over = e.correct !== undefined;
       parts.push(h("section", { class: "sheet learn-ask", "aria-label": "دورك" },
         h("h2", { class: "sheet-k" }, "دورك: اختر السطر الناقص من الاختبار"),
+        h("p", { class: "small muted" }, "الاختبار كامل في الكود جنبك، والسطر الناقص مظلّل."),
         h("pre", { class: "learn-code", dir: "ltr" }, e.code),
-        learnOptions(e.options, over || lesson.state !== "your-turn" ? undefined : (i) => send("exercise", i), choiceState(e, lesson.exerciseAnswers), true),
+        learnOptions(e.options, over || lesson.state !== "your-turn" ? undefined : (i) => send("exercise", { picked: i }), choiceState(e, lesson.exerciseAnswers), true),
         lesson.exerciseAnswers.length > 0 && h("div", { class: `notice ${lesson.exerciseAnswers.at(-1).correct ? "good-notice" : ""}` },
           lesson.exerciseAnswers.at(-1).correct ? "ممتاز! هذا السطر يتأكد إن المشكلة ما ترجع." : over ? "هذا هو السطر الصحيح، مظلّل فوق." : "مو هذا. فكّر: إيش لازم تكون النتيجة الصحيحة؟ جرّب مرة ثانية.")));
     }
@@ -2885,7 +3192,7 @@ async function learnLessonView(id) {
       parts.push(h("section", { class: "sheet learn-ask", "aria-label": "سؤال الفهم" },
         h("h2", { class: "sheet-k" }, "قبل ما توافق: سؤال الفهم"),
         h("p", { class: "learn-q" }, u.question),
-        learnOptions(u.options, right || lesson.state !== "checking" ? undefined : (i) => send("understand", i), choiceState(u, lesson.understandAnswers)),
+        learnOptions(u.options, right || lesson.state !== "checking" ? undefined : (i) => send("understand", { picked: i }), choiceState(u, lesson.understandAnswers)),
         lesson.again.map((text) => h("div", { class: "learn-moment" }, h("strong", {}, "المعلّم يشرح ثاني"), h("p", {}, text))),
         right && h("div", { class: "notice good-notice" }, "صح. ", u.why),
         lesson.state === "checking" && h("button", { type: "button", class: "btn primary big", disabled: !right, onclick: () => send("approve") },
@@ -2897,24 +3204,40 @@ async function learnLessonView(id) {
         h("h2", {}, "تم! وافقت وأنت فاهم كل سطر."),
         lesson.skills.length > 0 && [h("h3", { class: "sheet-k" }, "مهارات أثبتّها في هذا الدرس"),
           h("ul", { class: "learn-skills" }, lesson.skills.map((s) => h("li", {}, s.skill)))],
+        lesson.knownParts?.length > 0 && [h("h3", { class: "sheet-k" }, `أجزاء من ${lesson.project.name} صرت تعرفها`),
+          h("ul", { class: "learn-skills parts" }, lesson.knownParts.map((k) => h("li", {}, ltr(k.folder), h("span", { class: "small muted" }, k.lessons === 1 ? " · درس واحد" : ` · ${k.lessons} دروس`))))],
         h("p", { class: "small muted" }, p.level === "junior"
           ? "مستواك الحين: مبرمج مبتدئ. الشرح بيركّز على «ليش» والشغل الاحترافي."
           : `مستواك: مبتدئ. ${p.toNext === 1 ? "درس واحد كمان" : `${p.toNext} دروس كمان`} تفهمها من أول أو ثاني محاولة، وتنتقل للمستوى الثاني.`),
         h("a", { class: "btn primary", href: "#/learn" }, "درس جديد")));
     }
     if (lesson.state === "stopped" || lesson.state === "not-ready") parts.push(h("div", { class: "notice bad", role: "alert" }, lesson.stopReason ?? "وقف الدرس."), h("a", { class: "btn", href: "#/learn" }, "ارجع للدروس"));
-    fill(body, parts);
-    fill(meta, `${LEARN_STATES[lesson.state] ?? lesson.state} · ${money(lesson.spentUsd)} من ${money(lesson.capUsd)}`);
+    return parts;
   }
 
-  const meta = h("span", { class: "kicker" });
+  function draw() {
+    fill(body, lessonParts());
+    const stopped = lesson.state === "stopped" || lesson.state === "not-ready";
+    fill(meta,
+      ltr(lesson.project ? `${lesson.project.name} · ${lesson.project.branch} · ${lesson.project.commit.slice(0, 7)}` : "practice · the restaurant"),
+      h("span", { class: `wb-state${stopped ? " bad" : ""}` }, LEARN_STATES[lesson.state] ?? lesson.state),
+      h("span", {}, usd(lesson.spentUsd), " من ", usd(lesson.capUsd)));
+    fill(crew, crewStrip(lesson));
+    code.update(lesson);
+  }
+
   draw();
-  // While the crew works, the page asks again every two seconds; it stops when the lesson ends or the learner leaves.
-  const waiting = () => !LEARN_FINAL.includes(lesson.state) && (lesson.state === "guessing" || lesson.state === "watching" || lesson.steps.some((s) => s.stage && !s.explanation));
-  (async function poll() {
+  // While the crew or the teacher works, the page asks again every two seconds; it stops when the lesson waits on the
+  // learner, has ended, or the learner leaves.
+  const waiting = () => !LEARN_FINAL.includes(lesson.state) &&
+    (["writing-plan", "planned", "guessing", "watching"].includes(lesson.state) || lesson.steps.some((s) => s.stage && !s.explanation));
+  let polling = false;
+  async function poll() {
+    if (polling) return;
+    polling = true;
     while (location.hash === here && waiting()) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
-      if (location.hash !== here) return;
+      if (location.hash !== here) break;
       try {
         lesson = await api(`/api/learn/lessons/${id}`);
         draw();
@@ -2922,8 +3245,16 @@ async function learnLessonView(id) {
         // A missed answer is tried again on the next round.
       }
     }
-  })();
-  return [learnPage(h("div", { class: "page-head" }, h("div", {}, h("h1", { class: "page-title" }, lesson.bug.title), meta), h("a", { class: "btn", href: "#/learn" }, "الدروس")), status, body)];
+    polling = false;
+  }
+  poll();
+  return [learnPage(
+    h("div", { class: "wb-top" },
+      h("div", { class: "wb-head" }, h("h1", { class: "page-title wb-title", dir: "auto" }, lesson.bug.title), meta),
+      crew,
+      h("a", { class: "btn", href: "#/learn" }, "الدروس")),
+    status,
+    h("div", { class: "wb" }, h("div", { class: "wb-lesson" }, body), code.el))];
 }
 
 /**

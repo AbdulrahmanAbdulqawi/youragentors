@@ -11,6 +11,7 @@ import { createLearnApi, type LessonView } from "./learn-api.ts";
 import { answerGuess, newLesson, planned, runStarted } from "./lesson.ts";
 import type { ImplementArgs, WritePlanArgs } from "./lesson-run.ts";
 import { loadPracticeBugs, readFix } from "./practice.ts";
+import { HIDDEN_LINE } from "./teacher.ts";
 
 const dir = mkdtempSync(path.join(tmpdir(), "devcrew-learn-api-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -239,6 +240,7 @@ test("a project lesson end to end: no crew work before the OK, no change before 
   const before = await call("GET", `/api/learn/lessons/${id}/code`);
   assert.deepEqual([...(before.files as string[])].sort(), ["README.md", "src/checkout.js"]);
   assert.deepEqual(before.allowed, ["src/checkout.js", "test/checkout.test.js"]);
+  assert.deepEqual(before.inPlan, ["src/checkout.js"], "the files at the base the plan lets the crew change");
   assert.equal(before.changed, undefined);
   assert.equal(runs.length, 0, "no implement run before the OK");
 
@@ -279,7 +281,37 @@ test("a project lesson end to end: no crew work before the OK, no change before 
   await call("POST", `/api/learn/lessons/${id}/understand`, { picked: checking.understand!.options.indexOf("الزر") });
   await refused(call("POST", `/api/learn/lessons/${id}/approve`), 409, /understanding question correctly/);
   await call("POST", `/api/learn/lessons/${id}/understand`, { picked: checking.understand!.options.indexOf("صار يحسب المجموع") });
-  assert.equal((await call("POST", `/api/learn/lessons/${id}/approve`)).state, "done");
+  const done = await call("POST", `/api/learn/lessons/${id}/approve`);
+  assert.equal(done.state, "done");
+  assert.deepEqual(done.knownParts, [{ folder: "src", lessons: 1 }, { folder: "test", lessons: 1 }], "the parts of the project met in approved lessons");
+});
+
+test("while the exercise is open, the code panel shows its hidden line as the marker, in the diff and the file; after it, the line", async () => {
+  const { call, settled } = shopApi();
+  const { id } = await call("POST", "/api/learn/lessons", startShop);
+  await settled(id, ["writing-plan"]);
+  await call("POST", `/api/learn/lessons/${id}/plan-ok`, {});
+  await call("POST", `/api/learn/lessons/${id}/guess`, { picked: 0 });
+  const turn = await settled(id, ["guessing", "watching"]);
+  assert.equal(turn.state, "your-turn");
+  const answer = "assert.equal(total(), 100);";
+  const testDiff = async () => ((await call("GET", `/api/learn/lessons/${id}/code`)).changed as { file: string; diff: string }[]).find((c) => c.file === "test/checkout.test.js")!.diff;
+  const testAfter = async () => (await call("GET", `/api/learn/lessons/${id}/code?file=test/checkout.test.js`)).after as string;
+
+  assert.ok(!(await testDiff()).includes(answer), "the diff does not give the answer away");
+  assert.match(await testDiff(), new RegExp(`^\\+ {2}${HIDDEN_LINE.replace(/[?*/]/g, "\\$&")}$`, "m"), "the marker, with its mark and indent");
+  assert.ok(!(await testAfter()).includes(answer), "the file does not give the answer away");
+  assert.ok((await testAfter()).includes(`  ${HIDDEN_LINE}`));
+  // The fix's own file is shown as it is: only the exercise's line is hidden.
+  assert.equal((await call("GET", `/api/learn/lessons/${id}/code?file=src/checkout.js`)).after, NEW_CHECKOUT);
+
+  // One wrong answer: still open, still hidden. The second ends the exercise, and the line is shown.
+  const wrong = turn.exercise!.options.findIndex((o) => o !== answer);
+  await call("POST", `/api/learn/lessons/${id}/exercise`, { picked: wrong });
+  assert.ok(!(await testAfter()).includes(answer));
+  await call("POST", `/api/learn/lessons/${id}/exercise`, { picked: wrong });
+  assert.ok((await testDiff()).includes(`+  ${answer}`));
+  assert.equal(await testAfter(), NEW_TEST);
 });
 
 test("changing a project lesson's task: an empty one refused, a new one drafted into a new plan, or back to draft", async () => {

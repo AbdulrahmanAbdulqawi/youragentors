@@ -56,7 +56,7 @@ import { fetchPrBranch, PrBranchError, type PrBranchOptions, repoForBase, sameTr
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
 import { JOBS_DIR, loadJobs, saveJob } from "./job-store.ts";
 import { createLearnApi, LearnError } from "./learn-api.ts";
-import type { ImplementArgs, ImplementRun } from "./lesson-run.ts";
+import type { ImplementArgs, ImplementRun, WritePlanArgs, WrittenPlan } from "./lesson-run.ts";
 import { estimates, type JobStep, loadStepHistory, median, plannedSteps, type Progress, progressOf, recordStepTimes, STEP_LABELS } from "./progress.ts";
 import type { ReviewTracer } from "./trace.ts";
 
@@ -96,6 +96,8 @@ export interface WebDeps {
   practiceCopies?: string;
   /** How a lesson's implement run is made; the real pipeline unless a test gives a fake. */
   lessonImplement?: (args: ImplementArgs) => Promise<ImplementRun>;
+  /** How a project lesson's plan is drafted (Mentor v2); the real spec writer unless a test gives a fake. */
+  lessonWritePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
 }
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
@@ -1588,6 +1590,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       ...(deps.lessonsDir ? { lessonsDir: deps.lessonsDir } : {}),
       ...(deps.practiceCopies ? { practiceCopies: deps.practiceCopies } : {}),
       ...(deps.lessonImplement ? { implement: deps.lessonImplement } : {}),
+      ...(deps.lessonWritePlan ? { writePlan: deps.lessonWritePlan } : {}),
     }).routes,
   );
 
