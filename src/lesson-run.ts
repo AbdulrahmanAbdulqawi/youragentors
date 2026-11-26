@@ -47,7 +47,7 @@ import { checkTicket, type ProjectSource } from "./lesson-source.ts";
 import type { PracticeBug } from "./practice.ts";
 import { DRAFT_KEY, parseSpec, type Spec } from "./spec.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
-import { newTests } from "./teacher-golden.ts";
+import { isTestFile, newTestOf } from "./added-tests.ts";
 import { type Moment, teach, type TeachDeps, type TeachRequest, type TeachResult } from "./teacher.ts";
 
 /** What is kept back from a lesson's money for the teacher; the implement run gets the rest. */
@@ -488,16 +488,20 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
   }
 }
 
-/** The exercise from the test the change added, when there is one and the teacher could make it. */
+/**
+ * The exercise from the test the change added, in whatever language the project is written (src/added-tests.ts), when
+ * there is one and the teacher could make it. A change that added no test has no exercise: the lesson goes straight on
+ * to the understanding question.
+ */
 async function makeExercise(deps: LessonRunDeps, record: LessonRecord, run: ImplementRun, capUsd: number) {
-  for (const [file, text] of run.files ?? []) {
-    if (!/(^|\/)test\/|\.test\.[cm]?js$/.test(file)) continue;
-    const added = newTests((await deps.readBase(record.root!, record.baseCommit!, file)) ?? "", text);
-    if (added === "") continue;
-    const reply = await ask(deps, record, { kind: "exercise", level: record.lesson.level, test: added }, capUsd);
-    return reply.ok ? reply.value : undefined;
+  const changes: { file: string; base: string; fixed: string }[] = [];
+  for (const [file, fixed] of run.files ?? []) {
+    if (isTestFile(file)) changes.push({ file, base: (await deps.readBase(record.root!, record.baseCommit!, file)) ?? "", fixed });
   }
-  return undefined;
+  const test = newTestOf(changes);
+  if (test === "") return undefined;
+  const reply = await ask(deps, record, { kind: "exercise", level: record.lesson.level, test }, capUsd);
+  return reply.ok ? reply.value : undefined;
 }
 
 /** The learner's answer to the guess, the exercise or the understanding question, or their approval. */
