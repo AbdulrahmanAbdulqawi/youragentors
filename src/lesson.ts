@@ -9,10 +9,26 @@
 // The states follow README.md, "Mentor v1 design": draft → planned → guessing → watching → your-turn → checking →
 // done, with two stops, `stopped` (the lesson's money ran out, or it was cut short) and `not-ready` (the implement run
 // ended not ready).
+//
+// A lesson on the learner's own project (Mentor v2, item N3) has two more states before `planned`: `writing-plan`
+// while the crew drafts the plan from the task, and `plan-to-check` until the learner presses OK. A third rule is held
+// here: no planning, so no run, before that OK (`planned` refuses), and `changeTask` goes back to `draft`.
 
 export type Level = "beginner" | "junior";
 
-export const LESSON_STATES = ["draft", "planned", "guessing", "watching", "your-turn", "checking", "done", "stopped", "not-ready"] as const;
+export const LESSON_STATES = [
+  "draft",
+  "writing-plan",
+  "plan-to-check",
+  "planned",
+  "guessing",
+  "watching",
+  "your-turn",
+  "checking",
+  "done",
+  "stopped",
+  "not-ready",
+] as const;
 export type LessonState = (typeof LESSON_STATES)[number];
 
 /** States a lesson never leaves. */
@@ -51,15 +67,37 @@ export interface LessonStep {
   moment?: { concept: string; text: string };
 }
 
+/**
+ * The plan for a lesson on the learner's own project, as they check it before anything runs (Mentor v2): what the
+ * crew will do, the only files it may touch, how we know it is done, and what they should check themselves.
+ */
+export interface ProjectPlan {
+  goal: string;
+  files: string[];
+  /** Each code check's "why", in the spec writer's words. */
+  checks: string[];
+  forYou: string[];
+  /** Questions only the learner can answer before the plan can run, each with its options. */
+  decisions: { question: string; options: string[] }[];
+  /** The spec writer's notes for the person checking the plan. */
+  notes: string;
+  /** Allowed-file entries code took out of the draft (CI, environment, generated files), with why. */
+  removed: { entry: string; reason: string }[];
+}
+
 export interface Lesson {
   id: string;
   /** The name the learner typed (decision L1). Untrusted text. */
   learner: string;
   level: Level;
-  /** The practice bug (practice/lessons.json). */
+  /** The practice bug (practice/lessons.json), or `project:<name>` for a lesson on the learner's own project. */
   bugId: string;
   state: LessonState;
   startedAt: string;
+  /** A project lesson's plan, once the crew has drafted it. */
+  projectPlan?: ProjectPlan;
+  /** When the learner pressed OK on the plan. Until then a project lesson cannot be planned, so nothing runs. */
+  planOkAt?: string;
   /** The teacher's explanation of the task. */
   plan?: string;
   guess?: Choice;
@@ -113,9 +151,37 @@ export function newLesson(id: string, learner: string, level: Level, bugId: stri
   return { id, learner: name, level, bugId, state: "draft", startedAt: at, steps: [], exerciseAnswers: [], understandAnswers: [], again: [] };
 }
 
+/** The crew starts drafting a project lesson's plan from the task. */
+export function writingPlan(lesson: Lesson): Lesson {
+  must(lesson, ["draft"], "write the plan");
+  return { ...lesson, state: "writing-plan" };
+}
+
+/** The plan is drafted: the lesson waits for the learner to check it. */
+export function planWritten(lesson: Lesson, plan: ProjectPlan): Lesson {
+  must(lesson, ["writing-plan"], "show the plan");
+  return { ...lesson, state: "plan-to-check", projectPlan: plan };
+}
+
+/** The learner pressed OK on the plan. Only now may the lesson be planned and its run start. */
+export function okPlan(lesson: Lesson, at: string): Lesson {
+  must(lesson, ["plan-to-check"], "OK the plan");
+  if (lesson.planOkAt) throw new LessonError("Cannot OK the plan: it is already OK'd.");
+  return { ...lesson, planOkAt: at };
+}
+
+/** The learner wants to change the task: back to `draft`, the plan dropped (the task itself is kept by the caller). */
+export function changeTask(lesson: Lesson): Lesson {
+  must(lesson, ["plan-to-check"], "change the task");
+  if (lesson.planOkAt) throw new LessonError("Cannot change the task: the plan is already OK'd and the crew has started.");
+  const { projectPlan: _, ...rest } = lesson;
+  return { ...rest, state: "draft" };
+}
+
 /** The teacher has explained the task and written the guess question, from the spec alone. */
 export function planned(lesson: Lesson, plan: string, guess: Choice): Lesson {
-  must(lesson, ["draft"], "plan the lesson");
+  must(lesson, ["draft", "plan-to-check"], "plan the lesson");
+  if (lesson.state === "plan-to-check" && !lesson.planOkAt) throw new LessonError("Cannot plan the lesson: press OK on the plan first.");
   checkChoice(guess, "guess question");
   return { ...lesson, state: "planned", plan, guess };
 }
@@ -236,6 +302,8 @@ export interface LearnerView {
   level: Level;
   bugId: string;
   state: LessonState;
+  projectPlan?: ProjectPlan;
+  planOkAt?: string;
   plan?: string;
   guess?: ChoiceView;
   guessAnswer?: Answer;
@@ -262,6 +330,8 @@ export function learnerView(lesson: Lesson): LearnerView {
     level: lesson.level,
     bugId: lesson.bugId,
     state: lesson.state,
+    ...(lesson.projectPlan ? { projectPlan: lesson.projectPlan } : {}),
+    ...(lesson.planOkAt ? { planOkAt: lesson.planOkAt } : {}),
     ...(lesson.plan !== undefined ? { plan: lesson.plan } : {}),
     ...(lesson.guess ? { guess: choiceView(lesson.guess, guessed) } : {}),
     ...(lesson.guessAnswer ? { guessAnswer: lesson.guessAnswer } : {}),

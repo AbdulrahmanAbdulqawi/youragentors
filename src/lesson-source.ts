@@ -47,6 +47,14 @@ export const projectsIn =
     return found.rows[0]?.root;
   };
 
+/** The task as the learner typed it, trimmed; a SourceError when it is empty or too long. */
+export function checkTicket(ticket: unknown): string {
+  const text = typeof ticket === "string" ? ticket.trim() : "";
+  if (text === "") throw new SourceError("Write the task first: what happens, to whom, and when.");
+  if (text.length > TICKET_MAX_CHARS) throw new SourceError(`The task is too long (${TICKET_MAX_CHARS} characters at most).`);
+  return text;
+}
+
 /**
  * Checks what the learner picked and typed, and fixes the lesson's base: the commit the branch points to now. Throws a
  * SourceError for an unknown project, a branch that is not there, or an empty or overlong task. Read-only.
@@ -56,9 +64,7 @@ export async function projectSource(findProject: FindProject, input: { project: 
   if (project === "") throw new SourceError("Pick one of your projects.");
   const branch = typeof input.branch === "string" ? input.branch.trim() : "";
   if (!BRANCH.test(branch)) throw new SourceError(`"${branch}" is not a branch name.`);
-  const ticket = typeof input.ticket === "string" ? input.ticket.trim() : "";
-  if (ticket === "") throw new SourceError("Write the task first: what happens, to whom, and when.");
-  if (ticket.length > TICKET_MAX_CHARS) throw new SourceError(`The task is too long (${TICKET_MAX_CHARS} characters at most).`);
+  const ticket = checkTicket(input.ticket);
 
   const folder = await findProject(project);
   if (folder === undefined) throw new SourceError(`There is no project called "${project}" on the Projects page.`);

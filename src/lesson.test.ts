@@ -6,6 +6,7 @@ import {
   answerGuess,
   answerUnderstanding,
   approve,
+  changeTask,
   type Choice,
   type Exercise,
   explainAgain,
@@ -15,11 +16,15 @@ import {
   LessonError,
   learnerView,
   newLesson,
+  okPlan,
   planned,
+  planWritten,
+  type ProjectPlan,
   runNotReady,
   runReady,
   runStarted,
   stop,
+  writingPlan,
 } from "./lesson.ts";
 
 const AT = "2026-11-24T12:00:00.000Z";
@@ -34,10 +39,24 @@ const watching = () => answerGuess(guessing(), 0, AT);
 const yourTurn = () => runReady(watching(), understand, exercise);
 const checking = () => answerExercise(yourTurn(), exercise.correct, AT);
 
+const projectPlan: ProjectPlan = {
+  goal: "Refuse a registration once the event's day is over.",
+  files: ["src/register.js", "test/register.test.js"],
+  checks: ["a test registers for a past event"],
+  forYou: ["The event page still shows the form."],
+  decisions: [],
+  notes: "",
+  removed: [],
+};
+const projectDraft = () => newLesson("0123456789ac", "Salem", "junior", "project:shop", AT);
+const planToCheck = () => planWritten(writingPlan(projectDraft()), projectPlan);
+
 /** A lesson in each state, reached only through the moves. */
 function inEveryState(): Record<Lesson["state"], Lesson> {
   return {
     draft: draft(),
+    "writing-plan": writingPlan(projectDraft()),
+    "plan-to-check": planToCheck(),
     planned: planned(draft(), "نصلّح التاريخ.", guess),
     guessing: guessing(),
     watching: watching(),
@@ -52,6 +71,33 @@ function inEveryState(): Record<Lesson["state"], Lesson> {
 test("a lesson can be reached in every state, each through the moves", () => {
   const lessons = inEveryState();
   for (const state of LESSON_STATES) assert.equal(lessons[state].state, state);
+});
+
+test("a project lesson cannot be planned, so no run can start, before the learner presses OK on the plan", () => {
+  // Every state but the two that may plan refuses it; plan-to-check refuses it until the OK.
+  for (const [state, lesson] of Object.entries(inEveryState())) {
+    if (state === "draft") continue;
+    assert.throws(() => planned(lesson, "نصلّح.", guess), LessonError, `planning must be refused when the lesson is ${state}`);
+  }
+  assert.throws(() => planned(planToCheck(), "نصلّح.", guess), /press OK on the plan first/);
+  assert.throws(() => runStarted(planToCheck()), LessonError);
+  const ok = okPlan(planToCheck(), AT);
+  assert.equal(ok.state, "plan-to-check");
+  assert.equal(ok.planOkAt, AT);
+  assert.throws(() => okPlan(ok, AT), /already OK'd/);
+  assert.equal(planned(ok, "نصلّح.", guess).state, "planned");
+  // The page sees the plan, and whether it is OK'd.
+  assert.deepEqual(learnerView(planToCheck()).projectPlan, projectPlan);
+  assert.equal(learnerView(ok).planOkAt, AT);
+});
+
+test("changing the task goes back to draft without the plan, and only before the OK", () => {
+  const back = changeTask(planToCheck());
+  assert.equal(back.state, "draft");
+  assert.equal(back.projectPlan, undefined);
+  assert.equal(writingPlan(back).state, "writing-plan", "a new plan can be drafted");
+  assert.throws(() => changeTask(okPlan(planToCheck(), AT)), /already OK'd/);
+  assert.throws(() => changeTask(draft()), LessonError);
 });
 
 test("approve is refused in every state but one, and there only after a correct understanding answer", () => {

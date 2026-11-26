@@ -18,27 +18,35 @@ import { checkpointKey, checkpointStore } from "./checkpoint.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { planImplement, runImplement } from "./implement.ts";
+import { readingToolNames, readingTools } from "./implementer.ts";
 import {
   addStep,
   answerExercise,
   answerGuess,
   answerUnderstanding,
   approve,
+  changeTask,
   explainAgain,
   explainStep,
   FINAL_STATES,
   type Lesson,
+  LessonError,
   type Level,
   newLesson,
+  okPlan,
   planned,
+  planWritten,
+  type ProjectPlan,
   runNotReady,
   runReady,
   runStarted,
   stop,
+  writingPlan,
 } from "./lesson.ts";
-import type { ProjectSource } from "./lesson-source.ts";
+import { checkTicket, type ProjectSource } from "./lesson-source.ts";
 import type { PracticeBug } from "./practice.ts";
-import type { Spec } from "./spec.ts";
+import { DRAFT_KEY, parseSpec, type Spec } from "./spec.ts";
+import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { newTests } from "./teacher-golden.ts";
 import { type Moment, teach, type TeachDeps, type TeachRequest, type TeachResult } from "./teacher.ts";
 
@@ -49,12 +57,16 @@ export const TEACHER_RESERVE_USD = 0.25;
 export const PLAN_FALLBACK = "الزبون اشتكى من مشكلة في الموقع. الحين فريق المساعدين بيدوّر على السبب، ويصلّحه، ويتأكد إن الإصلاح يشتغل.";
 
 /**
- * A lesson on the learner's own project (Mentor v2): the project, read in place at its base commit, and the plan (the
- * spec) the crew works from.
+ * A lesson on the learner's own project (Mentor v2): the project, read in place at its base commit, and the plan the
+ * crew works from. The plan is drafted from the task and kept as a draft file, with the "draft" line `parseSpec`
+ * refuses; only the learner's OK, on the server, removes that line and gives the lesson its spec (item N3).
  */
 export interface ProjectLesson {
   source: ProjectSource;
-  spec: Spec;
+  /** The drafted plan's file text, still carrying its "draft" line. */
+  draft?: string;
+  /** The plan as the crew may run it: set only by the learner's OK. */
+  spec?: Spec;
 }
 
 /** A lesson as it is kept: the lesson, its money, and the code it works on. */
@@ -72,9 +84,12 @@ export interface LessonRecord {
 /** The practice-bug id a project lesson carries, so the lesson's id field always names where it came from. */
 export const projectBugId = (project: string): string => `project:${project}`;
 
-/** The spec a lesson works from: its practice bug's, or its project's plan. */
+/** The spec a lesson works from: its practice bug's, or its project's plan once the learner has OK'd it. */
 function specOf(deps: LessonRunDeps, record: LessonRecord): Spec {
-  if (record.project) return record.project.spec;
+  if (record.project) {
+    if (!record.project.spec) throw new LessonError("The crew cannot start yet: press OK on the plan first.");
+    return record.project.spec;
+  }
   const bug = deps.bugs.find((b) => b.id === record.lesson.bugId);
   if (!bug) throw new Error(`"${record.lesson.bugId}" is not a practice bug.`);
   return bug.spec;
@@ -111,9 +126,35 @@ export interface ImplementArgs {
   onSpent: (usd: number) => void;
 }
 
+/** What the spec writer gets to draft a project lesson's plan. */
+export interface WritePlanArgs {
+  lessonId: string;
+  project: string;
+  branch: string;
+  root: string;
+  baseCommit: string;
+  /** The task as the learner typed it: untrusted, fenced by the spec writer. */
+  ticket: string;
+  /** The most the plan may cost: what is left of the lesson after the teacher's reserve. */
+  capUsd: number;
+  onActivity?: OnActivity;
+  onSpent: (usd: number) => void;
+}
+
+/** A drafted plan: the checked spec, its draft file text (with the "draft" line), and what it cost. */
+export interface WrittenPlan {
+  spec: Spec;
+  draftText: string;
+  notes: string;
+  removed: { entry: string; reason: string }[];
+  costUsd: number;
+}
+
 export interface LessonRunDeps {
   /** The teacher's model, money and run log. */
   teach: TeachDeps;
+  /** Drafts a project lesson's plan (specWriterForLessons below, or a fake in tests). Practice lessons need none. */
+  writePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
   bugs: readonly PracticeBug[];
   /** Makes the lesson's own copy of the practice project (src/practice.ts). */
   copy: (lessonId: string) => Promise<{ root: string; baseCommit: string }>;
@@ -159,6 +200,46 @@ export function implementWithPipeline(deps: { db: Db; config: Config; callModel:
   };
 }
 
+/**
+ * The spec writer (`implement-spec`), drafting a project lesson's plan from the task at the lesson's base, with the
+ * lesson's money as its cap. Its read-only tools read the project at the base commit, never its working tree.
+ */
+export function specWriterForLessons(deps: { db: Db; config: Config; callModel: CallModel }): (args: WritePlanArgs) => Promise<WrittenPlan> {
+  return async (args) => {
+    // The spec writer's own cap is what the lesson may spend on its plan, never more than the usual cap per run.
+    const capped: Config = { ...deps.config, budget: { ...deps.config.budget, maxUsdPerRun: Math.min(deps.config.budget.maxUsdPerRun, args.capUsd) } };
+    const prepared = await prepareSpecWriter({ db: deps.db, config: capped, toolNames: readingToolNames(false) }, args.ticket, args.root, args.baseCommit);
+    const draft = await writeSpecDraft(
+      {
+        db: deps.db,
+        config: capped,
+        callModel: deps.callModel,
+        tools: readingTools(args.root, args.baseCommit, prepared.boundary),
+        ...(args.onActivity ? { onActivity: args.onActivity } : {}),
+        onSpent: args.onSpent,
+      },
+      args.ticket,
+      prepared,
+      { repoRoot: args.root, base: args.branch, baseCommit: args.baseCommit, project: args.project },
+    );
+    return { spec: draft.spec, draftText: draft.fileText, notes: draft.notes, removed: draft.removed, costUsd: draft.usage.costUsd };
+  };
+}
+
+/** What the learner checks: the plan in its own words, nothing of the draft's machinery. */
+function planView(written: WrittenPlan): ProjectPlan {
+  const { spec } = written;
+  return {
+    goal: spec.goal,
+    files: spec.files,
+    checks: spec.checks.map((c) => c.why),
+    forYou: spec.forYou,
+    decisions: (spec.decisions ?? []).map((d) => ({ question: d.question, options: d.options ?? [] })),
+    notes: written.notes,
+    removed: written.removed,
+  };
+}
+
 /** Applies a move to the record's lesson and saves it. A move that its state refuses throws, and nothing is saved. */
 async function move(deps: LessonRunDeps, record: LessonRecord, change: (lesson: Lesson) => Lesson): Promise<void> {
   record.lesson = change(record.lesson);
@@ -194,12 +275,108 @@ export async function startLesson(
     spentUsd: 0,
     ...("project" in input ? { project: input.project } : {}),
   };
-  const spec = specOf(deps, record);
-  const capUsd = deps.teach.config.budget.maxUsdPerLesson;
+  specOf(deps, record); // A lesson with no spec to work from is refused before anything is saved or spent.
   await deps.save(record);
+  return begin(deps, record);
+}
+
+/**
+ * Starts a lesson on the learner's own project (Mentor v2): the crew drafts the plan from the task, and the lesson
+ * waits in `plan-to-check` for the learner's OK (`okThePlan`). Nothing else runs before it.
+ */
+export async function startProjectLesson(deps: LessonRunDeps, input: { id: string; learner: string; level: Level; source: ProjectSource }): Promise<LessonRecord> {
+  const record: LessonRecord = {
+    lesson: newLesson(input.id, input.learner, input.level, projectBugId(input.source.project), deps.now()),
+    spentUsd: 0,
+    project: { source: input.source },
+  };
+  await deps.save(record);
+  await writeThePlan(deps, record);
+  return record;
+}
+
+/** Drafts the plan from the record's task, under the lesson's money, and shows it; a draft that fails stops the lesson. */
+async function writeThePlan(deps: LessonRunDeps, record: LessonRecord): Promise<void> {
+  const project = record.project;
+  if (!project || !deps.writePlan) throw new Error("Only a lesson on a project, with a spec writer, has a plan to write.");
+  await move(deps, record, writingPlan);
+  // The plan comes out of the same money as the implement run: what is left after the teacher's reserve.
+  const room = deps.teach.config.budget.maxUsdPerLesson - TEACHER_RESERVE_USD - record.spentUsd;
+  if (room <= 0) return stopWith(deps, record, "وقف الدرس: ما بقى من فلوس الدرس ما يكفي لكتابة الخطة.");
+  let spentHere = 0;
   try {
-    const plan = await ask(deps, record, { kind: "plan", level: input.level, ticket: spec.ticket }, capUsd);
-    const guess = await ask(deps, record, { kind: "guess", level: input.level, ticket: spec.ticket, goal: spec.goal, files: spec.files }, capUsd);
+    const { source } = project;
+    const written = await deps.writePlan({
+      lessonId: record.lesson.id,
+      project: source.project,
+      branch: source.branch,
+      root: source.root,
+      baseCommit: source.baseCommit,
+      ticket: source.ticket,
+      capUsd: room,
+      onSpent: (usd) => {
+        record.spentUsd += usd - spentHere;
+        spentHere = usd;
+      },
+    });
+    record.spentUsd += written.costUsd - spentHere;
+    project.draft = written.draftText;
+    delete project.spec;
+    await move(deps, record, (l) => planWritten(l, planView(written)));
+  } catch (error) {
+    if (moneyGone(error)) return stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل ما تنكتب الخطة (${(error as Error).message})`);
+    return stopWith(deps, record, `الفريق ما قدر يكتب خطة لهذي المهمة. اكتب المهمة بشكل أوضح وابدأ درس جديد. (${(error as Error).message})`);
+  }
+}
+
+/**
+ * The learner pressed OK on the plan: the "draft" line is removed here, on the server, the plan's open questions get
+ * the learner's answers (one per question, in order), and only then is the lesson planned and its run started.
+ */
+export async function okThePlan(deps: LessonRunDeps, record: LessonRecord, answers: readonly string[] = []): Promise<{ done: Promise<void> }> {
+  const project = record.project;
+  if (!project?.draft || record.lesson.state !== "plan-to-check") throw new LessonError("Cannot OK the plan: there is no plan waiting to be checked.");
+  const { [DRAFT_KEY]: _, ...plan } = JSON.parse(project.draft) as Record<string, unknown>;
+  const decisions = Array.isArray(plan.decisions) ? (plan.decisions as Record<string, unknown>[]) : [];
+  if (answers.length !== decisions.length) throw new LessonError(`Answer each of the plan's ${decisions.length} question(s) before pressing OK.`);
+  plan.decisions = decisions.map((d, i) => {
+    const answer = String(answers[i] ?? "").trim();
+    if (answer === "" || answer.length > 300) throw new LessonError(`Answer the plan's question ${i + 1} in at most 300 characters.`);
+    return { ...d, answer };
+  });
+  // parseSpec refuses a plan that still has its draft line or an unanswered question: the same rule as `implement`.
+  const spec = parseSpec(plan, "the lesson's plan");
+  await move(deps, record, (l) => okPlan(l, deps.now()));
+  project.spec = spec;
+  // As for a practice lesson: the teacher's plan and guess come back at once, and `done` settles when the run has ended.
+  const started = await begin(deps, record);
+  return { done: started.done };
+}
+
+/**
+ * The learner wants to change the task: the lesson goes back to `draft` with the task kept, so it can be edited. With
+ * a new task, the crew drafts a new plan from it at once.
+ */
+export async function changeTheTask(deps: LessonRunDeps, record: LessonRecord, ticket?: string): Promise<void> {
+  const project = record.project;
+  if (!project) throw new LessonError("Only a lesson on your own project has a task to change.");
+  const newTicket = ticket === undefined ? undefined : checkTicket(ticket);
+  await move(deps, record, changeTask);
+  delete project.draft;
+  delete project.spec;
+  if (newTicket === undefined) return;
+  project.source = { ...project.source, ticket: newTicket };
+  await writeThePlan(deps, record);
+}
+
+/** The teacher's plan and guess, the code found, and the run started: the same for practice and project lessons. */
+async function begin(deps: LessonRunDeps, record: LessonRecord): Promise<{ record: LessonRecord; done: Promise<void> }> {
+  const spec = specOf(deps, record);
+  const level = record.lesson.level;
+  const capUsd = deps.teach.config.budget.maxUsdPerLesson;
+  try {
+    const plan = await ask(deps, record, { kind: "plan", level, ticket: spec.ticket }, capUsd);
+    const guess = await ask(deps, record, { kind: "guess", level, ticket: spec.ticket, goal: spec.goal, files: spec.files }, capUsd);
     if (!guess.ok) {
       await stopWith(deps, record, "المعلّم ما قدر يكتب سؤال التخمين لهذا الدرس. جرّب تبدأ الدرس مرة ثانية.");
       return { record, done: Promise.resolve() };
@@ -224,8 +401,11 @@ export async function startLesson(
  * saved record, and the implement run carries on from its saved step (the same checkpoint key, the same copy).
  */
 export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promise<void> {
-  const spec = specOf(deps, record);
   if (FINAL_STATES.includes(record.lesson.state) || record.lesson.run) return;
+  // Before the plan's OK there is nothing to carry on: the crew never starts on a plan the learner has not checked.
+  if (record.lesson.state === "draft" || record.lesson.state === "plan-to-check") return;
+  if (record.lesson.state === "writing-plan") return stopWith(deps, record, "وقف الدرس: انقطعت كتابة الخطة. ابدأ درس جديد بنفس المهمة.");
+  const spec = specOf(deps, record);
   const capUsd = deps.teach.config.budget.maxUsdPerLesson;
   if (!record.root || !record.baseCommit) {
     const code = await codeOf(deps, record);
