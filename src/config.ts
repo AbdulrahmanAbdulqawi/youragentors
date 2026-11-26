@@ -47,6 +47,8 @@ const schema = z.object({
   DEVCREW_MAX_USD_PER_PLAN: usd("DEVCREW_MAX_USD_PER_PLAN", 8),
   // Mentor v1, decisions L2 and L6: what one lesson of the learning section may spend, its implement run and teacher together.
   DEVCREW_MAX_USD_PER_LESSON: usd("DEVCREW_MAX_USD_PER_LESSON", 1),
+  // Mentor v2, decision N-D3: what one lesson on the learner's own project may spend, its plan, run and teacher together.
+  DEVCREW_MAX_USD_PER_PROJECT_LESSON: usd("DEVCREW_MAX_USD_PER_PROJECT_LESSON", 2),
   DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
     .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
     .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
@@ -149,6 +151,8 @@ export interface Config {
     readonly maxUsdPerPlan: number;
     /** What one lesson of the learning section may spend: its implement run and the teacher together (decision L2). */
     readonly maxUsdPerLesson: number;
+    /** What one lesson on the learner's own project may spend: its plan, implement run and teacher together (N-D3). */
+    readonly maxUsdPerProjectLesson: number;
   };
   readonly databaseUrl: string;
   readonly embedding: {
@@ -255,6 +259,9 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     if (e.DEVCREW_MAX_USD_PER_LESSON > e.DEVCREW_MAX_USD_PER_MONTH) {
       problems.push("DEVCREW_MAX_USD_PER_LESSON cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
     }
+    if (e.DEVCREW_MAX_USD_PER_PROJECT_LESSON > e.DEVCREW_MAX_USD_PER_MONTH) {
+      problems.push("DEVCREW_MAX_USD_PER_PROJECT_LESSON cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
+    }
     // DEVCREW_MAX_USD_PER_IMPLEMENT is not checked against the month: an implement
     // run's allowance is already the smaller of the two (allowanceForRun), and the
     // Settings page, which cannot change this cap, would otherwise refuse a monthly
@@ -293,6 +300,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerImplement: e.DEVCREW_MAX_USD_PER_IMPLEMENT,
       maxUsdPerPlan: e.DEVCREW_MAX_USD_PER_PLAN,
       maxUsdPerLesson: e.DEVCREW_MAX_USD_PER_LESSON,
+      maxUsdPerProjectLesson: e.DEVCREW_MAX_USD_PER_PROJECT_LESSON,
     }),
     databaseUrl: e.DATABASE_URL,
     embedding: Object.freeze({
@@ -417,6 +425,15 @@ export const ADJUSTABLE = [
     min: 0.05,
     max: 10,
     read: (c: Config) => c.budget.maxUsdPerRun,
+  },
+  {
+    key: "DEVCREW_MAX_USD_PER_PROJECT_LESSON",
+    label: "Limit per lesson on your project",
+    help: "The most one lesson on one of your own projects may cost: the crew's plan, the fix and its review, and the teacher together. Real projects have bigger files than the practice restaurant, so their reviews need more room.",
+    unit: "usd",
+    min: 0.5,
+    max: 20,
+    read: (c: Config) => c.budget.maxUsdPerProjectLesson,
   },
   {
     key: "DEVCREW_REVIEW_MIN_CONFIDENCE",

@@ -15,6 +15,7 @@ import {
   changeTheTask,
   type ImplementArgs,
   type ImplementRun,
+  lessonCapUsd,
   type LessonRunDeps,
   okThePlan,
   specWriterForLessons,
@@ -86,8 +87,12 @@ function model(decisions: unknown[] = []) {
 const ready: ImplementRun = { status: "ready", headline: "Ready for you to look at.", reasons: [], patch: "+fixed", review: "No problems found.", costUsd: 0.2 };
 
 /** Lesson deps with the real spec writer on a fake model, and a fake implement run that records each call. */
-function setup(options: { lessonUsd?: string; decisions?: unknown[]; writePlan?: (args: WritePlanArgs) => Promise<WrittenPlan> } = {}) {
-  const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", ...(options.lessonUsd ? { DEVCREW_MAX_USD_PER_LESSON: options.lessonUsd } : {}) });
+function setup(options: { lessonUsd?: string; projectLessonUsd?: string; decisions?: unknown[]; writePlan?: (args: WritePlanArgs) => Promise<WrittenPlan> } = {}) {
+  const config = parseConfig({
+    ANTHROPIC_API_KEY: "sk-ant-test-000000001234",
+    ...(options.lessonUsd ? { DEVCREW_MAX_USD_PER_LESSON: options.lessonUsd } : {}),
+    ...(options.projectLessonUsd ? { DEVCREW_MAX_USD_PER_PROJECT_LESSON: options.projectLessonUsd } : {}),
+  });
   const { answer } = fakeRuns();
   const db = { query: async (sql: string, params?: unknown[]) => (sql.includes("SUM(cost_usd)") ? { rows: [{ spent: 0 }] } : (answer(sql, params) ?? { rows: [], rowCount: 0 })) } as unknown as Db;
   const { callModel, requests } = model(options.decisions);
@@ -139,7 +144,7 @@ test("the spec writer drafts the plan from the fenced task, at the lesson's cost
 
   // The plan's cost is the lesson's, and its cap is what the lesson has left after the teacher's reserve.
   assert.ok(Math.abs(record.spentUsd - 0.05) < 1e-9, `the plan's $0.05 is counted in the lesson: ${record.spentUsd}`);
-  assert.ok(writer.maxUsd! <= config.budget.maxUsdPerLesson - TEACHER_RESERVE_USD + 1e-9, `capped by the lesson: ${writer.maxUsd}`);
+  assert.ok(writer.maxUsd! <= config.budget.maxUsdPerProjectLesson - TEACHER_RESERVE_USD + 1e-9, `capped by the lesson: ${writer.maxUsd}`);
 
   // The draft keeps its "draft" line, which parseSpec refuses: no run can be built from it.
   assert.throws(() => parseSpec(JSON.parse(record.project!.draft!), "the draft"), /still a draft/);
@@ -204,8 +209,24 @@ test("changing the task goes back to draft with the task kept; a new task gets a
   await assert.rejects(changeTheTask(deps, again), /Cannot change the task/);
 });
 
+test("a project lesson plans its spec writer, implement run and review from its own cap, not the practice one", async () => {
+  const { deps, implemented, plans, config } = setup({ lessonUsd: "1", projectLessonUsd: "3" });
+  assert.equal(lessonCapUsd(config, { project: undefined }), 1, "a practice lesson keeps its cap");
+  const record = await start(deps);
+  assert.equal(lessonCapUsd(config, record), 3);
+  assert.ok(Math.abs(plans[0]!.capUsd - (3 - TEACHER_RESERVE_USD)) < 1e-9, `the plan may use the project cap's room: ${plans[0]!.capUsd}`);
+  // Spent when the run starts: the plan ($0.05), then the teacher's plan and guess ($0.01 each).
+  const spentAtRun = record.spentUsd + 0.02;
+  const { done } = await okThePlan(deps, record);
+  await done;
+  // The implement run (the implementer and its review together) gets the project cap less the reserve and what is spent:
+  // far more than the $1.00 practice cap could give it.
+  assert.ok(Math.abs(implemented[0]!.capUsd - (3 - TEACHER_RESERVE_USD - spentAtRun)) < 1e-9, `the run's cap: ${implemented[0]!.capUsd}`);
+  assert.ok(implemented[0]!.capUsd > 1, "more than the whole practice cap");
+});
+
 test("a lesson whose money cannot pay for a plan stops before the spec writer is asked", async () => {
-  const { deps, plans, requests } = setup({ lessonUsd: String(TEACHER_RESERVE_USD) });
+  const { deps, plans, requests } = setup({ projectLessonUsd: String(TEACHER_RESERVE_USD) });
   const record = await start(deps);
   assert.equal(record.lesson.state, "stopped");
   assert.match(record.lesson.stopReason!, /فلوس الدرس/);

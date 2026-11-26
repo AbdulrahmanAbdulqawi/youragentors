@@ -81,6 +81,11 @@ export interface LessonRecord {
   baseCommit?: string;
 }
 
+/** The most a lesson may spend: a lesson on the learner's own project has its own, larger cap (decision N-D3). */
+export function lessonCapUsd(config: Config, record: Pick<LessonRecord, "project">): number {
+  return record.project ? config.budget.maxUsdPerProjectLesson : config.budget.maxUsdPerLesson;
+}
+
 /** The practice-bug id a project lesson carries, so the lesson's id field always names where it came from. */
 export const projectBugId = (project: string): string => `project:${project}`;
 
@@ -301,7 +306,7 @@ async function writeThePlan(deps: LessonRunDeps, record: LessonRecord): Promise<
   if (!project || !deps.writePlan) throw new Error("Only a lesson on a project, with a spec writer, has a plan to write.");
   await move(deps, record, writingPlan);
   // The plan comes out of the same money as the implement run: what is left after the teacher's reserve.
-  const room = deps.teach.config.budget.maxUsdPerLesson - TEACHER_RESERVE_USD - record.spentUsd;
+  const room = lessonCapUsd(deps.teach.config, record) - TEACHER_RESERVE_USD - record.spentUsd;
   if (room <= 0) return stopWith(deps, record, "وقف الدرس: ما بقى من فلوس الدرس ما يكفي لكتابة الخطة.");
   let spentHere = 0;
   try {
@@ -373,7 +378,7 @@ export async function changeTheTask(deps: LessonRunDeps, record: LessonRecord, t
 async function begin(deps: LessonRunDeps, record: LessonRecord): Promise<{ record: LessonRecord; done: Promise<void> }> {
   const spec = specOf(deps, record);
   const level = record.lesson.level;
-  const capUsd = deps.teach.config.budget.maxUsdPerLesson;
+  const capUsd = lessonCapUsd(deps.teach.config, record);
   try {
     const plan = await ask(deps, record, { kind: "plan", level, ticket: spec.ticket }, capUsd);
     const guess = await ask(deps, record, { kind: "guess", level, ticket: spec.ticket, goal: spec.goal, files: spec.files }, capUsd);
@@ -406,7 +411,7 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
   if (record.lesson.state === "draft" || record.lesson.state === "plan-to-check") return;
   if (record.lesson.state === "writing-plan") return stopWith(deps, record, "وقف الدرس: انقطعت كتابة الخطة. ابدأ درس جديد بنفس المهمة.");
   const spec = specOf(deps, record);
-  const capUsd = deps.teach.config.budget.maxUsdPerLesson;
+  const capUsd = lessonCapUsd(deps.teach.config, record);
   if (!record.root || !record.baseCommit) {
     const code = await codeOf(deps, record);
     record.root = code.root;
@@ -523,7 +528,7 @@ export async function answer(
       deps,
       record,
       { kind: "again", level: record.lesson.level, question: question.question, options: question.options, picked: what.picked, correct: question.correct },
-      deps.teach.config.budget.maxUsdPerLesson,
+      lessonCapUsd(deps.teach.config, record),
     );
     if (again.ok) await move(deps, record, (l) => explainAgain(l, again.value.explanation));
   } catch (error) {

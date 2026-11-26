@@ -13,7 +13,7 @@ import type { Db } from "./db.ts";
 import { baseFileReader } from "./edits.ts";
 import { loadJobs, saveJob, type StoredJob } from "./job-store.ts";
 import { FINAL_STATES, type LearnerView, learnerView, LessonError, type Level, stop } from "./lesson.ts";
-import { answer, carryOn, type ImplementArgs, type ImplementRun, implementWithPipeline, type LessonRecord, type LessonRunDeps, startLesson } from "./lesson-run.ts";
+import { answer, carryOn, type ImplementArgs, type ImplementRun, implementWithPipeline, lessonCapUsd, type LessonRecord, type LessonRunDeps, startLesson } from "./lesson-run.ts";
 import { copyPractice, loadPracticeBugs, PRACTICE_COPIES, type PracticeBug, removeOldCopies } from "./practice.ts";
 import { learnerSkills, levelFrom, recordSkills, skillsFromLesson } from "./skills.ts";
 
@@ -127,7 +127,7 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
     return {
       ...learnerView(stored.record.lesson),
       spentUsd: stored.record.spentUsd,
-      capUsd: deps.config().budget.maxUsdPerLesson,
+      capUsd: lessonCapUsd(deps.config(), stored.record),
       bug: { title: bug?.title ?? stored.record.lesson.bugId, difficulty: bug?.difficulty ?? 0 },
       skills: skillsFromLesson(stored.record.lesson).map((s) => ({ skill: s.skill, proofKind: s.proofKind })),
       progress: levelFrom(lessonsOf(stored.record.lesson.learner)),
