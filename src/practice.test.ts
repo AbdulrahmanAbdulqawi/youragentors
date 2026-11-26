@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, mkdir, utimes, writeFile, readdir } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, utimes, writeFile, readdir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -81,7 +81,9 @@ test("a copy is a git repository of its own, and the original is untouched", asy
   const { stdout } = await run("git", ["-C", root, "status", "--porcelain"]);
   assert.equal(stdout, "", "the copy is committed whole");
   const { stdout: top } = await run("git", ["-C", root, "rev-parse", "--show-toplevel"]);
-  assert.equal(path.resolve(top.trim()), path.resolve(root), "the copy is not inside DevCrew's own repository");
+  // Real paths on both sides: on Windows the temp folder can come back in its short form (C:\Users\ABDULR~1\...)
+  // while git prints the long one, and the two name the same folder.
+  assert.equal(await realpath(top.trim()), await realpath(root), "the copy is not inside DevCrew's own repository");
 });
 
 test("a copy is refused for a name that is not a lesson id, and never made twice", async () => {
