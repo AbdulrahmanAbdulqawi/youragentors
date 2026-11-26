@@ -36,6 +36,7 @@ import {
   runStarted,
   stop,
 } from "./lesson.ts";
+import type { ProjectSource } from "./lesson-source.ts";
 import type { PracticeBug } from "./practice.ts";
 import type { Spec } from "./spec.ts";
 import { newTests } from "./teacher-golden.ts";
@@ -47,13 +48,42 @@ export const TEACHER_RESERVE_USD = 0.25;
 /** What the plan says when the teacher could not explain it: the lesson goes on. */
 export const PLAN_FALLBACK = "الزبون اشتكى من مشكلة في الموقع. الحين فريق المساعدين بيدوّر على السبب، ويصلّحه، ويتأكد إن الإصلاح يشتغل.";
 
-/** A lesson as it is kept: the lesson, its money, and where its copy of the practice project is. */
+/**
+ * A lesson on the learner's own project (Mentor v2): the project, read in place at its base commit, and the plan (the
+ * spec) the crew works from.
+ */
+export interface ProjectLesson {
+  source: ProjectSource;
+  spec: Spec;
+}
+
+/** A lesson as it is kept: the lesson, its money, and the code it works on. */
 export interface LessonRecord {
   lesson: Lesson;
   /** What the lesson has spent so far, the implement run and the teacher together. */
   spentUsd: number;
+  /** For a lesson on the learner's own project; a practice lesson has none. */
+  project?: ProjectLesson;
+  /** The repository the lesson reads: its own copy of the restaurant, or the learner's project itself (only read). */
   root?: string;
   baseCommit?: string;
+}
+
+/** The practice-bug id a project lesson carries, so the lesson's id field always names where it came from. */
+export const projectBugId = (project: string): string => `project:${project}`;
+
+/** The spec a lesson works from: its practice bug's, or its project's plan. */
+function specOf(deps: LessonRunDeps, record: LessonRecord): Spec {
+  if (record.project) return record.project.spec;
+  const bug = deps.bugs.find((b) => b.id === record.lesson.bugId);
+  if (!bug) throw new Error(`"${record.lesson.bugId}" is not a practice bug.`);
+  return bug.spec;
+}
+
+/** Where the lesson's code is: the project itself (never copied, never written), or a fresh copy of the restaurant. */
+async function codeOf(deps: LessonRunDeps, record: LessonRecord): Promise<{ root: string; baseCommit: string }> {
+  if (record.project) return { root: record.project.source.root, baseCommit: record.project.source.baseCommit };
+  return deps.copy(record.lesson.id);
 }
 
 /** How an implement run ended, as much of it as a lesson needs. */
@@ -156,16 +186,20 @@ const moneyGone = (error: unknown) => error instanceof BudgetError;
  */
 export async function startLesson(
   deps: LessonRunDeps,
-  input: { id: string; learner: string; level: Level; bugId: string },
+  input: { id: string; learner: string; level: Level } & ({ bugId: string } | { project: ProjectLesson }),
 ): Promise<{ record: LessonRecord; done: Promise<void> }> {
-  const bug = deps.bugs.find((b) => b.id === input.bugId);
-  if (!bug) throw new Error(`"${input.bugId}" is not a practice bug.`);
+  const bugId = "project" in input ? projectBugId(input.project.source.project) : input.bugId;
+  const record: LessonRecord = {
+    lesson: newLesson(input.id, input.learner, input.level, bugId, deps.now()),
+    spentUsd: 0,
+    ...("project" in input ? { project: input.project } : {}),
+  };
+  const spec = specOf(deps, record);
   const capUsd = deps.teach.config.budget.maxUsdPerLesson;
-  const record: LessonRecord = { lesson: newLesson(input.id, input.learner, input.level, input.bugId, deps.now()), spentUsd: 0 };
   await deps.save(record);
   try {
-    const plan = await ask(deps, record, { kind: "plan", level: input.level, ticket: bug.spec.ticket }, capUsd);
-    const guess = await ask(deps, record, { kind: "guess", level: input.level, ticket: bug.spec.ticket, goal: bug.spec.goal, files: bug.spec.files }, capUsd);
+    const plan = await ask(deps, record, { kind: "plan", level: input.level, ticket: spec.ticket }, capUsd);
+    const guess = await ask(deps, record, { kind: "guess", level: input.level, ticket: spec.ticket, goal: spec.goal, files: spec.files }, capUsd);
     if (!guess.ok) {
       await stopWith(deps, record, "المعلّم ما قدر يكتب سؤال التخمين لهذا الدرس. جرّب تبدأ الدرس مرة ثانية.");
       return { record, done: Promise.resolve() };
@@ -176,10 +210,11 @@ export async function startLesson(
     await stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل ما يبدأ (${(error as Error).message})`);
     return { record, done: Promise.resolve() };
   }
-  // The copy is made and the run started before the learner gets the lesson, so their guess is never early.
-  const copy = await deps.copy(record.lesson.id);
-  record.root = copy.root;
-  record.baseCommit = copy.baseCommit;
+  // The code is found (a practice copy made) and the run started before the learner gets the lesson, so their guess
+  // is never early.
+  const code = await codeOf(deps, record);
+  record.root = code.root;
+  record.baseCommit = code.baseCommit;
   await move(deps, record, runStarted);
   return { record, done: carryOn(deps, record) };
 }
@@ -189,14 +224,13 @@ export async function startLesson(
  * saved record, and the implement run carries on from its saved step (the same checkpoint key, the same copy).
  */
 export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promise<void> {
-  const bug = deps.bugs.find((b) => b.id === record.lesson.bugId);
-  if (!bug) throw new Error(`"${record.lesson.bugId}" is not a practice bug.`);
+  const spec = specOf(deps, record);
   if (FINAL_STATES.includes(record.lesson.state) || record.lesson.run) return;
   const capUsd = deps.teach.config.budget.maxUsdPerLesson;
   if (!record.root || !record.baseCommit) {
-    const copy = await deps.copy(record.lesson.id);
-    record.root = copy.root;
-    record.baseCommit = copy.baseCommit;
+    const code = await codeOf(deps, record);
+    record.root = code.root;
+    record.baseCommit = code.baseCommit;
   }
   if (record.lesson.state === "planned") await move(deps, record, runStarted);
 
@@ -233,7 +267,7 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
     lessonId: record.lesson.id,
     root: record.root,
     baseCommit: record.baseCommit,
-    spec: bug.spec,
+    spec,
     capUsd: implementCap,
     onActivity: (line) => {
       if (FINAL_STATES.includes(record.lesson.state)) return;
@@ -263,7 +297,7 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
     const understand = await ask(
       deps,
       record,
-      { kind: "understand", level: record.lesson.level, ticket: bug.spec.ticket, diff: run.patch ?? "", review: run.review ?? "The reviewers found no problems." },
+      { kind: "understand", level: record.lesson.level, ticket: spec.ticket, diff: run.patch ?? "", review: run.review ?? "The reviewers found no problems." },
       capUsd,
     );
     if (!understand.ok) return stopWith(deps, record, "المعلّم ما قدر يكتب سؤال الفهم، فما نقدر نكمّل للموافقة. جرّب الدرس مرة ثانية.");
