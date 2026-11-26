@@ -63,7 +63,7 @@ function inEveryState(): Record<Lesson["state"], Lesson> {
     "your-turn": yourTurn(),
     checking: checking(),
     done: approve(answerUnderstanding(checking(), understand.correct, AT), AT),
-    stopped: stop(watching(), "The lesson's money ran out."),
+    stopped: stop(watching(), "The lesson's money ran out.", "money"),
     "not-ready": runNotReady(watching(), "The tests failed."),
   };
 }
@@ -202,8 +202,8 @@ test("moves out of order are refused with the state in plain words", () => {
 
 test("a lesson can be stopped while it is going, never once it has ended", () => {
   for (const [state, lesson] of Object.entries(inEveryState())) {
-    if (["done", "stopped", "not-ready"].includes(state)) assert.throws(() => stop(lesson, "x"), /already/);
-    else assert.equal(stop(lesson, "The lesson's money ran out.").state, "stopped");
+    if (["done", "stopped", "not-ready"].includes(state)) assert.throws(() => stop(lesson, "x", "error"), /already/);
+    else assert.equal(stop(lesson, "The lesson's money ran out.", "money").state, "stopped");
   }
 });
 

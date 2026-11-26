@@ -166,7 +166,7 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
   const whenFailed = (stored: StoredLesson) => async (error: unknown) => {
     console.error(`[learn] lesson ${stored.id}:`, error);
     if (!FINAL_STATES.includes(stored.record.lesson.state)) {
-      stored.record.lesson = stop(stored.record.lesson, "وقف الدرس بسبب خطأ في النظام. جرّب تبدأ درس جديد.");
+      stored.record.lesson = stop(stored.record.lesson, "وقف الدرس بسبب خطأ في النظام. جرّب تبدأ درس جديد.", "error");
       await keep(stored).catch(() => {});
     }
   };

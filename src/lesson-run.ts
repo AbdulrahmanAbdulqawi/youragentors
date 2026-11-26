@@ -37,10 +37,12 @@ import {
   planned,
   planWritten,
   type ProjectPlan,
+  type ReviewPoint,
   runNotReady,
   runReady,
   runStarted,
   stop,
+  type StopKind,
   writingPlan,
 } from "./lesson.ts";
 import { checkTicket, type ProjectSource } from "./lesson-source.ts";
@@ -119,6 +121,8 @@ export interface ImplementRun {
   files?: ReadonlyMap<string, string>;
   /** What the reviewers said, in short. */
   review?: string;
+  /** The review's points, most serious first, for the learner's page (item N8). */
+  points?: ReviewPoint[];
   costUsd: number;
 }
 
@@ -201,11 +205,26 @@ export function implementWithPipeline(deps: { db: Db; config: Config; callModel:
       reasons: outcome.reasons,
       ...(outcome.patch ? { patch: outcome.patch } : {}),
       ...(outcome.edits ? { files: outcome.edits.files } : {}),
-      ...(outcome.review ? { review: outcome.review.markdown.slice(0, 3000) } : {}),
+      ...(outcome.review ? { review: outcome.review.markdown.slice(0, 3000), points: reviewPoints(outcome.review.synthesis.issues) } : {}),
       costUsd: outcome.costUsd,
     };
   };
 }
+
+/** The most review points a lesson keeps, and the longest title: the page lists them, it is not the whole review. */
+export const MAX_REVIEW_POINTS = 8;
+const POINT_TITLE_CHARS = 200;
+
+/** The review's issues as the learner's page shows them: how serious, where, and the reviewer's title. */
+export function reviewPoints(issues: readonly { severity: ReviewPoint["severity"]; file: string; line: number; title: string }[]): ReviewPoint[] {
+  return issues.slice(0, MAX_REVIEW_POINTS).map((i) => ({ severity: i.severity, file: i.file, line: i.line, title: i.title.slice(0, POINT_TITLE_CHARS) }));
+}
+
+/**
+ * Whether a run that ended not ready did so because the lesson's money ran short: its review could not be paid for
+ * (src/implement.ts says "the proposal was not reviewed" then).
+ */
+export const reviewUnpaid = (reasons: readonly string[]): boolean => reasons.some((r) => r.startsWith("the proposal was not reviewed"));
 
 /**
  * The spec writer (`implement-spec`), drafting a project lesson's plan from the task at the lesson's base, with the
@@ -260,9 +279,9 @@ async function ask<K extends TeachRequest["kind"]>(deps: LessonRunDeps, record: 
   return result;
 }
 
-/** Stops the lesson with a reason in plain words, unless it has already ended. */
-async function stopWith(deps: LessonRunDeps, record: LessonRecord, reason: string): Promise<void> {
-  if (!FINAL_STATES.includes(record.lesson.state)) await move(deps, record, (l) => stop(l, reason));
+/** Stops the lesson with a reason in plain words and its kind, unless it has already ended. */
+async function stopWith(deps: LessonRunDeps, record: LessonRecord, reason: string, kind: StopKind): Promise<void> {
+  if (!FINAL_STATES.includes(record.lesson.state)) await move(deps, record, (l) => stop(l, reason, kind));
 }
 
 const moneyGone = (error: unknown) => error instanceof BudgetError;
@@ -312,7 +331,7 @@ async function writeThePlan(deps: LessonRunDeps, record: LessonRecord): Promise<
   await move(deps, record, writingPlan);
   // The plan comes out of the same money as the implement run: what is left after the teacher's reserve.
   const room = lessonCapUsd(deps.teach.config, record) - TEACHER_RESERVE_USD - record.spentUsd;
-  if (room <= 0) return stopWith(deps, record, "وقف الدرس: ما بقى من فلوس الدرس ما يكفي لكتابة الخطة.");
+  if (room <= 0) return stopWith(deps, record, "وقف الدرس: ما بقى من فلوس الدرس ما يكفي لكتابة الخطة.", "money");
   let spentHere = 0;
   try {
     const { source } = project;
@@ -334,8 +353,8 @@ async function writeThePlan(deps: LessonRunDeps, record: LessonRecord): Promise<
     delete project.spec;
     await move(deps, record, (l) => planWritten(l, planView(written)));
   } catch (error) {
-    if (moneyGone(error)) return stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل ما تنكتب الخطة (${(error as Error).message})`);
-    return stopWith(deps, record, `الفريق ما قدر يكتب خطة لهذي المهمة. اكتب المهمة بشكل أوضح وابدأ درس جديد. (${(error as Error).message})`);
+    if (moneyGone(error)) return stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل ما تنكتب الخطة (${(error as Error).message})`, "money");
+    return stopWith(deps, record, `الفريق ما قدر يكتب خطة لهذي المهمة. اكتب المهمة بشكل أوضح وابدأ درس جديد. (${(error as Error).message})`, "plan");
   }
 }
 
@@ -388,13 +407,13 @@ async function begin(deps: LessonRunDeps, record: LessonRecord): Promise<{ recor
     const plan = await ask(deps, record, { kind: "plan", level, ticket: spec.ticket }, capUsd);
     const guess = await ask(deps, record, { kind: "guess", level, ticket: spec.ticket, goal: spec.goal, files: spec.files }, capUsd);
     if (!guess.ok) {
-      await stopWith(deps, record, "المعلّم ما قدر يكتب سؤال التخمين لهذا الدرس. جرّب تبدأ الدرس مرة ثانية.");
+      await stopWith(deps, record, "المعلّم ما قدر يكتب سؤال التخمين لهذا الدرس. جرّب تبدأ الدرس مرة ثانية.", "teacher");
       return { record, done: Promise.resolve() };
     }
     await move(deps, record, (l) => planned(l, plan.ok ? plan.value.explanation : PLAN_FALLBACK, guess.value));
   } catch (error) {
     if (!moneyGone(error)) throw error;
-    await stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل ما يبدأ (${(error as Error).message})`);
+    await stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل ما يبدأ (${(error as Error).message})`, "money");
     return { record, done: Promise.resolve() };
   }
   // The code is found (a practice copy made) and the run started before the learner gets the lesson, so their guess
@@ -414,7 +433,7 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
   if (FINAL_STATES.includes(record.lesson.state) || record.lesson.run) return;
   // Before the plan's OK there is nothing to carry on: the crew never starts on a plan the learner has not checked.
   if (record.lesson.state === "draft" || record.lesson.state === "plan-to-check") return;
-  if (record.lesson.state === "writing-plan") return stopWith(deps, record, "وقف الدرس: انقطعت كتابة الخطة. ابدأ درس جديد بنفس المهمة.");
+  if (record.lesson.state === "writing-plan") return stopWith(deps, record, "وقف الدرس: انقطعت كتابة الخطة. ابدأ درس جديد بنفس المهمة.", "error");
   const spec = specOf(deps, record);
   const capUsd = lessonCapUsd(deps.teach.config, record);
   if (!record.root || !record.baseCommit) {
@@ -426,7 +445,7 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
 
   const implementCap = Math.min(deps.teach.config.budget.maxUsdPerImplement, capUsd - TEACHER_RESERVE_USD - record.spentUsd);
   if (implementCap <= 0) {
-    await stopWith(deps, record, "وقف الدرس: ما بقى من فلوس الدرس ما يكفي للإصلاح.");
+    await stopWith(deps, record, "وقف الدرس: ما بقى من فلوس الدرس ما يكفي للإصلاح.", "money");
     return;
   }
 
@@ -453,27 +472,36 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
 
   let currentStage = -1;
   let implementSpent = 0;
-  const run = await deps.implement({
-    lessonId: record.lesson.id,
-    root: record.root,
-    baseCommit: record.baseCommit,
-    spec,
-    capUsd: implementCap,
-    onActivity: (line) => {
-      if (FINAL_STATES.includes(record.lesson.state)) return;
-      record.lesson = addStep(record.lesson, { text: line.text, ...(line.stage ? { stage: true } : {}) });
-      if (line.stage) {
-        if (currentStage >= 0) explain(currentStage);
-        currentStage = record.lesson.steps.length - 1;
-      }
-      // Saved again whole at the next change, so one failed save here loses nothing for good.
-      deps.save(record).catch(() => {});
-    },
-    onSpent: (usd) => {
-      record.spentUsd += usd - implementSpent;
-      implementSpent = usd;
-    },
-  });
+  let run: ImplementRun;
+  try {
+    run = await deps.implement({
+      lessonId: record.lesson.id,
+      root: record.root,
+      baseCommit: record.baseCommit,
+      spec,
+      capUsd: implementCap,
+      onActivity: (line) => {
+        if (FINAL_STATES.includes(record.lesson.state)) return;
+        record.lesson = addStep(record.lesson, { text: line.text, ...(line.stage ? { stage: true } : {}) });
+        if (line.stage) {
+          if (currentStage >= 0) explain(currentStage);
+          currentStage = record.lesson.steps.length - 1;
+        }
+        // Saved again whole at the next change, so one failed save here loses nothing for good.
+        deps.save(record).catch(() => {});
+      },
+      onSpent: (usd) => {
+        record.spentUsd += usd - implementSpent;
+        implementSpent = usd;
+      },
+    });
+  } catch (error) {
+    // The run could not be paid for (its plan refused, or its money ran out before it could end): stopped, saying so.
+    if (!moneyGone(error)) throw error;
+    if (currentStage >= 0) explain(currentStage);
+    await explaining;
+    return stopWith(deps, record, `وقف الدرس: فلوس الدرس ما كفّت شغل الفريق (${(error as Error).message})`, "money");
+  }
   record.spentUsd += run.costUsd - implementSpent;
   // The change, for the code panel (src/learn-api.ts), which shows it only after the guess. Kept on the record only
   // once the exercise exists (or there will be none), so the line the exercise hides is never shown before it.
@@ -482,10 +510,16 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
   await explaining;
 
   if (FINAL_STATES.includes(record.lesson.state)) return;
-  if (run.status === "failed") return stopWith(deps, record, `وقف الدرس: ${run.headline}`);
+  // Whatever the crew built is kept for the code panel from here on: the lesson has no exercise to give away unless it
+  // goes on to "your turn" below, where the change is kept only once the exercise exists.
+  if (run.status === "failed") {
+    if (change) record.change = change;
+    return stopWith(deps, record, `وقف الدرس: ${run.headline}`, "crew");
+  }
   if (run.status === "not ready") {
     if (change) record.change = change;
-    return move(deps, record, (l) => runNotReady(l, [run.headline, ...run.reasons].join(" ")));
+    const ending = { points: run.points ?? [], outOfMoney: reviewUnpaid(run.reasons) };
+    return move(deps, record, (l) => runNotReady(l, [run.headline, ...run.reasons].join(" "), ending));
   }
 
   try {
@@ -497,11 +531,12 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
       capUsd,
     );
     if (change) record.change = change;
-    if (!understand.ok) return stopWith(deps, record, "المعلّم ما قدر يكتب سؤال الفهم، فما نقدر نكمّل للموافقة. جرّب الدرس مرة ثانية.");
-    await move(deps, record, (l) => runReady(l, understand.value, exercise));
+    if (!understand.ok) return stopWith(deps, record, "المعلّم ما قدر يكتب سؤال الفهم، فما نقدر نكمّل للموافقة. جرّب الدرس مرة ثانية.", "teacher");
+    await move(deps, record, (l) => runReady(l, understand.value, exercise, run.points ?? []));
   } catch (error) {
     if (!moneyGone(error)) throw error;
-    await stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل سؤال الفهم (${(error as Error).message})`);
+    if (change) record.change = change;
+    await stopWith(deps, record, `وقف الدرس: خلصت فلوس الدرس قبل سؤال الفهم (${(error as Error).message})`, "money");
   }
 }
 

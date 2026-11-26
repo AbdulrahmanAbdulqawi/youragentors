@@ -2819,6 +2819,72 @@ function stepWords(text) {
   return [ltr(text)];
 }
 
+/** The review's points in simple words (item N8): how serious, in Arabic, with what that means; then the reviewer's own title. */
+const SEVERITY_WORDS = {
+  blocker: ["لازم يتصلّح", "يكسر شي أو يفتح ثغرة: التعديل ما يمشي كذا."],
+  "should-fix": ["يستاهل يتصلّح", "ما يكسر شي اليوم، بس الأحسن يتصلّح."],
+  nit: ["ملاحظة بسيطة", "ترتيب أو اسم أوضح، ما يغيّر الشغل."],
+};
+function reviewBlock(lesson) {
+  const points = lesson.run?.points ?? [];
+  if (points.length === 0) return false;
+  return h("section", { class: "sheet", "aria-label": "نقاط المراجعة" },
+    h("h2", { class: "sheet-k" }, "نقاط المراجعة"),
+    h("p", { class: "small muted" }, "المراجعون الثلاثة قرأوا التعديل. هذي ملاحظاتهم بكلامهم، وتحت كل وحدة وش تعني."),
+    h("ul", { class: "learn-points" }, points.map((p) => {
+      const [label, meaning] = SEVERITY_WORDS[p.severity] ?? [p.severity, ""];
+      return h("li", { class: `learn-point ${p.severity}` },
+        h("div", { class: "learn-point-head" }, h("span", { class: "learn-point-tag" }, label), ltr(`${p.file}:${p.line}`)),
+        h("p", { dir: "auto" }, p.title),
+        h("p", { class: "small muted" }, meaning));
+    })));
+}
+
+/** What to do next after a lesson that stopped or did not get ready (part C9). Each opens where it is done. */
+const NEXT_STEPS = {
+  settings: () => h("a", { class: "learn-next", href: "#/settings" }, h("strong", {}, "ارفع حد الدرس من Settings"), h("span", {}, "ثم ابدأ نفس المهمة من جديد. الدرس ما يصرف فوق حدّه أبدًا.")),
+  smaller: (lesson) => h("a", { class: "learn-next", href: "#/learn" },
+    h("strong", {}, lesson.project ? "جرّب مهمة أصغر" : "جرّب درس ثاني"),
+    h("span", {}, lesson.project ? "ملف أو ملفين بدل ثلاثة، عشان تكفي الفلوس الفريق والمراجعين." : "مشكلة ثانية في موقع المطعم.")),
+  clearer: () => h("a", { class: "learn-next", href: "#/learn" }, h("strong", {}, "اكتب المهمة بشكل أوضح"), h("span", {}, "قل إيش يصير، لمين، ومتى، وابدأ درس جديد على نفس المشروع.")),
+  again: () => h("a", { class: "learn-next", href: "#/learn" }, h("strong", {}, "ابدأ الدرس من جديد"), h("span", {}, "غالبًا تنجح المحاولة الثانية.")),
+};
+/** Each way a lesson can stop, by its kind (src/lesson.ts, STOP_KINDS), and the two ways it can end not ready. */
+const ENDINGS = {
+  money: { title: "وقف الدرس: خلصت فلوس الدرس", next: ["settings", "smaller"] },
+  plan: { title: "الفريق ما قدر يكتب خطة لمهمتك", next: ["clearer"] },
+  crew: { title: "الفريق ما قدر يبني التعديل", next: ["smaller", "again"] },
+  teacher: { title: "المعلّم ما قدر يكمّل الدرس", next: ["again"] },
+  error: { title: "وقف الدرس بسبب خطأ في النظام", next: ["again"] },
+  "not-ready": { title: "التعديل ما جهز", next: ["smaller", "again"] },
+  "not-ready-money": { title: "المراجعة ما كمّلت: خلصت فلوس الدرس", next: ["settings", "smaller"] },
+};
+
+/** What the lesson got done before it ended, in plain words. Nothing of the run before the guess: that lock stays. */
+function doneSoFar(lesson) {
+  const items = [];
+  if (lesson.project) items.push(lesson.planOkAt ? "انكتبت الخطة، ووافقت عليها." : lesson.projectPlan ? "انكتبت الخطة، وما وصلت لموافقتك." : "ما انكتبت الخطة.");
+  if (!lesson.guessAnswer && lesson.stepsWaiting > 0) items.push("الفريق بدأ يشتغل، بس شغله ما ينعرض: الدرس وقف قبل ما تخمّن، والقفل يبقى.");
+  else if (lesson.steps.length === 0 && (lesson.planOkAt || !lesson.project)) items.push("الفريق ما بدأ الشغل.");
+  for (const s of lesson.steps) if (/^(The implementer (is done|stopped|failed)|Code checks: |The review is done|Tests in |The migration)/.test(s.text)) items.push(stepWords(s.text));
+  if (lesson.run?.outOfMoney) items.push("المراجعة ما اشتغلت: الباقي من حد الدرس ما كفّى المراجعين.");
+  return items;
+}
+
+/** A lesson that stopped or did not get ready (part C9): why, what was done, what to do next. Never an approve. */
+function endingSheet(lesson) {
+  const kind = lesson.state === "not-ready" ? (lesson.run?.outOfMoney ? "not-ready-money" : "not-ready") : lesson.stopKind ?? "error";
+  const ending = ENDINGS[kind] ?? ENDINGS.error;
+  return h("section", { class: "sheet learn-ending", role: "alert", "aria-label": ending.title },
+    h("div", { class: "learn-ending-head" }, icon("ui-alert", { size: 28, stamp: false }), h("strong", {}, ending.title)),
+    lesson.stopReason && h("p", { class: "learn-ending-why" }, h("span", { class: "muted" }, "السبب: "), h("span", { dir: "auto" }, lesson.stopReason)),
+    h("div", { class: "learn-plan-part" }, h("h3", {}, "اللي انسوّى"), h("ul", { class: "learn-plan-list" }, doneSoFar(lesson).map((item) => h("li", {}, item)))),
+    h("p", { class: "small muted" }, "صرف الدرس ", usd(lesson.spentUsd), " من ", usd(lesson.capUsd), "، وما يصرف فوق حدّه أبدًا."),
+    h("div", { class: "learn-why-not" }, h("strong", {}, "ليش ما تقدر توافق؟"),
+      h("span", {}, "التعديل ما ينعرض للموافقة إلا إذا جهز، وراجعه المراجعون، وفهمته أنت. مثل رسالة ما تنرسل قبل ما يقرأها أحد.")),
+    h("div", { class: "learn-next-list" }, h("span", { class: "sheet-k" }, "وش تقدر تسوي"), ending.next.map((n) => NEXT_STEPS[n](lesson))));
+}
+
 /** The crew in the top bar: who starts and ends each part of the run, by its lines (src/implement.ts). */
 const LEARN_CREW = [["crew-implementer", "المنفّذ"], ["crew-runner", "الفحوصات"], ["crew-correctness", "المراجعون"]];
 const LEARN_CREW_START = [/^(The implementer is reading|Fix round|Carrying on|Fixing the proposal)/, /^(Putting the change in a copy|Making the database migration|Running the project's own tests)/, /^The three reviewers/];
@@ -2841,7 +2907,14 @@ function crewStates(lesson) {
   if (lesson.run?.status === "ready") return ["done", "done", "done"];
   // Before the guess the crew's lines are kept back, but it is at work: the implementer first.
   if (lesson.state === "guessing" && !lesson.guessAnswer) states[0] = "working";
-  if (["stopped", "not-ready"].includes(lesson.state) && current >= 0) states[current] = "stopped";
+  // Where the crew stopped: the part at work, or the one after a part that had finished (the review that could not be
+  // paid for); not ready after every part finished means the reviewers found what must be fixed. A lesson the teacher
+  // could not finish leaves the crew as it was: the crew did its part.
+  if (["stopped", "not-ready"].includes(lesson.state) && current >= 0 && lesson.stopKind !== "teacher") {
+    let at = states[current] === "done" ? current + 1 : current;
+    if (at > 2) at = lesson.state === "not-ready" ? 2 : -1;
+    if (at >= 0) states[at] = "stopped";
+  }
   return states;
 }
 
@@ -3174,7 +3247,7 @@ async function learnLessonView(id) {
         guessed && h("div", { class: `notice ${lesson.guessAnswer.correct ? "good-notice" : ""}` }, lesson.guessAnswer.correct ? "صح! " : "قريب، بس الجواب غير. ", g.why),
         !guessed && lesson.stepsWaiting > 0 && h("p", { class: "small muted" }, `الفريق بدأ الشغل (${lesson.stepsWaiting} خطوة). خطواته تظهر بعد ما تخمّن.`)));
     }
-    parts.push(stepsBlock());
+    parts.push(stepsBlock(), reviewBlock(lesson));
     if (lesson.exercise) {
       const e = lesson.exercise;
       const over = e.correct !== undefined;
@@ -3211,7 +3284,8 @@ async function learnLessonView(id) {
           : `مستواك: مبتدئ. ${p.toNext === 1 ? "درس واحد كمان" : `${p.toNext} دروس كمان`} تفهمها من أول أو ثاني محاولة، وتنتقل للمستوى الثاني.`),
         h("a", { class: "btn primary", href: "#/learn" }, "درس جديد")));
     }
-    if (lesson.state === "stopped" || lesson.state === "not-ready") parts.push(h("div", { class: "notice bad", role: "alert" }, lesson.stopReason ?? "وقف الدرس."), h("a", { class: "btn", href: "#/learn" }, "ارجع للدروس"));
+    // A lesson that stopped or did not get ready says so first, above what it got done (part C9).
+    if (lesson.state === "stopped" || lesson.state === "not-ready") parts.unshift(endingSheet(lesson));
     return parts;
   }
 

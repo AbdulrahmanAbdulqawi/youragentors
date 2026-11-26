@@ -53,10 +53,10 @@ test("no proof, no skill: an exercise missed twice, a guess, or a lesson not app
   // A right guess alone is only a guess.
   const guessedRight = checking([0, 2], "0123456789ac", guess.correct);
   assert.equal(guessedRight.guessAnswer?.correct, true);
-  assert.deepEqual(skillsFromLesson(stop(guessedRight, "The money ran out.")), []);
+  assert.deepEqual(skillsFromLesson(stop(guessedRight, "The money ran out.", "money")), []);
   // Understood but not approved yet, or stopped: nothing.
   assert.deepEqual(skillsFromLesson(answerUnderstanding(checking([1]), 1, AT)), []);
-  assert.deepEqual(skillsFromLesson(stop(answerUnderstanding(checking([1]), 1, AT), "The learner left.")), []);
+  assert.deepEqual(skillsFromLesson(stop(answerUnderstanding(checking([1]), 1, AT), "The learner left.", "error")), []);
 });
 
 test("skills are kept with their proof, one row each, and a lesson without proof keeps nothing", async () => {
@@ -73,7 +73,7 @@ test("skills are kept with their proof, one row each, and a lesson without proof
     assert.ok(typeof proof === "string" && proof.trim().length > 0, "every row carries its proof");
   }
   rows.length = 0;
-  await recordSkills(db, stop(checking([1]), "x"));
+  await recordSkills(db, stop(checking([1]), "x", "error"));
   assert.equal(rows.length, 0, "a stopped lesson keeps nothing");
 });
 
@@ -84,6 +84,6 @@ test("the level moves up after three lessons understood on the first or second t
   assert.deepEqual(levelFrom([]), { level: "beginner", counted: 0, toNext: JUNIOR_AFTER });
   assert.deepEqual(levelFrom([firstTry("a00000000001"), secondTry("a00000000002")]), { level: "beginner", counted: 2, toNext: 1 });
   assert.equal(levelFrom([firstTry("a00000000001"), secondTry("a00000000002"), thirdTry("a00000000003")]).level, "beginner", "a third-try answer does not count");
-  assert.equal(levelFrom([firstTry("a00000000001"), stop(checking([1], "a00000000004"), "x"), secondTry("a00000000002")]).level, "beginner", "a stopped lesson does not count");
+  assert.equal(levelFrom([firstTry("a00000000001"), stop(checking([1], "a00000000004"), "x", "error"), secondTry("a00000000002")]).level, "beginner", "a stopped lesson does not count");
   assert.deepEqual(levelFrom([firstTry("a00000000001"), secondTry("a00000000002"), firstTry("a00000000005")]), { level: "junior", counted: 3, toNext: 0 });
 });

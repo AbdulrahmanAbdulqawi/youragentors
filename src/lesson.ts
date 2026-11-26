@@ -34,6 +34,24 @@ export type LessonState = (typeof LESSON_STATES)[number];
 /** States a lesson never leaves. */
 export const FINAL_STATES: readonly LessonState[] = ["done", "stopped", "not-ready"];
 
+/**
+ * Why a lesson stopped, so its page can say what to do next (Mentor v2, item N8): its money ran out, the plan could
+ * not be written, the crew could not build a change, the teacher could not write its question, or the system failed.
+ */
+export const STOP_KINDS = ["money", "plan", "crew", "teacher", "error"] as const;
+export type StopKind = (typeof STOP_KINDS)[number];
+
+/**
+ * One of the review's points, as the learner's page shows it (Mentor v2, item N8): how serious, where, and the
+ * reviewer's own title for it. Model text: the page shows it as text, never as markup.
+ */
+export interface ReviewPoint {
+  severity: "blocker" | "should-fix" | "nit";
+  file: string;
+  line: number;
+  title: string;
+}
+
 /** A question with three options, one of them correct. */
 export interface Choice {
   question: string;
@@ -104,8 +122,11 @@ export interface Lesson {
   guessAnswer?: Answer;
   /** Every step of the run, kept from the start; shown only after the guess. */
   steps: LessonStep[];
-  /** How the implement run ended, once it has. */
-  run?: { status: "ready" | "not ready"; why?: string };
+  /**
+   * How the implement run ended, once it has: with the review's points, and for a run that is not ready, whether it was
+   * the lesson's money that ran short (the review could not be paid for).
+   */
+  run?: { status: "ready" | "not ready"; why?: string; points?: ReviewPoint[]; outOfMoney?: boolean };
   exercise?: Exercise;
   exerciseAnswers: Answer[];
   understand?: Choice;
@@ -115,6 +136,8 @@ export interface Lesson {
   approvedAt?: string;
   /** Why it stopped, in plain words, when its state is `stopped` or `not-ready`. */
   stopReason?: string;
+  /** What kind of stop it was, when its state is `stopped`. */
+  stopKind?: StopKind;
 }
 
 /** A move that the lesson's state does not allow, in plain words. */
@@ -222,19 +245,20 @@ export function answerGuess(lesson: Lesson, picked: number, at: string): Lesson 
 }
 
 /** The implement run ended ready, with the exercise (when the teacher could make one) and the understanding question. */
-export function runReady(lesson: Lesson, understand: Choice, exercise?: Exercise): Lesson {
+export function runReady(lesson: Lesson, understand: Choice, exercise?: Exercise, points: ReviewPoint[] = []): Lesson {
   must(lesson, ["guessing", "watching"], "finish the run");
   checkChoice(understand, "understanding question");
   if (exercise) checkChoice(exercise, "exercise");
-  const ended: Lesson = { ...lesson, run: { status: "ready" }, understand, ...(exercise ? { exercise } : {}) };
+  const ended: Lesson = { ...lesson, run: { status: "ready", ...(points.length > 0 ? { points } : {}) }, understand, ...(exercise ? { exercise } : {}) };
   // Still guessing: the lesson waits for the guess, and moves on when it comes.
   return lesson.state === "guessing" ? ended : afterRun(ended);
 }
 
-/** The implement run ended not ready. */
-export function runNotReady(lesson: Lesson, why: string): Lesson {
+/** The implement run ended not ready: why, the review's points, and whether the lesson's money ran short. */
+export function runNotReady(lesson: Lesson, why: string, more: { points?: ReviewPoint[]; outOfMoney?: boolean } = {}): Lesson {
   must(lesson, ["guessing", "watching"], "finish the run");
-  const ended: Lesson = { ...lesson, run: { status: "not ready", why } };
+  const points = more.points ?? [];
+  const ended: Lesson = { ...lesson, run: { status: "not ready", why, ...(points.length > 0 ? { points } : {}), ...(more.outOfMoney ? { outOfMoney: true } : {}) } };
   return lesson.state === "guessing" ? ended : afterRun(ended);
 }
 
@@ -277,10 +301,10 @@ export function approve(lesson: Lesson, at: string): Lesson {
   return { ...lesson, state: "done", approvedAt: at };
 }
 
-/** Stops a lesson that is still going: its money ran out, or it was cut short. */
-export function stop(lesson: Lesson, reason: string): Lesson {
+/** Stops a lesson that is still going, with why in plain words and what kind of stop it was. */
+export function stop(lesson: Lesson, reason: string, kind: StopKind): Lesson {
   if (FINAL_STATES.includes(lesson.state)) throw new LessonError(`Cannot stop: the lesson is already ${lesson.state}.`);
-  return { ...lesson, state: "stopped", stopReason: reason };
+  return { ...lesson, state: "stopped", stopReason: reason, stopKind: kind };
 }
 
 /** A question as the learner may see it: its correct option and why only once `revealed`. */
@@ -319,6 +343,7 @@ export interface LearnerView {
   again: string[];
   approvedAt?: string;
   stopReason?: string;
+  stopKind?: StopKind;
 }
 
 /** Whether the exercise is answered for good: right once, or wrong as often as it allows. Its answer may be shown then. */
@@ -353,5 +378,6 @@ export function learnerView(lesson: Lesson): LearnerView {
     again: lesson.again,
     ...(lesson.approvedAt ? { approvedAt: lesson.approvedAt } : {}),
     ...(lesson.stopReason ? { stopReason: lesson.stopReason } : {}),
+    ...(lesson.stopKind ? { stopKind: lesson.stopKind } : {}),
   };
 }

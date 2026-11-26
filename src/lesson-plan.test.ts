@@ -236,6 +236,7 @@ test("a lesson whose money cannot pay for a plan stops before the spec writer is
   const record = await start(deps);
   assert.equal(record.lesson.state, "stopped");
   assert.match(record.lesson.stopReason!, /فلوس الدرس/);
+  assert.equal(record.lesson.stopKind, "money", "the page offers to raise the limit");
   assert.equal(plans.length, 0);
   assert.equal(requests.length, 0);
 });
@@ -249,5 +250,6 @@ test("a draft the spec writer gets wrong stops the lesson in plain words, and no
   const record = await start(deps);
   assert.equal(record.lesson.state, "stopped");
   assert.match(record.lesson.stopReason!, /ما قدر يكتب خطة/);
+  assert.equal(record.lesson.stopKind, "plan", "the page asks for a clearer task");
   assert.equal(implemented.length, 0);
 });

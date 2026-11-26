@@ -1445,6 +1445,27 @@ button.pc-dot { cursor: pointer; }
 .learn-plan-part h3 { margin: 0; font-size: 15px; }
 .learn-plan-list { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 .learn-plan-list.files { list-style: none; padding: 0; font: 13px/1.7 var(--mono); }
+/* The review's points (item N8): the severity in words, where, the reviewer's title, what it means. */
+.learn-points { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.learn-point { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--line); border-inline-start: 4px solid var(--line-3); border-radius: 8px; }
+.learn-point.blocker { border-inline-start-color: var(--bad); }
+.learn-point.should-fix { border-inline-start-color: var(--strong); }
+.learn-point-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.learn-point-tag { padding: 2px 10px; border-radius: 999px; background: var(--sunk); font-size: 13px; font-weight: 600; }
+.learn-point.blocker .learn-point-tag { background: var(--bad-bg); }
+.learn-point.should-fix .learn-point-tag { background: var(--warn-bg); }
+.learn-point > p { overflow-wrap: anywhere; }
+/* A lesson that stopped or did not get ready (part C9): why, what was done, what to do next. */
+.learn-ending { border-top: 4px solid var(--bad); }
+.learn-ending-head { display: flex; align-items: center; gap: 10px; }
+.learn-ending-head strong { font-size: 20px; line-height: 1.4; }
+.learn-ending-why { overflow-wrap: anywhere; }
+.learn-why-not { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 10px; background: var(--warn-bg); }
+.learn-next-list { display: flex; flex-direction: column; gap: 10px; }
+.learn-next { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); text-decoration: none; }
+.learn-next:hover { background: var(--active); }
+.learn-next:focus-visible { outline: 2px solid var(--strong); outline-offset: 2px; }
+.learn-next span { font-size: 14px; color: var(--muted); }
 .learn-plan-list.files li { padding: 2px 10px; border-radius: 6px; background: var(--soft); text-align: left; }
 
 /*

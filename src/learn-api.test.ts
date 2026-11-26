@@ -9,7 +9,7 @@ import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { createLearnApi, type LessonView } from "./learn-api.ts";
 import { answerGuess, newLesson, planned, runStarted } from "./lesson.ts";
-import type { ImplementArgs, WritePlanArgs } from "./lesson-run.ts";
+import type { ImplementArgs, ImplementRun, WritePlanArgs } from "./lesson-run.ts";
 import { loadPracticeBugs, readFix } from "./practice.ts";
 import { HIDDEN_LINE } from "./teacher.ts";
 
@@ -147,7 +147,7 @@ const wholeTeacher: CallModel = async (request) => {
 };
 
 let apis = 0;
-function shopApi() {
+function shopApi(options: { implement?: (args: ImplementArgs) => Promise<ImplementRun> } = {}) {
   const plans: WritePlanArgs[] = [];
   const runs: ImplementArgs[] = [];
   const spec = {
@@ -170,6 +170,7 @@ function shopApi() {
     },
     implement: async (args) => {
       runs.push(args);
+      if (options.implement) return options.implement(args);
       return {
         status: "ready",
         headline: "Ready.",
@@ -312,6 +313,18 @@ test("while the exercise is open, the code panel shows its hidden line as the ma
   await call("POST", `/api/learn/lessons/${id}/exercise`, { picked: wrong });
   assert.ok((await testDiff()).includes(`+  ${answer}`));
   assert.equal(await testAfter(), NEW_TEST);
+});
+
+test("a lesson whose run fails in the system stops with that kind, says so in plain words, and is never approved", async () => {
+  const { call, settled } = shopApi({ implement: async () => { throw new Error("the disk is full"); } });
+  const { id } = await call("POST", "/api/learn/lessons", startShop);
+  await settled(id, ["writing-plan"]);
+  await call("POST", `/api/learn/lessons/${id}/plan-ok`, {});
+  const ended = await settled(id, ["planned", "guessing", "watching"]);
+  assert.deepEqual([ended.state, ended.stopKind], ["stopped", "error"]);
+  assert.match(ended.stopReason!, /خطأ في النظام/);
+  assert.ok(!ended.stopReason!.includes("disk"), "the system's own error stays in the log");
+  await refused(call("POST", `/api/learn/lessons/${id}/approve`), 409);
 });
 
 test("changing a project lesson's task: an empty one refused, a new one drafted into a new plan, or back to draft", async () => {
