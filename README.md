@@ -467,7 +467,7 @@ The teacher explains per stage of the run (writing, checking, testing, reviewing
 
 ### Money
 
-Every call goes through the caps. A lesson has its own cap, `DEVCREW_MAX_USD_PER_LESSON` (default $0.75, decision L2), inside the monthly cap. The implement run gets what is left of the lesson's cap after a reserve for the teacher, and no more than `DEVCREW_MAX_USD_PER_IMPLEMENT`. Each teacher call has a small cap of its own, and they are logged as runs of kind `teach`. When the lesson's money runs out, it stops in `stopped`; it never asks for more.
+Every call goes through the caps. A lesson has its own cap, `DEVCREW_MAX_USD_PER_LESSON` (default $1.00, decision L2, raised by L6), inside the monthly cap. The implement run gets what is left of the lesson's cap after a reserve for the teacher, and no more than `DEVCREW_MAX_USD_PER_IMPLEMENT`. Each teacher call has a small cap of its own, and they are logged as runs of kind `teach`. When the lesson's money runs out, it stops in `stopped`; it never asks for more.
 
 ### The data kept
 
