@@ -11,7 +11,8 @@ This repository is private and internal. It is not a product.
 | **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
 | v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built, with a local screen; posting is a dry run. See [v1 design](#v1-design-the-review-crew) |
 | v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Implementer built and tested with a fake model, not yet run on a real one; see [v2 design](#v2-design-the-implementer) and the v2 summary in PROGRESS.md. Incident scout planned |
-| Mentor v1 | **Learning section**: a teacher agent explains the crew's work in Arabic, a guess before the answer, one part done by the learner, and no approval without understanding | Planned; see [Mentor v1 design](#mentor-v1-design-the-learning-section) |
+| Mentor v1 | **Learning section**: a teacher agent explains the crew's work in Arabic, a guess before the answer, one part done by the learner, and no approval without understanding | Built and run for real on the practice restaurant; the project's tests in a lesson and the public page are still open. See [Mentor v1 design](#mentor-v1-design-the-learning-section) |
+| Mentor v2 | **Lessons on your own project**: the same lesson on a project from the Projects page, from a task the learner types, in a workbench with the real code beside the lesson | Planned; see [Mentor v2 design](#mentor-v2-design-lessons-on-your-own-project) |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
 
@@ -400,7 +401,7 @@ node src/cli.ts implement-golden golden/implement.json
 
 ## Mentor v1 design: the learning section
 
-> Planned, not built. The [Mentor v1 checklist](PROGRESS.md#checklist-mentor-v1) builds this, one item at a time; each part below names its item.
+> Built by the [Mentor v1 checklist](PROGRESS.md#checklist-mentor-v1), one item at a time; each part below names its item. A real lesson reached "done" through the screen on 2026-11-26; the project's tests inside a lesson (M10b) and the public page (M11) are still open.
 
 The learning section lets someone new to coding learn by watching the crew fix a real bug, explained in Arabic at their level. It is the same workshop with a teacher beside the apprentice: the implementer, the checks, the test box and the review crew do the work exactly as for a client, and a new agent, the teacher, explains it and asks questions. The learner guesses before the answer is shown, does one small part, and must answer a question about the change before they can approve it.
 
@@ -471,10 +472,92 @@ Every call goes through the caps. A lesson has its own cap, `DEVCREW_MAX_USD_PER
 
 ### The data kept
 
-- **The lesson:** one screen job (`.cache/jobs/<id>.json`) holding its state, level, practice bug, the teacher's texts, the learner's answers and the implement run's job id. A restart loses nothing, and a lesson cut off in its implement run carries on from the saved step.
+- **The lesson:** one record through the screen's job store (`.cache/lessons/<id>.json`) holding its state, level, practice bug, the teacher's texts, the learner's answers and the implement run's job id. A restart loses nothing, and a lesson cut off in its implement run carries on from the saved step.
 - **The practice copy:** `.cache/practice/<lesson id>/`, a git repository made from `practice/restaurant/`, removed after 30 days.
 - **Skills:** table `learner_skills` (learner, skill, lesson, proof kind, proof text, time). A skill is added only with its proof: an exercise answered correctly, or an understanding answer.
 - **The learner:** in v1 there are no accounts. The learning section is behind the team sign-in (decision L1), and a learner types a name on the start page; skills are kept under that name.
+
+## Mentor v2 design: lessons on your own project
+
+> Planned, not built. The [Mentor v2 checklist](PROGRESS.md#checklist-mentor-v2) builds this, one item at a time; each part below names its item. The look is "Option C, the workbench", drawn on the canvas "Lessons on your own project" (page "Option C · all parts").
+
+Mentor v1 teaches on a practice restaurant. Mentor v2 lets a lesson run on a project from the Projects page: the learner picks the project and a branch, writes a task in their own words, checks the plan the crew drafts from it, and then has the same lesson as in v1, with their real code shown beside it. For a team this is onboarding: a new developer learns the codebase by watching the crew fix real tasks in it, and has to show they understood each fix before approving it.
+
+**Not in v2:** "Look later" findings and GitHub issues as lesson tasks, level-up rules for the project map, and lessons for people outside the team sign-in.
+
+### The workbench
+
+Every lesson page, practice or project, has three parts (N7):
+
+- **The top bar:** the task's title, the project with its branch and commit, the lesson's state and its cap, and three crew stamps (implementer, checks, reviewers) that pulse while working, turn gold when done and red when stopped.
+- **The code panel**, left to right and in English: only what the lesson may show at that moment (N6). Before the guess: the project's file list at the base commit, with the plan's allowed files in gold. After it: the change file by file in tabs, the new test with its hidden line, and a summary of what changed.
+- **The lesson panel**, Arabic and right to left: the teacher's words, the questions and the buttons.
+
+On a phone the code panel goes under the lesson panel.
+
+| Part | Lesson state | Code panel | Lesson panel |
+| --- | --- | --- | --- |
+| C1 Pick your project | `draft` | the project's file list, read-only | name, practice or your project, project and branch, level |
+| C2 Write the task | `draft` | the file list | the task in the learner's words, the teacher's tip |
+| C3 Check the plan | `plan-to-check` | the plan's allowed files in gold | goal, how we know it is done, what to check yourself, the cap; OK or change the task |
+| C4 Stop and guess | `guessing` | locked | the complaint and three choices |
+| C5 Watch the crew | `watching` | the change by file | each stage explained, learning moments |
+| C6 Your turn | `your-turn` | the new test, one line hidden | three code choices, two tries |
+| C7 Why, then approve | `checking` | the test complete | the understanding question; approve locked until it is right |
+| C8 Done | `done` | a summary of the change | skills with proof, the parts of the project the learner now knows (decision N-D5) |
+| C9 Stopped or not ready | `stopped`, `not-ready` | the change so far | why it stopped, what was done, what to do next; never approve (N8) |
+
+### A project lesson, step by step
+
+A project lesson adds two states before v1's `planned`; a practice lesson skips them, since its specs are written by hand (N3):
+
+| State | What happens | Who acts |
+| --- | --- | --- |
+| `draft` | The learner picks the project, a branch and a level, and types the task | Learner |
+| `writing-plan` | The spec writer drafts the plan from the task at the base commit: the goal, the files the crew may touch, the code checks and what the person should check. The draft keeps its "draft" line | Spec writer |
+| `plan-to-check` | The plan is shown in simple words. Nothing else runs until the learner presses OK; "change the task" goes back to `draft` with the task kept | Learner |
+| `planned` and on | As in Mentor v1 | |
+
+Three rules are held in code, each with a test:
+
+- **No crew work before the plan's OK** (N3). The draft line stays until the server's `plan-ok` removes it, and `spec.ts` refuses any spec that still has it.
+- **Nothing from the run before the guess** (M3, M7, N6). Neither the steps nor the code panel's change; before the guess, `/code` answers with the file list and the plan's allowed files only.
+- **No approval without understanding** (M3, M7).
+
+### Reading the project
+
+- **Which project** (N2): one on the Projects page (table `repos`), and a branch that exists there. The branch's commit at the start is the lesson's base, and stays fixed for the whole lesson.
+- **Read in place** (decision N-D4): files are read with git at that commit, and the implement run builds its change in a scratch repository that borrows the project's objects, exactly as `implement` does. The working tree, uncommitted edits and untracked files such as `.env` are never read, and nothing is written into the project's folder; a test hashes the folder before and after a lesson.
+- **The project's tests:** when the project has a test box on the Projects page, the run uses it as client changes do, so "ready" also means its tests pass (N9).
+- **Who sees the code** (decision N-D6): anyone behind the team sign-in, the same people who can already open the project on the Projects page. The task and the project's files are untrusted data, fenced in the user message.
+
+### What is reused, and what is new
+
+Reused as it is: the spec writer (`writeSpecDraft`) and the draft-line rule; `planImplement` and `runImplement` with their checks, test boxes and review crew; the teacher's six calls; the lesson's locks in `src/lesson.ts`; skills; the screen's sign-in, job store and Ledger look.
+
+New:
+
+| Part | Where | Item |
+| --- | --- | --- |
+| A lesson's source: a practice bug, or a project, a branch and a task | `src/lesson-run.ts`, `src/learn-api.ts` | N2 |
+| The plan inside the lesson: `writing-plan`, `plan-to-check` and the OK | `src/lesson.ts`, `src/lesson-run.ts` | N3 |
+| The exercise from the lines a change added to test files, in any language, in place of today's JavaScript-only `newTests` | `src/teacher-golden.ts` and its callers | N4 |
+| The cap for a project lesson | `src/config.ts`, the Settings page | N5 |
+| The API: `/api/learn/projects`, project lessons, `plan-ok`, `/code` | `src/learn-api.ts` | N6 |
+| The workbench pages, with the crew's step lines in Arabic | `web/app.js`, `web/app.css` | N7 |
+| Stopped and not-ready pages; the review's points in simple words | `web/app.js` | N8 |
+
+### Money
+
+A project lesson has its own cap, `DEVCREW_MAX_USD_PER_PROJECT_LESSON` (default $2.00, decision N-D3), inside the monthly cap (N5). It covers the plan's draft, the teacher and the implement run with its review; the teacher keeps its reserve as in v1. Practice lessons keep `DEVCREW_MAX_USD_PER_LESSON` ($1.00). Real projects have bigger files than the restaurant, so their reviews need more room. Expected on yemenbreeze: about $0.05 for the plan and $0.30 to $1.00 for the lesson.
+
+### The data kept
+
+- **The lesson:** as in v1, plus the project, the branch, the base commit, the task and the plan.
+- **No copy of the project:** it is read in place.
+- **Skills:** as in v1, each with its proof. With decision N-D5, also the parts of the project the learner has met, taken from the top folders of the files each approved lesson changed.
+
+Open questions are under "For Abdulrahman to decide (Mentor v2)" in PROGRESS.md (N-D1 to N-D6), each with the default the checklist builds.
 
 ## Conventions
 
