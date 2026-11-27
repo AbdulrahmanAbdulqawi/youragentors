@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CallModel, ModelRequest } from "./agent.ts";
-import { BudgetError } from "./budget.ts";
+import { BudgetError, planByTurn } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
+import { priceFor } from "./pricing.ts";
 import {
   HIDDEN_LINE,
   mostlyArabic,
@@ -203,4 +204,23 @@ test("teach shuffles the options of every question it returns", async () => {
   assert.ok(result.ok);
   assert.equal(result.value.correct, 0, "the right option, last in the reply, is now first");
   assert.equal(result.value.options[result.value.correct], "في صيغة التاريخ اللي ينرسل");
+});
+
+test("the largest call the teacher can be given fits its cap per call, even on the dearest model DevCrew knows", () => {
+  // Every input far over its size, in Arabic (two bytes a letter): the cut in teacherUser is what keeps it in bounds.
+  const big = (n: number) => "ب".repeat(n);
+  const largest: TeachRequest[] = [
+    { kind: "plan", level: "beginner", ticket: big(20000) },
+    { kind: "guess", level: "beginner", ticket: big(20000), goal: big(20000), files: Array.from({ length: 500 }, (_, i) => `src/a/long/path/file-${i}.ts`) },
+    { kind: "stage", level: "beginner", stage: big(5000), lines: Array.from({ length: 2000 }, () => big(80)), taught: [] },
+    { kind: "exercise", level: "beginner", test: big(20000) },
+    { kind: "understand", level: "beginner", ticket: big(20000), diff: big(50000), review: big(20000) },
+    { kind: "again", level: "beginner", question: big(5000), options: [big(5000), big(5000), big(5000)], picked: 0, correct: 1 },
+  ];
+  const dearest = priceFor("a-model-devcrew-has-no-price-for").price;
+  for (const request of largest) {
+    const promptBytes = Buffer.byteLength(teacherSystem(request.kind, request.level)) + Buffer.byteLength(teacherUser(request, "0123456789ab"));
+    const { firstTurnUsd } = planByTurn({ allowanceUsd: 100, price: dearest, promptBytes, outputLimit: TEACHER_OUTPUT_TOKENS, answerBytes: 0, ceiling: 0 }, () => "");
+    assert.ok(firstTurnUsd <= TEACHER_CALL_MAX_USD, `the largest "${request.kind}" call could cost $${firstTurnUsd.toFixed(3)}, over the $${TEACHER_CALL_MAX_USD} cap`);
+  }
 });

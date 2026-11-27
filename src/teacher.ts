@@ -15,8 +15,14 @@ import type { Choice, Exercise, Level } from "./lesson.ts";
 import { priceFor, utf8Bytes } from "./pricing.ts";
 import { extractJson } from "./reviewer.ts";
 
-/** The most one teacher call may cost, under the lesson's cap and the monthly cap: it is one short reply. */
-export const TEACHER_CALL_MAX_USD = 0.1;
+/**
+ * The most one teacher call may cost, under the lesson's cap and the monthly cap: one short reply. It is set so the
+ * largest call the teacher can be given (every input below is cut to size) fits even on the dearest model DevCrew
+ * knows, a test proves it. At $0.10 the understanding question on a real project's change was refused before it was
+ * made (yemenbreeze, 2026-11-27): it reads the change and the review, and its worst case was $0.14 on Opus. A real call
+ * costs what it costs, about $0.02 to $0.03; this is only its ceiling.
+ */
+export const TEACHER_CALL_MAX_USD = 0.3;
 /**
  * The teacher's output limit per call, in tokens. Arabic takes more tokens per character than English: at 900, the
  * first golden run (M5) had replies cut off, and only their tail came back. The prompt also states each field's limit.
@@ -104,17 +110,17 @@ export function teacherUser(request: TeachRequest, boundary: string): string {
   const body = (() => {
     switch (request.kind) {
       case "plan":
-        return `The customer's complaint:\n${request.ticket}`;
+        return `The customer's complaint:\n${cut(request.ticket)}`;
       case "guess":
-        return `The customer's complaint:\n${request.ticket}\n\nWhat the crew must do (the real cause; the learner has not seen this):\n${request.goal}\n\nThe files the change may touch:\n${request.files.map((f) => `- ${f}`).join("\n")}`;
+        return `The customer's complaint:\n${cut(request.ticket)}\n\n${cut(`What the crew must do (the real cause; the learner has not seen this):\n${request.goal}\n\nThe files the change may touch:\n${request.files.map((f) => `- ${f}`).join("\n")}`)}`;
       case "stage":
-        return `The stage: ${request.stage}\n\nWhat the crew did in it, one line per action:\n${cut(request.lines.map((l) => `- ${l}`).join("\n"))}\n\nConcepts already taught: ${request.taught.length > 0 ? request.taught.join(", ") : "none"}`;
+        return `The stage: ${cut(request.stage, 400)}\n\nWhat the crew did in it, one line per action:\n${cut(request.lines.map((l) => `- ${l}`).join("\n"))}\n\nConcepts already taught: ${request.taught.length > 0 ? request.taught.join(", ") : "none"}`;
       case "exercise":
         return `The new test, as the crew wrote it:\n${cut(request.test)}`;
       case "understand":
-        return `The customer's complaint:\n${request.ticket}\n\nThe change, as a diff:\n${cut(request.diff)}\n\nWhat the reviewers said:\n${cut(request.review, 3000)}`;
+        return `The customer's complaint:\n${cut(request.ticket)}\n\nThe change, as a diff:\n${cut(request.diff)}\n\nWhat the reviewers said:\n${cut(request.review, 3000)}`;
       case "again":
-        return `The question: ${request.question}\n\nThe options:\n${request.options.map((o, i) => `${i}. ${o}`).join("\n")}\n\nThe learner picked: ${request.picked}\nThe correct option: ${request.correct}`;
+        return `The question: ${cut(request.question, 1000)}\n\nThe options:\n${request.options.map((o, i) => `${i}. ${cut(o, 600)}`).join("\n")}\n\nThe learner picked: ${request.picked}\nThe correct option: ${request.correct}`;
     }
   })();
   return `<${tag}>\n${body}\n</${tag}>\n\nReply with the JSON object only.`;

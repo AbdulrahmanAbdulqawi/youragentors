@@ -2792,7 +2792,8 @@ const STEP_WORDS = [
   [/^The three reviewers are reading the change\.$/, () => ["المراجعون الثلاثة يقرؤون التعديل."]],
   [/^The review is done: (\d+) must fix, (\d+) worth fixing, (\d+) minor\.$/, (m) => [`خلصت المراجعة: ${m[1]} لازم يتصلّح، ${m[2]} يستاهل يتصلّح، ${m[3]} بسيط.`]],
   [/^Running the project's own tests on the change(?:: (\d+) suites, one after another)?\.$/, (m) => [m[1] ? `نشغّل اختبارات المشروع نفسه على التعديل: ${m[1]} مجموعات، وحدة بعد وحدة.` : "نشغّل اختبارات المشروع نفسه على التعديل."]],
-  [/^Tests in (.+): (.+)\.$/, (m) => ["الاختبارات في ", ltr(m[1]), ": ", ltr(m[2])]],
+  [/^Tests in (.+): (.+)\.$/, (m) => ["الاختبارات في ", ltr(m[1]), ": ", testWords(m[2])]],
+  [/^The project's tests: (.+)\.$/, (m) => ["اختبارات المشروع نفسه: ", testWords(m[1])]],
   [/^Making the database migration (.+) with dotnet ef in the \.NET test box\.$/, (m) => ["نسوّي تعديل قاعدة البيانات ", ltr(m[1]), " في صندوق اختبار .NET."]],
   [/^Fix round (\d+): the implementer is fixing what was found\.$/, (m) => [`جولة إصلاح ${m[1]}: المنفّذ يصلّح اللي لقوه.`]],
   [/^The implementer is done: it changed nothing\.$/, () => ["خلص المنفّذ: ما غيّر شي."]],
@@ -2811,6 +2812,21 @@ const STEP_WORDS = [
   [/^Refused (a new file|a change to) (.+?): (.+)$/, (m) => [m[1] === "a new file" ? "انرفض ملف جديد " : "انرفض تعديل على ", ltr(m[2]), ": ", ltr(m[3])]],
   [/^Used (.+)$/, (m) => ["استخدم أداة ", ltr(m[1])]],
 ];
+/** How a test suite went (src/test-run.ts, TestVerdict), in Arabic; one not in the list is shown as it is. */
+const TEST_WORDS = {
+  passed: "نجحت كلها",
+  "already failing": "كانت فاشلة قبل التعديل",
+  "new failures": "فيها فشل جديد بسبب التعديل",
+  failed: "فشلت",
+  "cannot judge": "ما قدرنا نحكم عليها",
+  "timed out": "طوّلت وانقطعت",
+  flaky: "نتيجتها تتقلّب",
+  "could not run": "ما قدرت تشتغل",
+  "run yourself": "لازم تشغّلها بنفسك",
+  "not affected": "التعديل ما يمسّها",
+};
+const testWords = (verdict) => TEST_WORDS[verdict] ?? ltr(verdict);
+
 function stepWords(text) {
   for (const [pattern, words] of STEP_WORDS) {
     const m = pattern.exec(text);
@@ -2866,7 +2882,7 @@ function doneSoFar(lesson) {
   if (lesson.project) items.push(lesson.planOkAt ? "انكتبت الخطة، ووافقت عليها." : lesson.projectPlan ? "انكتبت الخطة، وما وصلت لموافقتك." : "ما انكتبت الخطة.");
   if (!lesson.guessAnswer && lesson.stepsWaiting > 0) items.push("الفريق بدأ يشتغل، بس شغله ما ينعرض: الدرس وقف قبل ما تخمّن، والقفل يبقى.");
   else if (lesson.steps.length === 0 && (lesson.planOkAt || !lesson.project)) items.push("الفريق ما بدأ الشغل.");
-  for (const s of lesson.steps) if (/^(The implementer (is done|stopped|failed)|Code checks: |The review is done|Tests in |The migration)/.test(s.text)) items.push(stepWords(s.text));
+  for (const s of lesson.steps) if (/^(The implementer (is done|stopped|failed)|Code checks: |The review is done|Tests in |The project's tests: |The migration)/.test(s.text)) items.push(stepWords(s.text));
   if (lesson.run?.outOfMoney) items.push("المراجعة ما اشتغلت: الباقي من حد الدرس ما كفّى المراجعين.");
   return items;
 }
@@ -2888,7 +2904,7 @@ function endingSheet(lesson) {
 /** The crew in the top bar: who starts and ends each part of the run, by its lines (src/implement.ts). */
 const LEARN_CREW = [["crew-implementer", "المنفّذ"], ["crew-runner", "الفحوصات"], ["crew-correctness", "المراجعون"]];
 const LEARN_CREW_START = [/^(The implementer is reading|Fix round|Carrying on|Fixing the proposal)/, /^(Putting the change in a copy|Making the database migration|Running the project's own tests)/, /^The three reviewers/];
-const LEARN_CREW_END = [/^The implementer (is done|stopped|failed)/, /^(Code checks: |Tests in |The migration)/, /^The review is done/];
+const LEARN_CREW_END = [/^The implementer (is done|stopped|failed)/, /^(Code checks: |Tests in |The project's tests: |The migration)/, /^The review is done/];
 const LEARN_CREW_SAID = { waiting: "ينتظر", working: "يشتغل", done: "خلص", stopped: "وقف" };
 
 /** Each of the three as the lesson stands: waiting, working, done or stopped. */
