@@ -126,7 +126,16 @@ export interface Lesson {
    * How the implement run ended, once it has: with the review's points, and for a run that is not ready, whether it was
    * the lesson's money that ran short (the review could not be paid for).
    */
-  run?: { status: "ready" | "not ready"; why?: string; points?: ReviewPoint[]; outOfMoney?: boolean };
+  run?: {
+    status: "ready" | "not ready";
+    why?: string;
+    points?: ReviewPoint[];
+    outOfMoney?: boolean;
+    /** The lesson's money left the implementer no room to read the plan's files, so it changed nothing (counts as outOfMoney). */
+    cannotRead?: boolean;
+    /** For a run that is not ready: the implementer's own note on what it did and did not do. Model text, shown as text. */
+    handoff?: string;
+  };
   exercise?: Exercise;
   exerciseAnswers: Answer[];
   understand?: Choice;
@@ -255,10 +264,24 @@ export function runReady(lesson: Lesson, understand: Choice, exercise?: Exercise
 }
 
 /** The implement run ended not ready: why, the review's points, and whether the lesson's money ran short. */
-export function runNotReady(lesson: Lesson, why: string, more: { points?: ReviewPoint[]; outOfMoney?: boolean } = {}): Lesson {
+export function runNotReady(
+  lesson: Lesson,
+  why: string,
+  more: { points?: ReviewPoint[]; outOfMoney?: boolean; cannotRead?: boolean; handoff?: string } = {},
+): Lesson {
   must(lesson, ["guessing", "watching"], "finish the run");
   const points = more.points ?? [];
-  const ended: Lesson = { ...lesson, run: { status: "not ready", why, ...(points.length > 0 ? { points } : {}), ...(more.outOfMoney ? { outOfMoney: true } : {}) } };
+  const ended: Lesson = {
+    ...lesson,
+    run: {
+      status: "not ready",
+      why,
+      ...(points.length > 0 ? { points } : {}),
+      ...(more.outOfMoney || more.cannotRead ? { outOfMoney: true } : {}),
+      ...(more.cannotRead ? { cannotRead: true } : {}),
+      ...(more.handoff ? { handoff: more.handoff } : {}),
+    },
+  };
   return lesson.state === "guessing" ? ended : afterRun(ended);
 }
 

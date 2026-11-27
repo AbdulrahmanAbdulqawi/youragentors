@@ -9,7 +9,7 @@
 //   node scripts/learn-demo.ts        then open http://localhost:4411/#/learn
 //
 // How a project lesson ends is picked by a tag in its task (item N8): #plan-fails, #plan-money, #guess-money,
-// #crew-money, #crew-fails, #not-ready, #review-money, #teacher-fails or #system-error; with none it ends ready, with
+// #crew-money, #no-room, #crew-fails, #not-ready, #review-money, #teacher-fails or #system-error; with none it ends ready, with
 // two review points. A practice lesson on "order-total" ends not ready.
 
 import path from "node:path";
@@ -144,6 +144,11 @@ async function implement(args: ImplementArgs): Promise<ImplementRun> {
   await say("The implementer is reading the project and writing the change.", true);
   if (tag("crew-money")) throw new BudgetError("the first turn alone would cost more than the run's allowance");
   if (tag("system-error")) throw new Error("the demo's crew fell over");
+  if (tag("no-room")) {
+    await say("The implementer is done: it changed nothing.");
+    const handoff = `I am proposing no edits, because I could not see enough of the change to make it safely. The server part is clear: in ${code}, check the task's line ends before it is kept. The rest of the goal is in files I was only told about, not shown, and edits must quote existing text exactly.`;
+    return { status: "not ready", headline: "Not ready: the implementer proposed no change; its handoff says why.", reasons: ["the implementer proposed no change; its handoff says why"], handoff, cannotRead: true, costUsd: 0.13 };
+  }
   await say(`Read ${code}`);
   await say(`Searched the code for “trim” in ${path.posix.dirname(code!)}: 2 matching lines`);
   await say(`Changed ${code}`);

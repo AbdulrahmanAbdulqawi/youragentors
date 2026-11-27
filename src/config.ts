@@ -48,7 +48,7 @@ const schema = z.object({
   // Mentor v1, decisions L2 and L6: what one lesson of the learning section may spend, its implement run and teacher together.
   DEVCREW_MAX_USD_PER_LESSON: usd("DEVCREW_MAX_USD_PER_LESSON", 1),
   // Mentor v2, decision N-D3: what one lesson on the learner's own project may spend, its plan, run and teacher together.
-  DEVCREW_MAX_USD_PER_PROJECT_LESSON: usd("DEVCREW_MAX_USD_PER_PROJECT_LESSON", 2),
+  DEVCREW_MAX_USD_PER_PROJECT_LESSON: usd("DEVCREW_MAX_USD_PER_PROJECT_LESSON", 5),
   DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
     .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
     .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")

@@ -125,6 +125,13 @@ export interface ImplementRun {
   review?: string;
   /** The review's points, most serious first, for the learner's page (item N8). */
   points?: ReviewPoint[];
+  /** The implementer's own note: what it changed, what it did not and why. Model text. */
+  handoff?: string;
+  /**
+   * The run's money left the implementer no tool call, so it saw only the files put in its prompt, and it changed
+   * nothing (yemenbreeze at $2.00, 2026-11-27): the lesson's money was short, not the plan.
+   */
+  cannotRead?: boolean;
   costUsd: number;
 }
 
@@ -216,10 +223,15 @@ export function implementWithPipeline(deps: { db: Db; config: Config; callModel:
       ...(outcome.patch ? { patch: outcome.patch } : {}),
       ...(outcome.edits ? { files: outcome.edits.files } : {}),
       ...(outcome.review ? { review: outcome.review.markdown.slice(0, 3000), points: reviewPoints(outcome.review.synthesis.issues) } : {}),
+      ...(outcome.edits?.handoff ? { handoff: outcome.edits.handoff } : {}),
+      ...(planned.prepared.plan.toolCalls === 0 && !outcome.patch ? { cannotRead: true } : {}),
       costUsd: outcome.costUsd,
     };
   };
 }
+
+/** The longest implementer's note a lesson keeps: a few sentences, as its prompt asks. */
+export const HANDOFF_CHARS = 1500;
 
 /** The most review points a lesson keeps, and the longest title: the page lists them, it is not the whole review. */
 export const MAX_REVIEW_POINTS = 8;
@@ -529,7 +541,12 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
   }
   if (run.status === "not ready") {
     if (change) record.change = change;
-    const ending = { points: run.points ?? [], outOfMoney: reviewUnpaid(run.reasons) };
+    const ending = {
+      points: run.points ?? [],
+      outOfMoney: reviewUnpaid(run.reasons),
+      cannotRead: run.cannotRead === true,
+      ...(run.handoff ? { handoff: run.handoff.slice(0, HANDOFF_CHARS) } : {}),
+    };
     return move(deps, record, (l) => runNotReady(l, [run.headline, ...run.reasons].join(" "), ending));
   }
 

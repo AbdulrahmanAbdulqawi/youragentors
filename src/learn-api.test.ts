@@ -212,7 +212,7 @@ test("the learning API lists the Projects page's projects with their branches, a
   const projects = listed.projects as { name: string; branches: string[] }[];
   assert.deepEqual(projects.map((p) => p.name), ["shop"]);
   assert.deepEqual([...projects[0]!.branches].sort(), ["feature/discounts", "main"]);
-  assert.equal(listed.capUsd, 2);
+  assert.equal(listed.capUsd, 5);
 });
 
 test("a project lesson is refused for a project not on the Projects page, a missing or bad branch and an empty task", async () => {
@@ -229,7 +229,7 @@ test("a project lesson end to end: no crew work before the OK, no change before 
   const begun = await call("POST", "/api/learn/lessons", startShop);
   assert.ok(["writing-plan", "plan-to-check"].includes(begun.state), begun.state);
   assert.deepEqual(begun.project, { name: "shop", branch: "main", commit: git(shop, "rev-parse", "main"), ticket: TASK });
-  assert.equal(begun.capUsd, 2);
+  assert.equal(begun.capUsd, 5);
   const id = begun.id;
   const plan = await settled(id, ["writing-plan"]);
   assert.equal(plan.state, "plan-to-check");

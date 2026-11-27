@@ -27,10 +27,15 @@ export function isTestFile(file: string): boolean {
   return TEST_FOLDERS.test(file) || TEST_NAMES.some((pattern) => pattern.test(name));
 }
 
+/** The most lines on either side that are compared line by line; a bigger test file is taken whole between its ends. */
+export const MAX_DIFF_LINES = 2000;
+
 /**
- * The lines `fixed` has that `base` does not, between the lines at the top and at the bottom that both share: for a new
- * file, all of it; for a test added to an existing file, that test. Blank lines at either end are dropped, and at most
- * MAX_TEST_LINES are kept. Empty when the change only removed lines.
+ * The lines `fixed` has that `base` does not: for a new file, all of it; for a file changed in several places, the
+ * longest run of lines it added, so a line the change left alone is never shown as its test. (On yemenbreeze,
+ * 2026-11-27, a date fixed near a test file's top and a test added at its bottom gave every test in between, and the
+ * exercise hid a line the crew never wrote.) Blank lines at either end are dropped, and at most MAX_TEST_LINES are kept.
+ * Empty when the change only removed lines.
  */
 export function addedLines(base: string, fixed: string): string {
   const before = base === "" ? [] : base.split(/\r?\n/);
@@ -39,10 +44,52 @@ export function addedLines(base: string, fixed: string): string {
   while (top < before.length && top < after.length && before[top] === after[top]) top++;
   let bottom = 0;
   while (bottom < before.length - top && bottom < after.length - top && before[before.length - 1 - bottom] === after[after.length - 1 - bottom]) bottom++;
-  const added = after.slice(top, after.length - bottom);
+  const added = longestAddedRun(before.slice(top, before.length - bottom), after.slice(top, after.length - bottom));
   while (added.length > 0 && added[0]!.trim() === "") added.shift();
   while (added.length > 0 && added.at(-1)!.trim() === "") added.pop();
   return added.slice(0, MAX_TEST_LINES).join("\n");
+}
+
+/**
+ * Of the lines in `after` that are not in a longest common run of lines with `before` (what the change added), the
+ * longest unbroken stretch, by lines that are not blank. All of `after` when `before` is empty, or when either side is
+ * over MAX_DIFF_LINES.
+ */
+function longestAddedRun(before: readonly string[], after: readonly string[]): string[] {
+  if (before.length === 0 || before.length > MAX_DIFF_LINES || after.length > MAX_DIFF_LINES) return [...after];
+  // common[i][j]: the longest common run of lines of before[i..] and after[j..].
+  const width = after.length + 1;
+  const common = new Uint16Array((before.length + 1) * width);
+  for (let i = before.length - 1; i >= 0; i--) {
+    for (let j = after.length - 1; j >= 0; j--) {
+      common[i * width + j] = before[i] === after[j] ? common[(i + 1) * width + j + 1]! + 1 : Math.max(common[(i + 1) * width + j]!, common[i * width + j + 1]!);
+    }
+  }
+  const kept = new Array<boolean>(after.length).fill(false);
+  for (let i = 0, j = 0; i < before.length && j < after.length; ) {
+    if (before[i] === after[j]) {
+      kept[j] = true;
+      i++;
+      j++;
+    } else if (common[(i + 1) * width + j]! >= common[i * width + j + 1]!) i++;
+    else j++;
+  }
+  let best: string[] = [];
+  let bestLines = 0;
+  let run: string[] = [];
+  for (let j = 0; j <= after.length; j++) {
+    if (j < after.length && !kept[j]) {
+      run.push(after[j]!);
+      continue;
+    }
+    const lines = run.filter((line) => line.trim() !== "").length;
+    if (lines > bestLines) {
+      best = run;
+      bestLines = lines;
+    }
+    run = [];
+  }
+  return best;
 }
 
 /** The test one file gained: its new JavaScript `test(` blocks when it has any (as in Mentor v1), else its added lines. */

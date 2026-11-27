@@ -1460,6 +1460,7 @@ button.pc-dot { cursor: pointer; }
 .learn-ending-head { display: flex; align-items: center; gap: 10px; }
 .learn-ending-head strong { font-size: 20px; line-height: 1.4; }
 .learn-ending-why { overflow-wrap: anywhere; }
+.learn-handoff { padding: 10px 14px; border-radius: 8px; background: var(--sunk); white-space: pre-wrap; overflow-wrap: anywhere; }
 .learn-why-not { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 10px; background: var(--warn-bg); }
 .learn-next-list { display: flex; flex-direction: column; gap: 10px; }
 .learn-next { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); text-decoration: none; }

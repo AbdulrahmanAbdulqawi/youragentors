@@ -14,6 +14,7 @@ import { learnerView, LessonError, newLesson, type ReviewPoint, writingPlan } fr
 import {
   answer,
   carryOn,
+  HANDOFF_CHARS,
   type ImplementRun,
   type LessonRecord,
   type LessonRunDeps,
@@ -199,4 +200,20 @@ test("the review's points: at most a few, most serious first as the review gives
   assert.deepEqual(Object.keys(points[0]!).sort(), ["file", "line", "severity", "title"], "nothing but what the page shows");
   assert.equal(reviewUnpaid(["the proposal was not reviewed: no money"]), true);
   assert.equal(reviewUnpaid(["1 test failed"]), false);
+});
+
+test("not ready, money: no room left for the implementer to read the plan's files; its own note is kept", async () => {
+  const handoff = "I am proposing no edits, because I could not see enough of the change to make it safely.";
+  const { deps } = setup({ status: "not ready", headline: "Not ready: the implementer proposed no change; its handoff says why.", reasons: ["the implementer proposed no change; its handoff says why"], handoff: handoff + " ".repeat(10) + "x".repeat(3000), cannotRead: true, costUsd: 0.13 });
+  const { record, done } = await startLesson(deps, { id: "0123456789ab", learner: "Salem", level: "beginner", bugId: "booking-date" });
+  await done;
+  assert.equal(learnerView(record.lesson).run, undefined, "nothing of the run, its note included, before the guess");
+  await answer(deps, record, { kind: "guess", picked: 0 });
+  assert.equal(record.lesson.state, "not-ready");
+  const run = learnerView(record.lesson).run!;
+  assert.equal(run.outOfMoney, true, "the page offers to raise the limit");
+  assert.equal(run.cannotRead, true);
+  assert.ok(run.handoff!.startsWith(handoff), "the implementer's note, as it wrote it");
+  assert.equal(run.handoff!.length, HANDOFF_CHARS, "cut to a few sentences");
+  await noApprove(deps, record);
 });

@@ -549,7 +549,7 @@ New:
 
 ### Money
 
-A project lesson has its own cap, `DEVCREW_MAX_USD_PER_PROJECT_LESSON` (default $2.00, decision N-D3), inside the monthly cap (N5). It covers the plan's draft, the teacher and the implement run with its review; the teacher keeps its reserve as in v1. Practice lessons keep `DEVCREW_MAX_USD_PER_LESSON` ($1.00). Real projects have bigger files than the restaurant, so their reviews need more room. Expected on yemenbreeze: about $0.05 for the plan and $0.30 to $1.00 for the lesson.
+A project lesson has its own cap, `DEVCREW_MAX_USD_PER_PROJECT_LESSON` (default $5.00, decision N-D3, raised from $2.00 after the first real lesson), inside the monthly cap (N5). It covers the plan's draft, the teacher and the implement run with its review; the teacher keeps its reserve as in v1. Practice lessons keep `DEVCREW_MAX_USD_PER_LESSON` ($1.00). Real projects have bigger files than the restaurant, so their reviews need more room. On yemenbreeze (2026-11-27), a lesson on a 7-to-9-file change cost $1.48: $0.40 for the plan, $0.19 for the teacher, $0.90 for the crew and its review; at $2.00 its implementer had no room to read the plan's files.
 
 ### The data kept
 

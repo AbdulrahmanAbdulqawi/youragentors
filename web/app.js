@@ -2883,7 +2883,11 @@ function doneSoFar(lesson) {
   if (!lesson.guessAnswer && lesson.stepsWaiting > 0) items.push("الفريق بدأ يشتغل، بس شغله ما ينعرض: الدرس وقف قبل ما تخمّن، والقفل يبقى.");
   else if (lesson.steps.length === 0 && (lesson.planOkAt || !lesson.project)) items.push("الفريق ما بدأ الشغل.");
   for (const s of lesson.steps) if (/^(The implementer (is done|stopped|failed)|Code checks: |The review is done|Tests in |The project's tests: |The migration)/.test(s.text)) items.push(stepWords(s.text));
-  if (lesson.run?.outOfMoney) items.push("المراجعة ما اشتغلت: الباقي من حد الدرس ما كفّى المراجعين.");
+  if (lesson.run?.outOfMoney) {
+    items.push(lesson.run.cannotRead
+      ? "المنفّذ ما قدر يقرأ ملفات الخطة: الباقي من حد الدرس ما كفّى إلا للي انعرض له من أول، فما غيّر شي."
+      : "المراجعة ما اشتغلت: الباقي من حد الدرس ما كفّى المراجعين.");
+  }
   return items;
 }
 
@@ -2891,10 +2895,13 @@ function doneSoFar(lesson) {
 function endingSheet(lesson) {
   const kind = lesson.state === "not-ready" ? (lesson.run?.outOfMoney ? "not-ready-money" : "not-ready") : lesson.stopKind ?? "error";
   const ending = ENDINGS[kind] ?? ENDINGS.error;
-  return h("section", { class: "sheet learn-ending", role: "alert", "aria-label": ending.title },
-    h("div", { class: "learn-ending-head" }, icon("ui-alert", { size: 28, stamp: false }), h("strong", {}, ending.title)),
+  const title = kind === "not-ready-money" && lesson.run?.cannotRead ? "فلوس الدرس ما كفّت المنفّذ يقرأ ملفات الخطة" : ending.title;
+  return h("section", { class: "sheet learn-ending", role: "alert", "aria-label": title },
+    h("div", { class: "learn-ending-head" }, icon("ui-alert", { size: 28, stamp: false }), h("strong", {}, title)),
     lesson.stopReason && h("p", { class: "learn-ending-why" }, h("span", { class: "muted" }, "السبب: "), h("span", { dir: "auto" }, lesson.stopReason)),
     h("div", { class: "learn-plan-part" }, h("h3", {}, "اللي انسوّى"), h("ul", { class: "learn-plan-list" }, doneSoFar(lesson).map((item) => h("li", {}, item)))),
+    // The implementer's own note: why it changed what it did, or nothing. Its words, as text.
+    lesson.run?.handoff && h("div", { class: "learn-plan-part" }, h("h3", {}, "ما قاله المنفّذ، بكلامه"), h("p", { class: "learn-handoff", dir: "auto" }, lesson.run.handoff)),
     h("p", { class: "small muted" }, "صرف الدرس ", usd(lesson.spentUsd), " من ", usd(lesson.capUsd), "، وما يصرف فوق حدّه أبدًا."),
     h("div", { class: "learn-why-not" }, h("strong", {}, "ليش ما تقدر توافق؟"),
       h("span", {}, "التعديل ما ينعرض للموافقة إلا إذا جهز، وراجعه المراجعون، وفهمته أنت. مثل رسالة ما تنرسل قبل ما يقرأها أحد.")),
@@ -2927,7 +2934,8 @@ function crewStates(lesson) {
   // paid for); not ready after every part finished means the reviewers found what must be fixed. A lesson the teacher
   // could not finish leaves the crew as it was: the crew did its part.
   if (["stopped", "not-ready"].includes(lesson.state) && current >= 0 && lesson.stopKind !== "teacher") {
-    let at = states[current] === "done" ? current + 1 : current;
+    // The implementer that could not read the plan's files is where it stopped, though it said it was done.
+    let at = lesson.run?.cannotRead ? 0 : states[current] === "done" ? current + 1 : current;
     if (at > 2) at = lesson.state === "not-ready" ? 2 : -1;
     if (at >= 0) states[at] = "stopped";
   }

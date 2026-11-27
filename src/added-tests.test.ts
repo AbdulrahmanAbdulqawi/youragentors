@@ -190,3 +190,46 @@ test("a change that adds no test gives no exercise: the lesson goes straight to 
   assert.equal(lesson.exercise, undefined);
   assert.equal(exerciseCalls, 0, "the teacher is not even asked");
 });
+
+test("a test file changed in two places gives only what was added: never a line the change left alone", () => {
+  // As on yemenbreeze (2026-11-27): a date fixed in the helper at the top, and a new test added at the bottom.
+  const base = [
+    "public class RegistrationWaitlistTests",
+    "{",
+    "    private Task<string> CreateEventAsync() => Seed(new DateOnly(2026, 12, 1));",
+    "",
+    "    [Fact]",
+    "    public async Task Waitlists_When_Full()",
+    "    {",
+    "        var result = await Register();",
+    '        Assert.Equal("Waitlisted", result!.Status);',
+    "    }",
+    "}",
+  ].join("\n");
+  const fixed = [
+    "public class RegistrationWaitlistTests",
+    "{",
+    "    private Task<string> CreateEventAsync() => Seed(Today().AddDays(30));",
+    "",
+    "    [Fact]",
+    "    public async Task Waitlists_When_Full()",
+    "    {",
+    "        var result = await Register();",
+    '        Assert.Equal("Waitlisted", result!.Status);',
+    "    }",
+    "",
+    "    [Fact]",
+    "    public async Task Rejects_Past_Event()",
+    "    {",
+    "        var response = await RegisterFor(Today().AddDays(-1));",
+    "        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);",
+    "    }",
+    "}",
+  ].join("\n");
+  const added = addedLines(base, fixed);
+  assert.match(added, /Rejects_Past_Event/);
+  assert.match(added, /HttpStatusCode\.BadRequest/);
+  assert.doesNotMatch(added, /Waitlisted|Waitlists_When_Full|CreateEventAsync/, "nothing the change left alone, and not the smaller change");
+  // A new file is still all of it.
+  assert.equal(addedLines("", fixed), fixed.split("\n").slice(0, MAX_TEST_LINES).join("\n"));
+});
