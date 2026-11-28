@@ -10,7 +10,8 @@ import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { parseSpec, SpecError } from "./spec.ts";
 import { FILE_LIST_BYTES, fileList } from "./implementer.ts";
-import { parseDraft, prepareSpecWriter, SPEC_WRITER_TOOL_CALLS, specWriterPrompt, writeSpecDraft } from "./spec-writer.ts";
+import { parseDraft, prepareSpecWriter, replyForLog, SPEC_WRITER_TOOL_CALLS, SPEC_WRITER_TRIES, specWriterPrompt, writeSpecDraft } from "./spec-writer.ts";
+import type { ActivityLine } from "./activity.ts";
 import { parsePlan, PLANNER_TOOL_CALLS, plannerPrompt } from "./planner.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
@@ -263,6 +264,101 @@ test("the spec writer gets tools up to its ceiling when the money covers one rou
   const { prepared } = await draft({ spec: goodSpec, notes: "x" });
   assert.equal(prepared.plan.toolCalls, SPEC_WRITER_TOOL_CALLS);
   assert.ok(prepared.plan.firstTurnUsd <= prepared.plan.allowanceUsd);
+});
+
+/**
+ * A reply broken the way the live run of 2026-11-28 most likely was: a sentence before the JSON, and a double quote
+ * inside a string that was not escaped, more than 2,000 characters in (the run log kept only the first 2,000).
+ */
+const brokenReply =
+  "I've read the files, and I'm writing the draft now.\n\n" +
+  `{"spec": {"goal": "Charge the full price when the code is unknown.", "files": ["src/checkout.js", "test/checkout.test.js"], ` +
+  `"checks": [{"id": "test-covers-unknown", "file": "test/checkout.test.js", "pattern": "NOPE", "must": "match", "why": "${"a test uses an unknown code. ".repeat(80)}"}], ` +
+  `"forYou": ["The page says "Code not found" and charges the full price."]}, "notes": "x"}`;
+const brokenSpot = brokenReply.indexOf("Code not found");
+
+/** A draft whose model gives `replies` in turn, each try costing `costUsd`; what was asked, logged and shown. */
+async function draftTries(replies: string[], opts: { costUsd?: number; maxUsdPerRun?: number } = {}) {
+  const { repo, base } = makeRepo();
+  try {
+    const { db, runs } = fakeDb();
+    const requests: ModelRequest[] = [];
+    const callModel: CallModel = async (request) => {
+      requests.push(request);
+      const text = replies[Math.min(requests.length, replies.length) - 1]!;
+      request.onProgress?.({ spentUsd: opts.costUsd ?? 0.03 });
+      return { text, inputTokens: 900, outputTokens: 250, costUsd: opts.costUsd ?? 0.03, apiDurationMs: 700 };
+    };
+    const runConfig = opts.maxUsdPerRun ? { ...config, budget: { ...config.budget, maxUsdPerRun: opts.maxUsdPerRun } } : config;
+    const prepared = await prepareSpecWriter({ db, config: runConfig, toolNames: ["read_file"] }, ticket, repo, base);
+    const lines: ActivityLine[] = [];
+    const spentSeen: number[] = [];
+    const deps = { db, config: runConfig, callModel, tools: [fakeReadFile], onActivity: (l: ActivityLine) => lines.push(l), onSpent: (usd: number) => spentSeen.push(usd) };
+    const result = writeSpecDraft(deps, ticket, prepared, { repoRoot: repo, base: "main", baseCommit: base, project: "shop" });
+    const detail = (i: number) => JSON.parse(String(runs[i]![7])) as Record<string, unknown>;
+    return { result, runs, requests, prepared, lines, spentSeen, detail };
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+test("a reply whose JSON breaks is logged with where it broke, and asked for once more within the same money", async () => {
+  assert.ok(brokenSpot > 2000, "the broken spot is past what the log used to keep");
+  const good = JSON.stringify({ spec: goodSpec, notes: "Fine." });
+  const { result, runs, requests, prepared, lines, spentSeen, detail } = await draftTries([brokenReply, good]);
+  const d = await result;
+  assert.deepEqual(d.spec.files, goodSpec.files, "the second try's draft is used");
+  assert.equal(SPEC_WRITER_TRIES, 2);
+  assert.equal(requests.length, 2, "asked twice");
+  assert.ok(Math.abs(requests[1]!.maxUsd - (prepared.plan.allowanceUsd - 0.03)) < 1e-9, "the second try gets only what the first left");
+  assert.equal(requests[1]!.user, requests[0]!.user, "the same request: no new prompt");
+  assert.equal(d.usage.costUsd, 0.06, "the cost counts both tries");
+  assert.equal(spentSeen.at(-1), 0.06, "the page's spend counts both tries");
+  assert.ok(lines.some((l) => l.text === "The spec writer's reply could not be read: asking it once more."), "the person watching is told");
+
+  assert.equal(runs.length, 2, "each try is logged, with its own cost");
+  assert.deepEqual([runs[0]![5], runs[0]![6], runs[1]![5], runs[1]![6]], [0.03, false, 0.03, true]);
+  const first = detail(0);
+  assert.match(String(first.error), /not the JSON object asked for \(Expected ',' or '\]' after array element/);
+  assert.equal(first.try, 1);
+  assert.equal(first.brokenAt, brokenSpot, "where it broke, counted in the whole reply, the sentence before the JSON included");
+  assert.equal(String(first.reply).length, 2000, "the start is kept as before");
+  assert.ok(String(first.aroundBreak).includes('"The page says "⟪JSON broke here⟫Code not found'), "the broken spot itself is kept");
+  assert.equal(detail(1).try, 2);
+});
+
+test("a reply broken twice fails after two tries; a bad spec and too little money left are not asked again", async () => {
+  const twice = await draftTries([brokenReply, brokenReply]);
+  await assert.rejects(twice.result, /not the JSON object asked for.*Nothing was written/);
+  assert.equal(twice.requests.length, 2, "two tries, no more");
+  assert.deepEqual([twice.runs.length, twice.runs[0]![6], twice.runs[1]![6]], [2, false, false]);
+
+  // A reply that reads as JSON but is not a valid spec is the model's answer, not a slip in writing it: not asked again.
+  const badSpec = await draftTries([JSON.stringify({ spec: { ...goodSpec, goal: "" }, notes: "x" })]);
+  await assert.rejects(badSpec.result, /not a valid spec/);
+  assert.equal(badSpec.requests.length, 1);
+
+  // The first try used nearly all of the run's money: a second one would not fit, so it is not made.
+  const poor = await draftTries([brokenReply, JSON.stringify({ spec: goodSpec, notes: "x" })], { costUsd: 0.49 });
+  await assert.rejects(poor.result, /not the JSON object asked for.*It was not asked again: This ticket cannot be drafted within \$0\.01/s);
+  assert.equal(poor.requests.length, 1, "no call beyond the money");
+  assert.equal(poor.runs.length, 1);
+});
+
+test("the broken spot is found in a fenced reply too, and a reply with no JSON keeps only its start", () => {
+  const fenced = '```json\n{"spec": {"goal": "a "b" c"}, "notes": ""}\n```';
+  const caught = (reply: string) => {
+    try {
+      parseDraft(reply, ticket);
+    } catch (error) {
+      return error;
+    }
+    assert.fail("the reply should not parse");
+  };
+  const logged = replyForLog(fenced, caught(fenced));
+  assert.equal(logged.brokenAt, fenced.indexOf('b" c'));
+  assert.ok(logged.aroundBreak?.includes('"a "⟪JSON broke here⟫b" c"'));
+  assert.deepEqual(replyForLog("no json here", caught("no json here")), { reply: "no json here" });
 });
 
 test("a drafted question is always left open for the person, whatever answer the model wrote", () => {

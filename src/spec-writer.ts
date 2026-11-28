@@ -11,14 +11,14 @@
 import { randomBytes } from "node:crypto";
 import { type OnActivity, reportingTools, toldLine } from "./activity.ts";
 import { type CallModel, MAX_OUTPUT_TOKENS, ModelError, type ModelResponse, type ModelTool } from "./agent.ts";
-import { allowanceForRun, planByTurn, spentThisMonth, type TurnPlan } from "./budget.ts";
+import { allowanceForRun, BudgetError, planByTurn, spentThisMonth, type TurnPlan } from "./budget.ts";
 import { type Config, requireCredentials } from "./config.ts";
 import { type Db, logRun } from "./db.ts";
 import { forbiddenFile } from "./edits.ts";
 import { fileList, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { maxTokens, type Price, priceFor, utf8Bytes } from "./pricing.ts";
 import { gitRead } from "./repo.ts";
-import { extractJson } from "./reviewer.ts";
+import { extractJson, JsonReplyError } from "./reviewer.ts";
 import { DRAFT_KEY, DRAFT_NOTE, parseSpec, type Spec } from "./spec.ts";
 
 /** The ceiling on the spec writer's tool calls; below it, money decides (decision D12). */
@@ -110,6 +110,11 @@ export interface PreparedSpecWriter {
   prompt: { system: string; user: string };
   plan: SpecWriterPlan;
   boundary: string;
+  /**
+   * The same call planned again within `allowanceUsd`, for a second try after a reply that could not be read: the
+   * same prompt, its tool calls fitted to the money left. Throws BudgetError when not even its first turn fits.
+   */
+  again: (allowanceUsd: number) => { prompt: { system: string; user: string }; plan: SpecWriterPlan };
 }
 
 /** Builds the prompt and plans the call. Throws BudgetError before any model call when it does not fit. */
@@ -123,12 +128,15 @@ export async function prepareSpecWriter(
   const files = await fileList(repoRoot, baseCommit);
   const boundary = randomBytes(6).toString("hex");
   const sized = specWriterPrompt(ticket, files, boundary, { names: deps.toolNames, maxCalls: SPEC_WRITER_TOOL_CALLS });
-  const plan = planSpecWriter({
-    allowanceUsd,
-    price: priceFor(deps.config.model).price,
-    promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user),
-  });
-  return { prompt: specWriterPrompt(ticket, files, boundary, { names: deps.toolNames, maxCalls: plan.toolCalls }), plan, boundary };
+  const planFor = (allowance: number) => {
+    const plan = planSpecWriter({
+      allowanceUsd: allowance,
+      price: priceFor(deps.config.model).price,
+      promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user),
+    });
+    return { prompt: specWriterPrompt(ticket, files, boundary, { names: deps.toolNames, maxCalls: plan.toolCalls }), plan };
+  };
+  return { ...planFor(allowanceUsd), boundary, again: planFor };
 }
 
 export interface SpecDraft {
@@ -189,7 +197,10 @@ export function parseDraft(reply: string, ticket: string): SpecDraft {
   try {
     json = extractJson(reply);
   } catch (error) {
-    throw new Error(`The spec writer's reply is not the JSON object asked for (${(error as Error).message}). Nothing was written.`);
+    // The cause says where the JSON broke, for the run log, and marks a reply worth asking for once more.
+    throw new Error(`The spec writer's reply is not the JSON object asked for (${(error as Error).message}). Nothing was written.`, {
+      cause: error,
+    });
   }
   const { spec, notes } = (json ?? {}) as { spec?: unknown; notes?: unknown };
   if (typeof spec !== "object" || spec === null || Array.isArray(spec)) {
@@ -223,9 +234,37 @@ export interface SpecWriterDeps {
 }
 
 /**
- * Drafts a spec and logs the run (kind `implement-spec`). Throws when the
- * call fails or the draft is bad; the run is logged either way, with what it
- * cost, and nothing is written.
+ * Tries for one draft. A reply whose JSON cannot be read is asked for once more (a live run on 2026-11-28 broke
+ * this way once, and the same ticket drafted fine on the next try); a draft that reads but is not a valid spec is not.
+ */
+export const SPEC_WRITER_TRIES = 2;
+
+/** How much of a bad reply the run log keeps from its start, and on each side of where its JSON broke. */
+const LOG_REPLY_START = 2000;
+const LOG_AROUND_BREAK = 600;
+
+/**
+ * What the run log keeps of a reply that could not be used: its start, and, when its JSON broke further on, the text
+ * around that spot with a marker in it, so the cause can be read afterwards (the start alone missed it on 2026-11-28).
+ */
+export function replyForLog(reply: string, error: unknown): { reply: string; brokenAt?: number; aroundBreak?: string } {
+  const cause = error instanceof Error ? error.cause : undefined;
+  const at = cause instanceof JsonReplyError ? cause.at : undefined;
+  const kept = { reply: reply.slice(0, LOG_REPLY_START) };
+  if (at === undefined || at < 0 || at > reply.length) return kept;
+  const from = Math.max(0, at - LOG_AROUND_BREAK);
+  const to = Math.min(reply.length, at + LOG_AROUND_BREAK);
+  return { ...kept, brokenAt: at, aroundBreak: `${reply.slice(from, at)}⟪JSON broke here⟫${reply.slice(at, to)}` };
+}
+
+/** Whether a draft failed because its reply's JSON could not be read: the one failure worth asking for again. */
+const unreadable = (error: unknown): boolean => error instanceof Error && error.cause instanceof JsonReplyError;
+
+/**
+ * Drafts a spec and logs each try as a run (kind `implement-spec`). A reply whose JSON cannot be read is asked for
+ * once more, planned within what is left of the first try's money (`prepared.again`); with too little left, it is
+ * not. Throws when the call fails or no try gives a valid draft; every try is logged with what it cost, and nothing
+ * is written. The usage returned counts every try.
  */
 export async function writeSpecDraft(
   deps: SpecWriterDeps,
@@ -234,63 +273,81 @@ export async function writeSpecDraft(
   where: { repoRoot: string; base: string; baseCommit: string; project?: string },
 ): Promise<SpecDraft & { usage: { inputTokens: number; outputTokens: number; costUsd: number }; toolCalls: string[] }> {
   const { db, config } = deps;
-  const started = Date.now();
-  const toolCalls: string[] = [];
-  const tools = reportingTools(
-    deps.tools.map((tool) => ({
-      ...tool,
-      run: async (args: Record<string, unknown>) => {
-        toolCalls.push(`${tool.name}(${JSON.stringify(args)})`);
-        return tool.run(args);
-      },
-    })),
-    deps.onActivity,
-  );
+  const allToolCalls: string[] = [];
+  const spent = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   let toldShown = false;
-  const onProgress = (progress: { spentUsd: number; told?: "budget" | "tool limit" }) => {
-    deps.onSpent?.(progress.spentUsd);
-    if (progress.told && !toldShown) {
-      toldShown = true;
-      deps.onActivity?.(toldLine("spec writer", progress.told));
-    }
-  };
-  const log = (ok: boolean, usage: { inputTokens: number; outputTokens: number; costUsd: number }, detail: Record<string, unknown>) =>
-    logRun(db, {
-      kind: "implement-spec",
-      // The project, so spending can be counted per project.
-      repo: where.project,
-      durationMs: Date.now() - started,
-      ...usage,
-      ok,
-      detail: { ...where, model: config.model, auth: config.auth.mode, plan: prepared.plan, toolCalls, ...detail },
-    });
+  let attempt = { prompt: prepared.prompt, plan: prepared.plan };
 
-  let response;
-  try {
-    response = await deps.callModel({
-      credentials: requireCredentials(config),
-      model: config.model,
-      ...prepared.prompt,
-      maxUsd: prepared.plan.allowanceUsd,
-      tools:
-        prepared.plan.toolCalls > 0 && tools.length > 0
-          ? { maxCalls: prepared.plan.toolCalls, list: tools, resultBytes: IMPLEMENTER_TOOL_BYTES }
-          : undefined,
-      onProgress,
-    });
-  } catch (error) {
-    const costUsd = error instanceof ModelError ? error.costUsd : 0;
-    await log(false, { inputTokens: 0, outputTokens: 0, costUsd }, { error: (error as Error).message });
-    throw error;
-  }
-  const usage = { inputTokens: response.inputTokens, outputTokens: response.outputTokens, costUsd: response.costUsd };
-  try {
-    const parsed = parseDraft(response.text, ticket);
-    const draft = { ...parsed, notes: joinNotes(parsed.notes, finishNote(response.finishedEarly, "spec writer")) };
-    await log(true, usage, { spec: draft.spec, notes: draft.notes, removed: draft.removed, modelsUsed: response.modelsUsed });
-    return { ...draft, usage, toolCalls };
-  } catch (error) {
-    await log(false, usage, { error: (error as Error).message, reply: response.text.slice(0, 2000) });
-    throw error;
+  for (let tryNumber = 1; ; tryNumber++) {
+    const started = Date.now();
+    const toolCalls: string[] = [];
+    const tools = reportingTools(
+      deps.tools.map((tool) => ({
+        ...tool,
+        run: async (args: Record<string, unknown>) => {
+          const call = `${tool.name}(${JSON.stringify(args)})`;
+          toolCalls.push(call);
+          allToolCalls.push(call);
+          return tool.run(args);
+        },
+      })),
+      deps.onActivity,
+    );
+    const spentBefore = spent.costUsd;
+    const onProgress = (progress: { spentUsd: number; told?: "budget" | "tool limit" }) => {
+      deps.onSpent?.(spentBefore + progress.spentUsd);
+      if (progress.told && !toldShown) {
+        toldShown = true;
+        deps.onActivity?.(toldLine("spec writer", progress.told));
+      }
+    };
+    const plan = attempt.plan;
+    const log = (ok: boolean, usage: { inputTokens: number; outputTokens: number; costUsd: number }, detail: Record<string, unknown>) =>
+      logRun(db, {
+        kind: "implement-spec",
+        // The project, so spending can be counted per project.
+        repo: where.project,
+        durationMs: Date.now() - started,
+        ...usage,
+        ok,
+        detail: { ...where, model: config.model, auth: config.auth.mode, plan, try: tryNumber, toolCalls, ...detail },
+      });
+
+    let response;
+    try {
+      response = await deps.callModel({
+        credentials: requireCredentials(config),
+        model: config.model,
+        ...attempt.prompt,
+        maxUsd: plan.allowanceUsd,
+        tools: plan.toolCalls > 0 && tools.length > 0 ? { maxCalls: plan.toolCalls, list: tools, resultBytes: IMPLEMENTER_TOOL_BYTES } : undefined,
+        onProgress,
+      });
+    } catch (error) {
+      const costUsd = error instanceof ModelError ? error.costUsd : 0;
+      await log(false, { inputTokens: 0, outputTokens: 0, costUsd }, { error: (error as Error).message });
+      throw error;
+    }
+    const usage = { inputTokens: response.inputTokens, outputTokens: response.outputTokens, costUsd: response.costUsd };
+    spent.inputTokens += usage.inputTokens;
+    spent.outputTokens += usage.outputTokens;
+    spent.costUsd += usage.costUsd;
+    try {
+      const parsed = parseDraft(response.text, ticket);
+      const draft = { ...parsed, notes: joinNotes(parsed.notes, finishNote(response.finishedEarly, "spec writer")) };
+      await log(true, usage, { spec: draft.spec, notes: draft.notes, removed: draft.removed, modelsUsed: response.modelsUsed });
+      return { ...draft, usage: { ...spent }, toolCalls: allToolCalls };
+    } catch (error) {
+      await log(false, usage, { error: (error as Error).message, ...replyForLog(response.text, error) });
+      if (!unreadable(error) || tryNumber >= SPEC_WRITER_TRIES) throw error;
+      // Asked for once more, within what is left of the money this draft was planned with: never more.
+      try {
+        attempt = prepared.again(prepared.plan.allowanceUsd - spent.costUsd);
+      } catch (budget) {
+        if (!(budget instanceof BudgetError)) throw budget;
+        throw new Error(`${(error as Error).message} It was not asked again: ${budget.message}`, { cause: error });
+      }
+      deps.onActivity?.({ text: "The spec writer's reply could not be read: asking it once more." });
+    }
   }
 }
