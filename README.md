@@ -563,6 +563,7 @@ Approving a lesson only marks it done. A finished lesson on a project then offer
 
 - **What it does:** it saves the crew's change as a normal proposal under DevCrew's own `proposals/`, the same files an Implement run saves, into the lesson's branch. The project is not touched and nothing is pushed. One lesson becomes one proposal.
 - **Then, on the proposal's page:** as for any proposal. Accept the files outside the plan if there are any, then "Open a draft pull request…" and type yes (`open-pr`). A person merges on GitHub.
+- **What the screens show** (the design "From a finished lesson to a pull request"): the send box shows the road in three steps; the proposal links back to its lesson; before a pull request, two numbered steps, the files outside the plan with the implementer's reason for each, then the pull request, locked until they are accepted; the plan shows the commit it is built from and the description GitHub will show; once open, what happens now. What GitHub shows names Your Agentors.
 - **Lessons finished before N10** kept only part of their run: their proposal is made from what they kept (the plan, the change, the review's points, the checks and the tests' verdict), and says so.
 - **Practice lessons** are never sent: the restaurant is a copy made for the lesson.
 - **Skills:** as in v1, each with its proof. With decision N-D5, also the parts of the project the learner has met, taken from the top folders of the files each approved lesson changed.

@@ -319,10 +319,11 @@ function prBody(
   const forYou = (spec.forYou ?? []).map((item) => `- [ ] ${item}`).join("\n");
   // What the person decided before anything was built: the pull request's reviewer sees it too.
   const decided = (spec.decisions ?? []).map((d) => `- **${d.question}** ${d.answer}`).join("\n");
+  // People outside read this on GitHub, so it names the product, Your Agentors, never the repository's name (CLAUDE.md).
   return [
-    "> Draft opened by DevCrew from a proposal a person read and approved. Nothing here is merged: review it, let CI run, and merge it yourself.",
+    "> Draft opened by Your Agentors from a proposal a person read and approved. Nothing here is merged: review it, let CI run, and merge it yourself.",
     ...(fixOf
-      ? ["", `> **A fix for DevCrew's pull request on \`${fixOf}\`.** It goes into that branch: merging it updates that pull request. DevCrew never pushes to \`${fixOf}\` itself.`]
+      ? ["", `> **A fix for Your Agentors' pull request on \`${fixOf}\`.** It goes into that branch: merging it updates that pull request. Your Agentors never pushes to \`${fixOf}\` itself.`]
       : []),
     ...(parent
       ? ["", `> **Built on ${parent.spec}'s pull request (${parent.url}).** It goes into that branch, so it shows only its own change. Merge that one first.`]
@@ -330,7 +331,7 @@ function prBody(
     "",
     `**Goal:** ${spec.goal}`,
     "",
-    `**DevCrew's result:** ${String(result.headline)}`,
+    `**Your Agentors' result:** ${String(result.headline)}`,
     "",
     handoff.replace(/^# Handoff from the implementer/m, "## Handoff from the implementer").trim(),
     "",
@@ -561,7 +562,8 @@ export async function openPr(
   const runner = deps.run ?? runProgram;
   if (!(await deps.confirm(`${describePlan(plan)}\n\nType yes to push the branch and open the draft pull request: `))) return undefined;
 
-  const message = `${plan.title}\n\nProposed by DevCrew; approved for a draft pull request by the person who ran open-pr.\nProposal: ${path.basename(plan.proposalDir)}\n`;
+  // The commit is on GitHub too: it names Your Agentors, as the description does.
+  const message = `${plan.title}\n\nProposed by Your Agentors; approved for a draft pull request by the person who ran open-pr.\nProposal: ${path.basename(plan.proposalDir)}\n`;
   return withPatchCommit(
     plan.repoRoot,
     plan.baseCommit,

@@ -53,6 +53,7 @@ test("a saved proposal is listed newest first and read back whole; nothing is ov
     );
 
     const one = await readProposal(dir, older.id);
+    assert.equal(one.fromLesson, null, "made on the Implement page, not sent from a lesson");
     assert.equal(one.handoff, "Done.");
     assert.equal(one.title, "Raise a to 2", "the page is headed by the spec's title");
     assert.equal(one.patch, "diff --git a/a.js b/a.js\n");

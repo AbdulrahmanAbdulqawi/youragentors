@@ -1370,6 +1370,25 @@ button.pc-dot { cursor: pointer; }
 .pc-next { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 24px; align-items: start; }
 .pc-next .pr-box, .pr-box-wrap .pr-box { max-width: none; gap: 14px; }
 .pc-apply { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pc-from-lesson { color: var(--accent-text); }
+/* Before a pull request: the files outside the spec, then the pull request, as two numbered steps (2026-11-28). */
+.pc-next:has(.pr-steps) { grid-template-columns: 1fr; }
+.pr-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+.pr-step { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 16px 18px; border: 1px solid var(--line); background: var(--field); }
+.pr-step-title { display: flex; align-items: center; gap: 10px; margin: 0; }
+.pr-step-n { width: 26px; height: 26px; flex: none; border-radius: 999px; border: 1.5px solid var(--line-3); display: inline-flex; align-items: center; justify-content: center; font: 600 13px var(--mono); }
+.pr-step.now .pr-step-n { background: #f6d77a; border-color: #f6d77a; color: #1f3b36; }
+.pr-outside { display: flex; flex-direction: column; gap: 4px; }
+.pr-outside .k { font: 600 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.pr-outside p { margin: 0; }
+.pr-body > summary { cursor: pointer; font-weight: 600; color: var(--accent-text); min-height: 32px; display: inline-flex; align-items: center; }
+.pr-body-text { margin: 6px 0 0; max-height: 360px; overflow: auto; padding: 12px 14px; background: var(--sunk); border: 1px solid var(--line); font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* After the pull request: what happens now, three steps on GitHub, the one now in gold. */
+.pr-next { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.pr-next li { counter-increment: step; display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1.5px dashed var(--line-3); font-size: 14px; }
+.pr-next li::before { content: counter(step); font: 600 13px var(--mono); color: var(--muted); }
+.pr-next li.now { border-style: solid; border-color: var(--soft-line); background: var(--soft); }
+.pr-next li span { color: var(--text-2); line-height: 1.5; }
 .pc-tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; border-bottom: 2px solid var(--line-3); }
 .pc-tab { flex: none; min-height: 48px; padding: 0 16px; display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font: 600 14px var(--sans); border-radius: 10px 10px 0 0; border: 0; background: transparent; cursor: pointer; }
 .pc-tab b { font: 500 13px var(--mono); color: var(--gold); }
@@ -1435,8 +1454,19 @@ button.pc-dot { cursor: pointer; }
 .learn-done h2 { margin: 0; font-size: 22px; }
 .learn-done h3 { margin: 4px 0 0; }
 /* Sending a finished project lesson to the Implement page: its own box, so it reads as a second, separate step. */
-.learn-send { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; }
-.learn-send p { margin: 0; }
+.learn-send { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 18px 20px; border: 1.5px dashed var(--line-3); background: var(--field); }
+.learn-done .learn-send h3 { margin: 0; font-size: 18px; }
+.learn-send p { margin: 0; line-height: 1.7; }
+.learn-send.sent { border: 1.5px solid var(--good); background: var(--good-bg); }
+.learn-send-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.learn-send-stamp { padding: 2px 10px; border: 1.5px solid var(--good); color: var(--good); font-weight: 700; font-size: 13px; transform: rotate(-3deg); }
+/* The road to a pull request: three stops on a dashed line, the one now in gold. */
+.learn-route { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); }
+.learn-route li { display: flex; align-items: center; gap: 8px; }
+.learn-route li + li::before { content: ""; width: 24px; border-top: 2px dashed var(--line-3); }
+.learn-route li.now { color: var(--text); font-weight: 600; }
+.learn-route-n { width: 26px; height: 26px; flex: none; border-radius: 999px; border: 1.5px solid var(--line-3); display: inline-flex; align-items: center; justify-content: center; }
+.learn-route li.now .learn-route-n { background: #f6d77a; border-color: #f6d77a; color: #1f3b36; font-weight: 700; }
 .learn-skills { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
 .learn-skills li { padding: 6px 12px; border-radius: 999px; background: var(--warn-bg); font-size: 14px; }
 .learn-options.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }

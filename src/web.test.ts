@@ -691,6 +691,9 @@ test("the screen opens a draft pull request only after the word yes, and never p
   assert.equal(planned.repository, "acme/shop");
   assert.match(planned.branch, /^devcrew\/raise-a-to-2-/);
   assert.equal(planned.baseMoved, false);
+  // What the person reads before typing yes: the commit it is built from and the description GitHub will show.
+  assert.match(planned.baseCommit, /^[0-9a-f]{40}$/);
+  assert.match(planned.body, /^> Draft opened by Your Agentors /);
 
   // A proposal that open-pr refuses (no spec, no handoff) is a 400 with the reason.
   assert.equal((await call("GET", `/api/proposals/${proposalId}/pr`)).status, 400);

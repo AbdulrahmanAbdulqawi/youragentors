@@ -110,6 +110,8 @@ interface StoredResult {
   stackedOn?: string[];
   /** The proposal a person asked to fix, that this one carries on (2026-11-23). */
   fixes?: string;
+  /** The finished lesson this proposal was sent from (2026-11-28, src/lesson-proposal.ts). */
+  fromLesson?: { id?: unknown };
   rounds?: Array<{
     round?: number;
     asked?: string[];
@@ -473,6 +475,8 @@ export async function readProposal(proposalsDir: string, id: string) {
     reasons: result.reasons ?? [],
     repoRoot: result.repoRoot ?? "",
     baseCommit: result.baseCommit ?? "",
+    /** The lesson it was sent from, so its page can link back; null for a proposal made on the Implement page. */
+    fromLesson: typeof result.fromLesson?.id === "string" && /^[0-9a-f]{12}$/.test(result.fromLesson.id) ? { id: result.fromLesson.id } : null,
     implementerError: result.implementer?.ok === false ? (result.implementer.error ?? "") : undefined,
     toolCalls: result.implementer?.toolCalls ?? [],
     changedFiles: result.edits?.files ?? [],

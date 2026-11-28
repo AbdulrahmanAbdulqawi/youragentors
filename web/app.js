@@ -1812,10 +1812,17 @@ function prBox(p) {
     const stack = p.pullRequest.stack;
     fill(box,
       h("h2", { class: "subtitle" }, "Already a pull request"),
-      h("p", { class: "small muted" }, `Opened ${when(p.pullRequest.openedAt)} from branch ${p.pullRequest.branch}.`),
+      h("p", { class: "small muted" }, `Opened ${when(p.pullRequest.openedAt)} from branch ${p.pullRequest.branch}. Nothing was merged.`),
       tree,
       stack && h("p", { class: "small muted" }, "number" in stack ? `In GitHub stack ${stack.number}: GitHub moves it down after each merge.` : `Not joined to a GitHub stack: ${stack.notJoined}`),
-      url ? h("div", { class: "row" }, h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub")) : h("p", {}, p.pullRequest.url));
+      url ? h("div", { class: "row" }, h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub")) : h("p", {}, p.pullRequest.url),
+      // What happens now (2026-11-28): the rest is on GitHub and is the person's.
+      h("h3", { class: "card-title" }, "What happens now"),
+      h("ol", { class: "pr-next" },
+        h("li", { class: "now" }, h("strong", {}, "CI runs on GitHub"), h("span", {}, "The project's own checks run on the new branch.")),
+        h("li", {}, h("strong", {}, "You read it there"), h("span", {}, "Its description carries the goal, the implementer's note, the review and what to check by hand.")),
+        h("li", {}, h("strong", {}, "You merge it"), h("span", {}, "Mark it ready and merge when you are happy. It is never merged for you."))),
+      p.fromLesson && h("div", { class: "row" }, h("a", { class: "btn", href: `#/learn/${p.fromLesson.id}` }, "Back to the lesson")));
     return box;
   }
   if (p.status !== "ready") {
@@ -1852,14 +1859,25 @@ function prBox(p) {
         accept.disabled = false;
       }
     });
+    // Two steps side by side (2026-11-28): the files with the implementer's own reason for each, then the pull request,
+    // locked until they are accepted.
+    const one = p.outside.length === 1;
+    accept.textContent = one ? "Accept this file" : "Accept these files";
+    const step = (n, title, ...body) => h("div", { class: `pr-step${n === 1 ? " now" : ""}` },
+      h("h2", { class: "subtitle pr-step-title" }, h("span", { class: "pr-step-n", "aria-hidden": "true" }, String(n)), title), ...body);
     fill(box,
-      h("h2", { class: "subtitle" }, "First, the files outside the spec"),
-      h("p", { class: "small muted" },
-        `This change also touches ${plural(p.outside.length, "file")} the spec did not name: ${p.outside.map((o) => o.file).join(", ")}. ` +
-        `Read why under "Changed outside the spec" and look at ${p.outside.length === 1 ? "it" : "them"} in the change. ` +
-        `A pull request can be opened once you accept ${p.outside.length === 1 ? "it" : "them"}.`),
-      h("div", { class: "row" }, accept),
-      status);
+      h("div", { class: "pr-steps" },
+        step(1, one ? "First, the file outside the spec" : `First, the ${p.outside.length} files outside the spec`,
+          p.outside.map((o) => h("div", { class: "pr-outside" },
+            h("code", { class: "inline break" }, o.file),
+            h("span", { class: "k" }, "Why the implementer changed it"),
+            h("p", { class: "body" }, o.why))),
+          h("div", { class: "row" }, accept, h("span", { class: "small muted" }, `Read ${one ? "it" : "them"} in the change first: Files tab.`)),
+          status),
+        step(2, "Then, a draft pull request",
+          h("p", { class: "small muted" }, `Into ${shortRef(p.base)} on GitHub, as a draft. You see the plan and type yes before anything is pushed.`),
+          h("div", { class: "row" }, h("button", { class: "btn", type: "button", disabled: true }, "Open a draft pull request…")),
+          h("p", { class: "small muted" }, `Waits for your OK on the file${one ? "" : "s"} outside the spec.`))));
     return box;
   }
   const open = h("button", { class: "btn primary", type: "button" }, "Open a draft pull request…");
@@ -1896,7 +1914,11 @@ function prBox(p) {
         h("div", {}, h("span", { class: "muted" }, "Repository"), h("span", { class: "strong" }, plan.repository)),
         h("div", {}, h("span", { class: "muted" }, "New branch"), h("span", { class: "strong break" }, plan.branch)),
         h("div", {}, h("span", { class: "muted" }, "Into"), h("span", { class: "strong" }, `${plan.baseBranch}, as a draft`)),
+        h("div", {}, h("span", { class: "muted" }, "Built from"), h("span", { class: "strong break" }, `${String(plan.baseCommit ?? "").slice(0, 7)} + this proposal's change, ${plural((plan.files ?? []).length, "file")}`)),
         h("div", {}, h("span", { class: "muted" }, "Title"), h("span", { class: "strong break" }, plan.title))),
+      // The description GitHub will show, as it will be sent (2026-11-28). Its text is shown as text, never as HTML.
+      plan.body && h("details", { class: "pr-body", open: true }, h("summary", {}, "What the draft will say on GitHub"), h("pre", { class: "pr-body-text" }, plan.body)),
+      h("p", { class: "small muted" }, `The commit is built in a scratch copy from ${String(plan.baseCommit ?? "").slice(0, 7)}, so edits you have not committed in the project's folder are never in it.`),
       tree,
       plan.parent && h("div", { class: "notice" }, `Built on ${parentName}'s pull request: it goes into that branch, so it shows only its own change. Merge ${parentName}'s first.`),
       joinBox && h("label", { class: "small check-label", for: "pr-stack" }, joinBox,
@@ -2473,6 +2495,9 @@ async function proposalView(id) {
   // One line of facts: the project, the spec, what it was built on, when, how long and what it cost.
   const meta = h("div", { class: "pc-meta" },
     h("span", { class: "chip" }, p.project),
+    // Sent from a finished lesson (2026-11-28): a way back to it, named by its task as the learner typed it.
+    p.fromLesson && h("a", { class: "pc-from-lesson", href: `#/learn/${p.fromLesson.id}` }, "from the lesson ",
+      h("bdi", { dir: "auto" }, `«${String(p.spec?.ticket ?? "").split("\n")[0].slice(0, 40)}${String(p.spec?.ticket ?? "").length > 40 ? "…" : ""}»`)),
     h("strong", { class: "pc-name" }, name),
     (p.builtOn ?? []).length > 0 && h("span", { class: "pc-tree" }, "on ",
       p.builtOn.map((l, i) => [i > 0 && " → ", h("a", { href: `#/proposal/${encodeURIComponent(l.proposalId)}` }, l.spec.replace(/\.json$/, ""))])),
@@ -2576,7 +2601,8 @@ async function proposalView(id) {
       h("div", { class: "finding" },
         h("div", { class: "row" }, h("span", { class: `tag ${item.tag.tone}` }, item.tag.label), h("span", { class: "muted small" }, [`${item.file}:${item.line}`, item.by, item.sure].filter(Boolean).join(" · "))),
         h("h3", { class: "finding-title" }, item.title),
-        h("details", { class: "pc-full", open: item.tag.tone === "bad" }, h("summary", {}, "Why, and how to fix it"),
+        // Open for what must or should be fixed, so the reasons show without a click (2026-11-28); small things stay folded.
+        h("details", { class: "pc-full", open: item.tag.tone === "bad" || item.tag.tone === "warn" }, h("summary", {}, "Why, and how to fix it"),
           h("div", {}, h("p", { class: "body" }, withCode(item.why)), item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix))))))),
   ];
   const testsTab = () => !p.tests ? h("p", { class: "body" }, "The project's tests were not run.")
@@ -3256,15 +3282,21 @@ async function learnLessonView(id) {
    */
   function sendBlock() {
     if (lesson.proposal) {
-      return h("div", { class: "learn-send" },
-        h("h3", { class: "sheet-k" }, "التعديل صار في صفحة Implement"),
-        h("p", {}, "هناك تقرأه كامل، وتوافق على أي ملف برّا الخطة، وبعدها تقدر تفتح مسودة pull request لما تكتب yes. ما ينرفع شي قبلها."),
+      return h("div", { class: "learn-send sent" },
+        h("div", { class: "learn-send-head" }, h("span", { class: "learn-send-stamp" }, "انبعث"), h("h3", {}, "التعديل صار في صفحة Implement")),
+        h("p", {}, "هناك تقرأه كامل مع ملاحظات المراجعين، وتوافق على أي ملف برّا الخطة، وبعدها تقدر تفتح مسودة pull request لما تكتب ", ltr("yes"), ". ما ينرفع شي قبلها."),
         h("a", { class: "btn primary", href: `#/proposal/${encodeURIComponent(lesson.proposal.id)}` }, "افتحه في Implement"));
     }
+    // The road to a pull request, in three steps: this press is the first, the other two are on the Implement page.
+    const stop = (n, now, ...text) => h("li", { class: now ? "now" : "" }, h("span", { class: "learn-route-n", "aria-hidden": "true" }, n), h("span", {}, ...text));
     return h("div", { class: "learn-send" },
-      h("h3", { class: "sheet-k" }, "تبغى التعديل يوصل مشروعك؟"),
+      h("h3", {}, "تبغى التعديل يوصل مشروعك؟"),
       h("p", {}, "ابعثه لصفحة Implement، ويصير اقتراح مثل أي اقتراح يسوّيه الفريق هناك. ", ltr(lesson.project.name),
-        " ما يتغيّر فيه شي، وما يروح شي لـ GitHub إلا لما تفتح مسودة pull request من هناك وتكتب yes."),
+        " ما يتغيّر فيه شي، وما يروح شي لـ GitHub إلا لما تفتح مسودة pull request من هناك وتكتب ", ltr("yes"), "."),
+      h("ol", { class: "learn-route", "aria-label": "الطريق لمسودة pull request" },
+        stop("١", true, "تبعثه"),
+        stop("٢", false, "توافق على أي ملف برّا الخطة"),
+        stop("٣", false, "تكتب ", ltr("yes"), " وتنفتح المسودة")),
       h("button", {
         type: "button",
         class: "btn primary",

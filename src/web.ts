@@ -1544,6 +1544,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           remoteUrl: plan.remoteUrl,
           branch: plan.branch,
           baseBranch: plan.baseBranch,
+          // The commit it is built from, in a scratch copy (never the project's working folder), and the description
+          // GitHub will show: the person reads both before typing yes (2026-11-28).
+          baseCommit: plan.baseCommit,
+          body: plan.body,
           fix: plan.fix,
           files: plan.files,
           title: plan.title,
