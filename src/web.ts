@@ -1587,6 +1587,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       config: () => config,
       callModel: deps.callModel,
       readJson: (request) => readJson(request as IncomingMessage),
+      // A finished lesson on a project is sent to the same proposals the Implement page lists (2026-11-28).
+      proposalsDir,
       ...(deps.lessonsDir ? { lessonsDir: deps.lessonsDir } : {}),
       ...(deps.practiceCopies ? { practiceCopies: deps.practiceCopies } : {}),
       ...(deps.lessonImplement ? { implement: deps.lessonImplement } : {}),

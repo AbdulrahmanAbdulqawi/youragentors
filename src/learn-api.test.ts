@@ -11,6 +11,7 @@ import { createLearnApi, type LessonView } from "./learn-api.ts";
 import { answerGuess, newLesson, planned, runStarted } from "./lesson.ts";
 import type { ImplementArgs, ImplementRun, WritePlanArgs } from "./lesson-run.ts";
 import { loadPracticeBugs, readFix } from "./practice.ts";
+import { listProposals, readProposal } from "./proposals.ts";
 import { HIDDEN_LINE } from "./teacher.ts";
 
 const dir = mkdtempSync(path.join(tmpdir(), "devcrew-learn-api-"));
@@ -147,7 +148,7 @@ const wholeTeacher: CallModel = async (request) => {
 };
 
 let apis = 0;
-function shopApi(options: { implement?: (args: ImplementArgs) => Promise<ImplementRun> } = {}) {
+function shopApi(options: { implement?: (args: ImplementArgs) => Promise<ImplementRun>; proposalsDir?: string } = {}) {
   const plans: WritePlanArgs[] = [];
   const runs: ImplementArgs[] = [];
   const spec = {
@@ -164,6 +165,7 @@ function shopApi(options: { implement?: (args: ImplementArgs) => Promise<Impleme
     readJson: async (request) => request as Record<string, unknown>,
     lessonsDir: path.join(dir, `shop-lessons-${++apis}`),
     practiceCopies: path.join(dir, "shop-practice"),
+    proposalsDir: options.proposalsDir ?? path.join(dir, `shop-proposals-${apis}`),
     writePlan: async (args) => {
       plans.push(args);
       return { spec: { ...spec, ticket: args.ticket }, draftText: JSON.stringify({ draft: "read and OK this plan first", ...spec, ticket: args.ticket }), notes: "", removed: [], costUsd: 0.05 };
@@ -343,4 +345,58 @@ test("changing a project lesson's task: an empty one refused, a new one drafted 
   assert.equal(back.state, "draft");
   await refused(call("POST", `/api/learn/lessons/${id}/plan-ok`, {}), 409);
   assert.equal(runs.length, 0);
+});
+
+test("a finished lesson on a project goes to the Implement page as its run's proposal, once, and only once it is finished", async () => {
+  const proposalsDir = path.join(dir, "sent-proposals");
+  const kept = {
+    "spec.json": "{}\n",
+    "handoff.md": "# Handoff from the implementer\n\nI made an unknown code charge the full price.\n",
+    "result.json": `${JSON.stringify({ status: "ready", headline: "Ready: all 1 checks pass.", repoRoot: shop, base: "0".repeat(40), baseCommit: "0".repeat(40), edits: { files: ["src/checkout.js", "test/checkout.test.js"], outside: [] } })}\n`,
+    "change.patch": PATCH,
+    "review.md": "# Review: no problems\n",
+  };
+  const { call, settled } = shopApi({
+    proposalsDir,
+    implement: async () => ({
+      status: "ready",
+      headline: "Ready.",
+      reasons: [],
+      patch: PATCH,
+      files: new Map([["src/checkout.js", NEW_CHECKOUT], ["test/checkout.test.js", NEW_TEST]]),
+      review: "No problems found.",
+      proposal: kept,
+      costUsd: 0.2,
+    }),
+  });
+  const send = (id: string) => call("POST", `/api/learn/lessons/${id}/send`);
+  const { id } = await call("POST", "/api/learn/lessons", startShop);
+  await settled(id, ["writing-plan"]);
+  await refused(send(id), 409, /approve the change first/);
+  await call("POST", `/api/learn/lessons/${id}/plan-ok`, {});
+  await call("POST", `/api/learn/lessons/${id}/guess`, { picked: 0 });
+  const turn = await settled(id, ["guessing", "watching"]);
+  await refused(send(id), 409, /approve the change first/);
+  if (turn.state === "your-turn") await call("POST", `/api/learn/lessons/${id}/exercise`, { picked: turn.exercise!.options.indexOf("assert.equal(total(), 100);") });
+  const checking = await call("GET", `/api/learn/lessons/${id}`);
+  await call("POST", `/api/learn/lessons/${id}/understand`, { picked: checking.understand!.options.indexOf("صار يحسب المجموع") });
+  await refused(send(id), 409, /approve the change first/);
+  const done = await call("POST", `/api/learn/lessons/${id}/approve`);
+  assert.equal(done.state, "done");
+  assert.equal(done.proposal, undefined, "approving sends nothing");
+  assert.deepEqual(await listProposals(proposalsDir), []);
+
+  const sent = await send(id);
+  assert.match(sent.proposal!.id, new RegExp(`^shop-${git(shop, "rev-parse", "--short=7", "main")}-`));
+  assert.equal((await call("GET", `/api/learn/lessons/${id}`)).proposal?.id, sent.proposal!.id, "kept on the lesson");
+  const proposal = await readProposal(proposalsDir, sent.proposal!.id);
+  assert.equal(proposal.status, "ready");
+  assert.equal(proposal.base, "main", "into the lesson's branch");
+  assert.equal(proposal.baseCommit, git(shop, "rev-parse", "main"));
+  assert.equal(proposal.patch, PATCH);
+  assert.equal(proposal.handoff, "I made an unknown code charge the full price.", "the run's own handoff, kept with the lesson");
+
+  await refused(send(id), 409, /already a proposal on the Implement page/);
+  assert.equal((await listProposals(proposalsDir)).length, 1, "one lesson, one proposal");
+  assert.equal(git(shop, "status", "--porcelain"), "", "the project itself was not touched");
 });

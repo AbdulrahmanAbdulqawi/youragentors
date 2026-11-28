@@ -12,7 +12,7 @@ This repository is private and internal. It is not a product.
 | v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built, with a local screen; posting is a dry run. See [v1 design](#v1-design-the-review-crew) |
 | v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Implementer built and tested with a fake model, not yet run on a real one; see [v2 design](#v2-design-the-implementer) and the v2 summary in PROGRESS.md. Incident scout planned |
 | Mentor v1 | **Learning section**: a teacher agent explains the crew's work in Arabic, a guess before the answer, one part done by the learner, and no approval without understanding | Built and run for real on the practice restaurant; the project's tests in a lesson and the public page are still open. See [Mentor v1 design](#mentor-v1-design-the-learning-section) |
-| Mentor v2 | **Lessons on your own project**: the same lesson on a project from the Projects page, from a task the learner types, in a workbench with the real code beside the lesson | Planned; see [Mentor v2 design](#mentor-v2-design-lessons-on-your-own-project) |
+| Mentor v2 | **Lessons on your own project**: the same lesson on a project from the Projects page, from a task the learner types, in a workbench with the real code beside the lesson | Built on branch `teacher` (N0 to N10) and run for real on yemenbreeze; see [Mentor v2 design](#mentor-v2-design-lessons-on-your-own-project) |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
 
@@ -504,7 +504,7 @@ On a phone the code panel goes under the lesson panel.
 | C5 Watch the crew | `watching` | the change by file | each stage explained, learning moments |
 | C6 Your turn | `your-turn` | the new test, one line hidden | three code choices, two tries |
 | C7 Why, then approve | `checking` | the test complete | the understanding question; approve locked until it is right |
-| C8 Done | `done` | a summary of the change | skills with proof, the parts of the project the learner now knows (decision N-D5) |
+| C8 Done | `done` | a summary of the change | skills with proof, the parts of the project the learner now knows (decision N-D5); «ابعثه لصفحة Implement», which saves the change as a proposal there (N10) |
 | C9 Stopped or not ready | `stopped`, `not-ready` | the change so far | why it stopped, what was done, what to do next; never approve (N8) |
 
 ### A project lesson, step by step
@@ -546,6 +546,7 @@ New:
 | The API: `/api/learn/projects`, project lessons, `plan-ok`, `/code` | `src/learn-api.ts` | N6 |
 | The workbench pages, with the crew's step lines in Arabic | `web/app.js`, `web/app.css` | N7 |
 | Stopped and not-ready pages; the review's points in simple words | `web/app.js` | N8 |
+| Sending a finished lesson to the Implement page as a proposal | `src/lesson-proposal.ts`, `src/learn-api.ts` (`/send`), `web/app.js` | N10 |
 
 ### Money
 
@@ -553,8 +554,17 @@ A project lesson has its own cap, `DEVCREW_MAX_USD_PER_PROJECT_LESSON` (default 
 
 ### The data kept
 
-- **The lesson:** as in v1, plus the project, the branch, the base commit, the task and the plan.
+- **The lesson:** as in v1, plus the project, the branch, the base commit, the task and the plan. A ready run also keeps its proposal's files, and a sent lesson the name of the proposal it became.
 - **No copy of the project:** it is read in place.
+
+### After «تم»: from a lesson to a pull request
+
+Approving a lesson only marks it done. A finished lesson on a project then offers «ابعثه لصفحة Implement», a press of its own (N10, asked for by Abdulrahman on 2026-11-28):
+
+- **What it does:** it saves the crew's change as a normal proposal under DevCrew's own `proposals/`, the same files an Implement run saves, into the lesson's branch. The project is not touched and nothing is pushed. One lesson becomes one proposal.
+- **Then, on the proposal's page:** as for any proposal. Accept the files outside the plan if there are any, then "Open a draft pull request…" and type yes (`open-pr`). A person merges on GitHub.
+- **Lessons finished before N10** kept only part of their run: their proposal is made from what they kept (the plan, the change, the review's points, the checks and the tests' verdict), and says so.
+- **Practice lessons** are never sent: the restaurant is a copy made for the lesson.
 - **Skills:** as in v1, each with its proof. With decision N-D5, also the parts of the project the learner has met, taken from the top folders of the files each approved lesson changed.
 
 Open questions are under "For Abdulrahman to decide (Mentor v2)" in PROGRESS.md (N-D1 to N-D6), each with the default the checklist builds.

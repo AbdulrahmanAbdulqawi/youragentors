@@ -185,7 +185,7 @@ test("only the listed files write files", () => {
       "src/test-boxes.ts":
         "decision D14 (v5, item E2): makes and removes its own build folder under the system temp folder (DevCrew's Dockerfile and run script, and copies of the suite's dependency files read from git); never the target folder",
       "src/proposals.ts":
-        "creates a new folder under DevCrew's own proposals/ (never overwriting one) holding an implement run's result, for the command line and the screen",
+        "creates a new folder under DevCrew's own proposals/ (never overwriting one) holding an implement run's result, for the command line and the screen, or a finished lesson's change sent to the Implement page (2026-11-28)",
       "src/job-store.ts":
         "keeps the screen's jobs (drafts, plans with the person's edits and approvals, results) as one JSON file each under DevCrew's git-ignored .cache/jobs/, so a restart loses none of them; never the target folder",
       "src/config.ts":

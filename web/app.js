@@ -202,7 +202,8 @@ function items(review) {
       fix: note.suggestion ?? "",
       tag: SEVERITY[issue.severity] ?? SEVERITY.nit,
       by: listed((issue.reviewers ?? []).map((r) => REVIEWER[r] ?? r)),
-      sure: sure(issue.confidence),
+      // A lesson from before lessons kept their whole proposal kept no confidence: none is shown, rather than "Not sure".
+      sure: issue.confidence === undefined ? "" : sure(issue.confidence),
       others: (issue.notes ?? []).slice(1),
     };
   };
@@ -2573,7 +2574,7 @@ async function proposalView(id) {
     reviewerRows(p.review),
     findings.length === 0 ? h("p", { class: "body" }, "Nothing worth raising.") : findings.map((item) =>
       h("div", { class: "finding" },
-        h("div", { class: "row" }, h("span", { class: `tag ${item.tag.tone}` }, item.tag.label), h("span", { class: "muted small" }, `${item.file}:${item.line} · ${item.by} · ${item.sure}`)),
+        h("div", { class: "row" }, h("span", { class: `tag ${item.tag.tone}` }, item.tag.label), h("span", { class: "muted small" }, [`${item.file}:${item.line}`, item.by, item.sure].filter(Boolean).join(" · "))),
         h("h3", { class: "finding-title" }, item.title),
         h("details", { class: "pc-full", open: item.tag.tone === "bad" }, h("summary", {}, "Why, and how to fix it"),
           h("div", {}, h("p", { class: "body" }, withCode(item.why)), item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix))))))),
@@ -3249,6 +3250,33 @@ async function learnLessonView(id) {
         : h("li", { class: "learn-line" }, stepWords(s.text)))));
   }
 
+  /**
+   * A finished lesson on the learner's own project can go to the Implement page as a proposal (2026-11-28). Approving
+   * sent nothing; this is its own press. From there a draft pull request opens only after a typed yes.
+   */
+  function sendBlock() {
+    if (lesson.proposal) {
+      return h("div", { class: "learn-send" },
+        h("h3", { class: "sheet-k" }, "التعديل صار في صفحة Implement"),
+        h("p", {}, "هناك تقرأه كامل، وتوافق على أي ملف برّا الخطة، وبعدها تقدر تفتح مسودة pull request لما تكتب yes. ما ينرفع شي قبلها."),
+        h("a", { class: "btn primary", href: `#/proposal/${encodeURIComponent(lesson.proposal.id)}` }, "افتحه في Implement"));
+    }
+    return h("div", { class: "learn-send" },
+      h("h3", { class: "sheet-k" }, "تبغى التعديل يوصل مشروعك؟"),
+      h("p", {}, "ابعثه لصفحة Implement، ويصير اقتراح مثل أي اقتراح يسوّيه الفريق هناك. ", ltr(lesson.project.name),
+        " ما يتغيّر فيه شي، وما يروح شي لـ GitHub إلا لما تفتح مسودة pull request من هناك وتكتب yes."),
+      h("button", {
+        type: "button",
+        class: "btn primary",
+        onclick: async (event) => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          await send("send");
+          button.disabled = false;
+        },
+      }, "ابعثه لصفحة Implement"));
+  }
+
   function lessonParts() {
     const parts = [];
     if (lesson.project && (lesson.state === "draft" || changing)) return [taskForm(lesson.state === "draft" ? "اكتب المهمة" : "غيّر المهمة", "اكتب الخطة")];
@@ -3306,7 +3334,8 @@ async function learnLessonView(id) {
         h("p", { class: "small muted" }, p.level === "junior"
           ? "مستواك الحين: مبرمج مبتدئ. الشرح بيركّز على «ليش» والشغل الاحترافي."
           : `مستواك: مبتدئ. ${p.toNext === 1 ? "درس واحد كمان" : `${p.toNext} دروس كمان`} تفهمها من أول أو ثاني محاولة، وتنتقل للمستوى الثاني.`),
-        h("a", { class: "btn primary", href: "#/learn" }, "درس جديد")));
+        lesson.project && sendBlock(),
+        h("a", { class: lesson.project && !lesson.proposal ? "btn" : "btn primary", href: "#/learn" }, "درس جديد")));
     }
     // A lesson that stopped or did not get ready says so first, above what it got done (part C9).
     if (lesson.state === "stopped" || lesson.state === "not-ready") parts.unshift(endingSheet(lesson));

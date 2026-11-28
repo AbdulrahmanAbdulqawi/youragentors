@@ -10,6 +10,7 @@ import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import { baseFileReader } from "./edits.ts";
 import { fakeRuns } from "./fake-runs.ts";
+import { lessonProposalFiles } from "./lesson-proposal.ts";
 import { answer, type ImplementArgs, implementWithPipeline, type LessonRunDeps, projectBugId, startLesson } from "./lesson-run.ts";
 import { type FindProject, projectSource, SourceError, TICKET_MAX_CHARS } from "./lesson-source.ts";
 import type { Spec } from "./spec.ts";
@@ -184,6 +185,12 @@ test("a whole project lesson reads the project in place, at its base, and leaves
   await answer(deps, record, { kind: "understand", picked: record.lesson.understand!.correct });
   await answer(deps, record, { kind: "approve" });
   assert.equal(record.lesson.state, "done");
+  // The real run's proposal is kept whole, so the finished lesson can go to the Implement page as that very proposal.
+  assert.deepEqual(Object.keys(record.change!.proposal ?? {}).sort(), ["change.patch", "handoff.md", "result.json", "review.md", "spec.json"]);
+  assert.equal(record.change!.proposal!["change.patch"], record.change!.patch);
+  const result = JSON.parse(lessonProposalFiles(record)["result.json"]!);
+  assert.deepEqual([result.status, result.base, result.baseCommit], ["ready", "main", source.baseCommit], "ready, into the lesson's branch, from its commit");
+  assert.equal(result.contract.passed, true, "the run's own contract checks, not a summary of them");
 
   assert.equal(copies, 0, "no copy was made");
   assert.deepEqual(

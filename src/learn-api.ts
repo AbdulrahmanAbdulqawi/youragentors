@@ -30,8 +30,10 @@ import {
   type WritePlanArgs,
   type WrittenPlan,
 } from "./lesson-run.ts";
+import { lessonProposalFiles } from "./lesson-proposal.ts";
 import { branchesOf, filesAt, listProjects, projectSource, projectsIn, SourceError } from "./lesson-source.ts";
 import { copyPractice, loadPracticeBugs, PRACTICE_COPIES, type PracticeBug, removeOldCopies } from "./practice.ts";
+import { saveProposal } from "./proposals.ts";
 import { learnerSkills, levelFrom, recordSkills, skillsFromLesson } from "./skills.ts";
 import { allowsFile, SpecError } from "./spec.ts";
 import { HIDDEN_LINE } from "./teacher.ts";
@@ -53,6 +55,8 @@ export interface LearnDeps {
   readJson: (request: unknown) => Promise<Record<string, unknown>>;
   lessonsDir?: string;
   practiceCopies?: string;
+  /** Where the Implement page keeps its proposals: a finished lesson on a project can be sent there. Defaults to proposals/. */
+  proposalsDir?: string;
   /** How a lesson's implement run is made; the real pipeline unless a test gives a fake. */
   implement?: (args: ImplementArgs) => Promise<ImplementRun>;
   /** How a project lesson's plan is drafted; the real spec writer unless a test gives a fake. */
@@ -119,6 +123,8 @@ export type LessonView = LearnerView & {
    * of the files changed in every lesson they approved on this project, with how many lessons met each.
    */
   knownParts?: Array<{ folder: string; lessons: number }>;
+  /** The proposal on the Implement page this lesson became, once the learner sent it. */
+  proposal?: { id: string };
   /** The skills this lesson proved, once it is done (src/skills.ts). */
   skills: Array<{ skill: string; proofKind: string }>;
   /** The learner's level from all their lessons, and how many more lessons move it up (decision L4). */
@@ -130,7 +136,10 @@ const LEVELS: readonly Level[] = ["beginner", "junior"];
 export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: Promise<void> } {
   const lessonsDir = deps.lessonsDir ?? LESSONS_DIR;
   const copies = deps.practiceCopies ?? PRACTICE_COPIES;
+  const proposalsDir = deps.proposalsDir ?? "proposals";
   const lessons = new Map<string, StoredLesson>();
+  /** Lessons being sent to the Implement page right now: a second press while one is saving is refused. */
+  const sending = new Set<string>();
   let bugs: Promise<PracticeBug[]> | undefined;
   const practiceBugs = () => (bugs ??= loadPracticeBugs());
 
@@ -195,6 +204,7 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       bug: { title: bug?.title ?? source?.ticket.split("\n")[0]!.slice(0, 120) ?? stored.record.lesson.bugId, difficulty: bug?.difficulty ?? 0 },
       ...(source ? { project: { name: source.project, branch: source.branch, commit: source.baseCommit, ticket: source.ticket } } : {}),
       ...(source && stored.record.lesson.state === "done" ? { knownParts: knownParts(stored.record.lesson.learner, source.project) } : {}),
+      ...(stored.record.sentAs ? { proposal: { id: stored.record.sentAs } } : {}),
       skills: skillsFromLesson(stored.record.lesson).map((s) => ({ skill: s.skill, proofKind: s.proofKind })),
       progress: levelFrom(lessonsOf(stored.record.lesson.learner)),
     };
@@ -370,6 +380,33 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
           done.catch(whenFailed(stored));
         } catch (error) {
           refusal(error);
+        }
+        return view(stored);
+      },
+    },
+    {
+      // A finished lesson on the learner's own project goes to the Implement page as a proposal (asked for by
+      // Abdulrahman, 2026-11-28). This writes only a new folder under DevCrew's proposals/: the project is not touched
+      // and nothing is pushed. A draft pull request comes only from that proposal's page, after a typed yes (open-pr).
+      method: "POST",
+      pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/send$/,
+      run: async (match) => {
+        const stored = await lesson(match[1]!);
+        if (sending.has(stored.id)) throw new LearnError(409, "This lesson is being sent to the Implement page already.");
+        sending.add(stored.id);
+        try {
+          let files: Record<string, string> = {};
+          try {
+            files = lessonProposalFiles(stored.record);
+          } catch (error) {
+            refusal(error);
+          }
+          const source = stored.record.project!.source;
+          const { id } = await saveProposal(proposalsDir, source.project, source.baseCommit, files);
+          stored.record.sentAs = id;
+          await keep(stored);
+        } finally {
+          sending.delete(stored.id);
         }
         return view(stored);
       },

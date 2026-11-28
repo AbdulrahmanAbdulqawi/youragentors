@@ -17,7 +17,7 @@ import { BudgetError } from "./budget.ts";
 import { checkpointKey, checkpointStore } from "./checkpoint.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
-import { planImplement, runImplement } from "./implement.ts";
+import { planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { readingToolNames, readingTools } from "./implementer.ts";
 import { baseRunCache, getTestSuites } from "./project-tests.ts";
 import { runInSandbox } from "./sandbox.ts";
@@ -83,8 +83,13 @@ export interface LessonRecord {
   /** The repository the lesson reads: its own copy of the restaurant, or the learner's project itself (only read). */
   root?: string;
   baseCommit?: string;
-  /** The crew's change, once its run has built one: the patch and each changed file's new text. */
-  change?: { patch: string; files: Record<string, string> };
+  /**
+   * The crew's change, once its run has built one: the patch and each changed file's new text. A ready run on a project
+   * also keeps its proposal's files, as the Implement page would save them, so a finished lesson can be sent there.
+   */
+  change?: { patch: string; files: Record<string, string>; proposal?: Record<string, string> };
+  /** The proposal on the Implement page this lesson became, once the learner sent it (src/lesson-proposal.ts). */
+  sentAs?: string;
 }
 
 /** The most a lesson may spend: a lesson on the learner's own project has its own, larger cap (decision N-D3). */
@@ -132,6 +137,8 @@ export interface ImplementRun {
    * nothing (yemenbreeze at $2.00, 2026-11-27): the lesson's money was short, not the plan.
    */
   cannotRead?: boolean;
+  /** For a ready run on a project: the proposal folder's files, by name (src/implement.ts proposalFiles). */
+  proposal?: Record<string, string>;
   costUsd: number;
 }
 
@@ -225,6 +232,8 @@ export function implementWithPipeline(deps: { db: Db; config: Config; callModel:
       ...(outcome.review ? { review: outcome.review.markdown.slice(0, 3000), points: reviewPoints(outcome.review.synthesis.issues) } : {}),
       ...(outcome.edits?.handoff ? { handoff: outcome.edits.handoff } : {}),
       ...(planned.prepared.plan.toolCalls === 0 && !outcome.patch ? { cannotRead: true } : {}),
+      // Kept whole, so the finished lesson can become this very proposal on the Implement page (2026-11-28).
+      ...(args.project && outcome.status === "ready" ? { proposal: proposalFiles(capped, args.spec, planned, outcome) } : {}),
       costUsd: outcome.costUsd,
     };
   };
@@ -528,7 +537,7 @@ export async function carryOn(deps: LessonRunDeps, record: LessonRecord): Promis
   record.spentUsd += run.costUsd - implementSpent;
   // The change, for the code panel (src/learn-api.ts), which shows it only after the guess. Kept on the record only
   // once the exercise exists (or there will be none), so the line the exercise hides is never shown before it.
-  const change = run.patch && run.files ? { patch: run.patch, files: Object.fromEntries(run.files) } : undefined;
+  const change = run.patch && run.files ? { patch: run.patch, files: Object.fromEntries(run.files), ...(run.proposal ? { proposal: run.proposal } : {}) } : undefined;
   if (currentStage >= 0) explain(currentStage);
   await explaining;
 
