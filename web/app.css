@@ -1389,6 +1389,9 @@ button.pc-dot { cursor: pointer; }
 .pr-next li::before { content: counter(step); font: 600 13px var(--mono); color: var(--muted); }
 .pr-next li.now { border-style: solid; border-color: var(--soft-line); background: var(--soft); }
 .pr-next li span { color: var(--text-2); line-height: 1.5; }
+/* A next lesson from the review: each point to fix, with a way to learn by fixing it. */
+.pr-lessons { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+.pr-lessons .rows > div { align-items: center; }
 .pc-tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; border-bottom: 2px solid var(--line-3); }
 .pc-tab { flex: none; min-height: 48px; padding: 0 16px; display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font: 600 14px var(--sans); border-radius: 10px 10px 0 0; border: 0; background: transparent; cursor: pointer; }
 .pc-tab b { font: 500 13px var(--mono); color: var(--gold); }

@@ -8,7 +8,15 @@
 
 import type { Db } from "./db.ts";
 import { DiffError, resolveCommit, resolveRepo } from "./diff.ts";
+import { BRANCH_PREFIX } from "./open-pr.ts";
+import { PrBranchError } from "./pr-branch.ts";
 import { gitRead } from "./repo.ts";
+
+/**
+ * Reads one of DevCrew's pull request branches (devcrew/…) into DevCrew's own copy and says where and at which commit
+ * (src/pr-branch.ts fetchPrBranch). The project's folder is only read; tests give their own.
+ */
+export type FetchPrBranch = (projectRoot: string, branch: string) => Promise<{ repoRoot: string; commit: string }>;
 
 /** The most branches and files a lesson lists: enough for a big project, never a flood. */
 export const MAX_BRANCHES = 200;
@@ -52,7 +60,7 @@ export interface ProjectSource {
   branch: string;
   /** The task as the learner typed it. Untrusted: it only ever goes to a model fenced, as data. */
   ticket: string;
-  /** The project's folder. Only read. */
+  /** The project's folder, or DevCrew's own copy holding a devcrew/* pull request branch (src/pr-branch.ts). Only read. */
   root: string;
   /** The branch's commit when the lesson started: the lesson's base, fixed for the whole lesson. */
   baseCommit: string;
@@ -89,7 +97,11 @@ export function checkTicket(ticket: unknown): string {
  * Checks what the learner picked and typed, and fixes the lesson's base: the commit the branch points to now. Throws a
  * SourceError for an unknown project, a branch that is not there, or an empty or overlong task. Read-only.
  */
-export async function projectSource(findProject: FindProject, input: { project: unknown; branch: unknown; ticket: unknown }): Promise<ProjectSource> {
+export async function projectSource(
+  findProject: FindProject,
+  input: { project: unknown; branch: unknown; ticket: unknown },
+  fetchPrBranch?: FetchPrBranch,
+): Promise<ProjectSource> {
   const project = typeof input.project === "string" ? input.project.trim() : "";
   if (project === "") throw new SourceError("Pick one of your projects.");
   const branch = typeof input.branch === "string" ? input.branch.trim() : "";
@@ -104,6 +116,19 @@ export async function projectSource(findProject: FindProject, input: { project: 
   } catch (error) {
     if (error instanceof DiffError) throw new SourceError(`The project "${project}" is no longer a git repository (${folder}).`);
     throw error;
+  }
+  // One of DevCrew's own pull requests (2026-11-28, a lesson from a point of its review): its branch is on GitHub, not
+  // in the project's folder. It is read from DevCrew's own copy, fetched now, so the lesson starts from the pull
+  // request as it is and the project's folder is still only read.
+  if (branch.startsWith(BRANCH_PREFIX)) {
+    if (!fetchPrBranch) throw new SourceError(`"${branch}" is the branch of a pull request, and this lesson cannot read one.`);
+    try {
+      const fetched = await fetchPrBranch(root, branch);
+      return { project, branch, ticket, root: fetched.repoRoot, baseCommit: fetched.commit };
+    } catch (error) {
+      if (error instanceof PrBranchError) throw new SourceError(error.message);
+      throw error;
+    }
   }
   let baseCommit: string;
   try {

@@ -1802,6 +1802,31 @@ function choicesBox(p) {
 }
 
 /** The pull request box on a proposal page: plan first, then a typed yes. */
+/**
+ * A next lesson from the review (2026-11-28): once a proposal is a pull request, each point that must or should be fixed
+ * can start a lesson on the pull request's own branch, with the task filled in from the point. Nothing starts here: the
+ * link opens Learn with the form filled, and the learner reads, changes and starts it there.
+ */
+function nextLessons(p) {
+  const points = (p.review?.issues ?? []).filter((i) => i.severity === "blocker" || i.severity === "should-fix").slice(0, 5);
+  if (points.length === 0 || !p.pullRequest?.branch) return false;
+  const number = /\/pull\/(\d+)/.exec(p.pullRequest.url ?? "")?.[1];
+  const taskOf = (issue) => {
+    const note = issue.notes?.[0] ?? {};
+    // A lesson finished before lessons kept their whole proposal kept only the titles: its stand-in note is not a reason.
+    const reasons = p.fromLesson?.keptOnly ? [] : [note.explanation, note.suggestion && `How to fix it: ${note.suggestion}`];
+    return [`${issue.title} (${issue.file}:${issue.line})`, ...reasons, number ? `From the review of pull request #${number}.` : "From the review of a pull request."]
+      .filter(Boolean).join("\n\n").slice(0, 4000);
+  };
+  const link = (issue) => `#/learn?${new URLSearchParams({ project: p.project, branch: p.pullRequest.branch, ticket: taskOf(issue) })}`;
+  return h("div", { class: "pr-lessons" },
+    h("h3", { class: "card-title" }, "A next lesson from the review"),
+    h("p", { class: "small muted" }, "Learn by fixing a point yourself, with the crew and the teacher, on this pull request's branch. Its change comes back here as a fix of this pull request."),
+    h("div", { class: "rows" }, points.map((issue) => h("div", {},
+      h("span", { class: "grow" }, h("span", { class: "strong" }, issue.title), h("br"), h("span", { class: "small muted break" }, `${issue.file}:${issue.line}`)),
+      h("a", { class: "btn", href: link(issue) }, "Start a lesson from it")))));
+}
+
 function prBox(p) {
   const box = h("div", { class: "form pr-box" });
   // Its family tree (2026-11-23): the exact proposals it was built on, bottom first, each a link.
@@ -1822,7 +1847,8 @@ function prBox(p) {
         h("li", { class: "now" }, h("strong", {}, "CI runs on GitHub"), h("span", {}, "The project's own checks run on the new branch.")),
         h("li", {}, h("strong", {}, "You read it there"), h("span", {}, "Its description carries the goal, the implementer's note, the review and what to check by hand.")),
         h("li", {}, h("strong", {}, "You merge it"), h("span", {}, "Mark it ready and merge when you are happy. It is never merged for you."))),
-      p.fromLesson && h("div", { class: "row" }, h("a", { class: "btn", href: `#/learn/${p.fromLesson.id}` }, "Back to the lesson")));
+      p.fromLesson && h("div", { class: "row" }, h("a", { class: "btn", href: `#/learn/${p.fromLesson.id}` }, "Back to the lesson")),
+      nextLessons(p));
     return box;
   }
   if (p.status !== "ready") {
@@ -3118,10 +3144,16 @@ async function learnStartView() {
     known ? api(`/api/learn/progress?learner=${encodeURIComponent(known)}`) : undefined,
   ]);
   const projects = projectList.projects ?? [];
+  // A lesson from a point of a pull request's review (2026-11-28) arrives with its project, the pull request's branch and
+  // the task filled in. The pull request's branch is not in the project's folder: it is offered for that project only.
+  const asked = new URLSearchParams(location.hash.split("?")[1] ?? "");
+  const fromReview = projects.some((p) => p.name === asked.get("project")) && (asked.get("branch") ?? "").startsWith("devcrew/")
+    ? { project: asked.get("project"), branch: asked.get("branch"), ticket: asked.get("ticket") ?? "" }
+    : null;
   // A learner who has moved up starts at their level; they can still pick the other one.
   let level = progress?.level ?? "beginner";
   let bugId = bugs[0]?.id;
-  let source = "practice";
+  let source = fromReview ? "project" : "practice";
   const status = h("div", { role: "status" });
   const name = h("input", { id: "learn-name", autocomplete: "name", maxlength: "60", value: learnerName.get(), placeholder: "مثلًا: سالم" });
   const sources = h("div", { class: "learn-options two" });
@@ -3130,14 +3162,22 @@ async function learnStartView() {
   const project = h("select", { id: "learn-project" }, projects.map((p) => h("option", { value: p.name }, p.name)));
   const branch = h("select", { id: "learn-branch", dir: "ltr" });
   const ticket = h("textarea", { id: "learn-ticket", rows: "5", maxlength: "4000", dir: "auto", placeholder: "مثلًا: التسجيل مفتوح لفعالية خلصت. المفروض يتقفل بعد تاريخ الفعالية." });
-  const drawBranches = () => fill(branch, (projects.find((p) => p.name === project.value)?.branches ?? []).map((b) => h("option", { value: b }, b)));
+  const drawBranches = () => fill(branch,
+    fromReview && project.value === fromReview.project && h("option", { value: fromReview.branch }, `${fromReview.branch} (pull request)`),
+    (projects.find((p) => p.name === project.value)?.branches ?? []).map((b) => h("option", { value: b }, b)));
   project.addEventListener("change", drawBranches);
+  if (fromReview) {
+    project.value = fromReview.project;
+    ticket.value = fromReview.ticket;
+  }
   drawBranches();
   const practicePart = h("div", { class: "field" }, h("span", { class: "label" }, "اختر الدرس"), lessons);
   const projectPart = h("div", { class: "learn-project-part" },
     projects.length === 0
       ? h("div", { class: "notice" }, "ما فيه مشاريع بعد. أضف مشروعك من صفحة ", h("a", { href: "#/projects" }, "Projects"), " أول، وبعدين ارجع هنا.")
-      : [h("div", { class: "row learn-pick" },
+      : [fromReview && h("div", { class: "notice" },
+        "المهمة جاية من مراجعة pull request، وتقدر تعدّلها قبل ما تبدأ. الفرع هو فرع الـ pull request: الفريق يقراه من نسخة Your Agentors الخاصة، ومجلد مشروعك ما يتغيّر. وإذا وافقت، تعديلك يرجع للـ pull request نفسه كإصلاح له."),
+      h("div", { class: "row learn-pick" },
         h("div", { class: "field" }, h("label", { for: "learn-project" }, "المشروع"), project),
         h("div", { class: "field" }, h("label", { for: "learn-branch" }, "الفرع"), branch)),
       h("div", { class: "field" }, h("label", { for: "learn-ticket" }, "المهمة، بكلامك"), ticket,

@@ -33,6 +33,7 @@ import {
 import { lessonProposalFiles } from "./lesson-proposal.ts";
 import { branchesOf, filesAt, listProjects, projectSource, projectsIn, SourceError } from "./lesson-source.ts";
 import { copyPractice, loadPracticeBugs, PRACTICE_COPIES, type PracticeBug, removeOldCopies } from "./practice.ts";
+import { fetchPrBranch, type PrBranchOptions } from "./pr-branch.ts";
 import { saveProposal } from "./proposals.ts";
 import { learnerSkills, levelFrom, recordSkills, skillsFromLesson } from "./skills.ts";
 import { allowsFile, SpecError } from "./spec.ts";
@@ -57,6 +58,8 @@ export interface LearnDeps {
   practiceCopies?: string;
   /** Where the Implement page keeps its proposals: a finished lesson on a project can be sent there. Defaults to proposals/. */
   proposalsDir?: string;
+  /** Where DevCrew keeps its copies of its pull requests' branches, for a lesson that starts from one; tests give their own. */
+  prBranches?: PrBranchOptions;
   /** How a lesson's implement run is made; the real pipeline unless a test gives a fake. */
   implement?: (args: ImplementArgs) => Promise<ImplementRun>;
   /** How a project lesson's plan is drafted; the real spec writer unless a test gives a fake. */
@@ -293,7 +296,10 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
         if (body.project !== undefined) {
           let source;
           try {
-            source = await projectSource(projectsIn(deps.db), { project: body.project, branch: body.branch, ticket: body.ticket });
+            // A devcrew/* branch is one of DevCrew's pull requests, read from DevCrew's own copy (2026-11-28).
+            source = await projectSource(projectsIn(deps.db), { project: body.project, branch: body.branch, ticket: body.ticket }, (root, branch) =>
+              fetchPrBranch(root, branch, deps.prBranches),
+            );
           } catch (error) {
             refusal(error);
           }

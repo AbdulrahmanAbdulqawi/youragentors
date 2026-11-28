@@ -1593,6 +1593,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       readJson: (request) => readJson(request as IncomingMessage),
       // A finished lesson on a project is sent to the same proposals the Implement page lists (2026-11-28).
       proposalsDir,
+      // A lesson from a point of a pull request's review reads that branch from the same copies Implement's fixes use.
+      ...(deps.prBranches ? { prBranches: deps.prBranches } : {}),
       ...(deps.lessonsDir ? { lessonsDir: deps.lessonsDir } : {}),
       ...(deps.practiceCopies ? { practiceCopies: deps.practiceCopies } : {}),
       ...(deps.lessonImplement ? { implement: deps.lessonImplement } : {}),

@@ -11,6 +11,7 @@ import { createLearnApi, type LessonView } from "./learn-api.ts";
 import { answerGuess, newLesson, planned, runStarted } from "./lesson.ts";
 import type { ImplementArgs, ImplementRun, WritePlanArgs } from "./lesson-run.ts";
 import { loadPracticeBugs, readFix } from "./practice.ts";
+import { type PrBranchOptions } from "./pr-branch.ts";
 import { listProposals, readProposal } from "./proposals.ts";
 import { HIDDEN_LINE } from "./teacher.ts";
 
@@ -148,7 +149,7 @@ const wholeTeacher: CallModel = async (request) => {
 };
 
 let apis = 0;
-function shopApi(options: { implement?: (args: ImplementArgs) => Promise<ImplementRun>; proposalsDir?: string } = {}) {
+function shopApi(options: { implement?: (args: ImplementArgs) => Promise<ImplementRun>; proposalsDir?: string; prBranches?: PrBranchOptions } = {}) {
   const plans: WritePlanArgs[] = [];
   const runs: ImplementArgs[] = [];
   const spec = {
@@ -166,6 +167,7 @@ function shopApi(options: { implement?: (args: ImplementArgs) => Promise<Impleme
     lessonsDir: path.join(dir, `shop-lessons-${++apis}`),
     practiceCopies: path.join(dir, "shop-practice"),
     proposalsDir: options.proposalsDir ?? path.join(dir, `shop-proposals-${apis}`),
+    ...(options.prBranches ? { prBranches: options.prBranches } : {}),
     writePlan: async (args) => {
       plans.push(args);
       return { spec: { ...spec, ticket: args.ticket }, draftText: JSON.stringify({ draft: "read and OK this plan first", ...spec, ticket: args.ticket }), notes: "", removed: [], costUsd: 0.05 };
@@ -399,4 +401,47 @@ test("a finished lesson on a project goes to the Implement page as its run's pro
   await refused(send(id), 409, /already a proposal on the Implement page/);
   assert.equal((await listProposals(proposalsDir)).length, 1, "one lesson, one proposal");
   assert.equal(git(shop, "status", "--porcelain"), "", "the project itself was not touched");
+});
+
+test("a lesson from a point of a DevCrew pull request's review starts on that pull request's branch, and its change goes back into it", async () => {
+  // "GitHub" for the shop: a local bare repository standing in for its origin, with a DevCrew pull request on it.
+  const GITHUB_URL = "https://github.com/acme/shop.git";
+  const world = mkdtempSync(path.join(tmpdir(), "devcrew-learn-pr-"));
+  after(() => rmSync(world, { recursive: true, force: true }));
+  const bare = path.join(world, "github.git");
+  git(world, "init", "-q", "--bare", "-b", "main", bare);
+  git(shop, "push", "-q", bare, "main");
+  if (!git(shop, "remote").split("\n").includes("origin")) git(shop, "remote", "add", "origin", GITHUB_URL);
+  const prClone = path.join(world, "pr");
+  git(world, "clone", "-q", bare, prClone);
+  const branch = "devcrew/charge-the-full-price-20261128-1344";
+  git(prClone, "checkout", "-q", "-b", branch);
+  writeFileSync(path.join(prClone, "src/checkout.js"), NEW_CHECKOUT);
+  git(prClone, "add", "-A");
+  git(prClone, "commit", "-q", "-m", "Charge the full price");
+  git(prClone, "push", "-q", "origin", branch);
+  const head = git(prClone, "rev-parse", "HEAD");
+  const copies = path.join(world, "copies");
+  const proposalsDir = path.join(world, "proposals");
+
+  const { call, settled, runs } = shopApi({ proposalsDir, prBranches: { dir: copies, fetchUrl: (url) => (url === GITHUB_URL ? bare : url) } });
+  const begun = await call("POST", "/api/learn/lessons", { ...startShop, branch, ticket: "No test checks that an unknown code charges the full price." });
+  assert.deepEqual([begun.project?.branch, begun.project?.commit], [branch, head], "the pull request's branch, as it is on GitHub");
+  const { id } = begun;
+  await settled(id, ["writing-plan"]);
+  await call("POST", `/api/learn/lessons/${id}/plan-ok`, {});
+  await call("POST", `/api/learn/lessons/${id}/guess`, { picked: 0 });
+  const turn = await settled(id, ["guessing", "watching"]);
+  assert.ok(runs[0]!.root.startsWith(copies), "the crew read DevCrew's copy, not the shop's folder");
+  assert.equal(runs[0]!.baseCommit, head);
+  if (turn.state === "your-turn") await call("POST", `/api/learn/lessons/${id}/exercise`, { picked: turn.exercise!.options.indexOf("assert.equal(total(), 100);") });
+  const checking = await call("GET", `/api/learn/lessons/${id}`);
+  await call("POST", `/api/learn/lessons/${id}/understand`, { picked: checking.understand!.options.indexOf("صار يحسب المجموع") });
+  await call("POST", `/api/learn/lessons/${id}/approve`);
+  const sent = await call("POST", `/api/learn/lessons/${id}/send`);
+  const proposal = await readProposal(proposalsDir, sent.proposal!.id);
+  assert.equal(proposal.base, branch, "its change goes into the pull request's branch: open-pr makes it a fix of that pull request");
+  assert.equal(proposal.baseCommit, head);
+  assert.throws(() => git(shop, "rev-parse", "--verify", `refs/heads/${branch}`), "the branch was never fetched into the shop's folder");
+  assert.equal(git(shop, "status", "--porcelain"), "", "the shop's folder was not touched");
 });

@@ -12,7 +12,8 @@ import { baseFileReader } from "./edits.ts";
 import { fakeRuns } from "./fake-runs.ts";
 import { lessonProposalFiles } from "./lesson-proposal.ts";
 import { answer, type ImplementArgs, implementWithPipeline, type LessonRunDeps, projectBugId, startLesson } from "./lesson-run.ts";
-import { type FindProject, projectSource, SourceError, TICKET_MAX_CHARS } from "./lesson-source.ts";
+import { type FetchPrBranch, type FindProject, projectSource, SourceError, TICKET_MAX_CHARS } from "./lesson-source.ts";
+import { fetchPrBranch } from "./pr-branch.ts";
 import type { Spec } from "./spec.ts";
 
 const folders: string[] = [];
@@ -202,4 +203,43 @@ test("a whole project lesson reads the project in place, at its base, and leaves
   assert.ok(!sent.includes("edited, never saved"), "no model saw the edit that was never saved");
   assert.ok(!sent.includes("do-not-read"), "no model saw the untracked .env");
   assert.deepEqual(snapshot(repo), before, "every file of the project, .git included, is as it was");
+});
+
+test("a lesson from one of DevCrew's pull requests reads its branch from DevCrew's own copy; the project's folder is only read", async () => {
+  // The project, its "GitHub" (a local bare repository standing in for its origin) and a DevCrew pull request on it.
+  const GITHUB_URL = "https://github.com/acme/shop.git";
+  const world = mkdtempSync(path.join(tmpdir(), "devcrew-lesson-pr-"));
+  folders.push(world);
+  const bare = path.join(world, "github.git");
+  git(world, "init", "-q", "--bare", "-b", "main", bare);
+  const repo = makeProject();
+  git(repo, "push", "-q", bare, "main");
+  git(repo, "remote", "add", "origin", GITHUB_URL);
+  const prClone = path.join(world, "pr");
+  git(world, "clone", "-q", bare, prClone);
+  const branch = "devcrew/charge-the-full-price-20261128-1344";
+  git(prClone, "checkout", "-q", "-b", branch);
+  writeFileSync(path.join(prClone, "src/checkout.js"), CHECKOUT.replace("return 100;", "return coupon ? 90 : 100;"));
+  git(prClone, "add", "-A");
+  git(prClone, "commit", "-q", "-m", "Charge the full price");
+  git(prClone, "push", "-q", "origin", branch);
+  const head = git(prClone, "rev-parse", "HEAD");
+  const before = snapshot(repo);
+  const copies = path.join(world, "copies");
+  const fetchPr: FetchPrBranch = (root, b) => fetchPrBranch(root, b, { dir: copies, fetchUrl: (url) => (url === GITHUB_URL ? bare : url) });
+
+  const source = await projectSource(projectFinder(repo), { project: "shop", branch, ticket: "No test checks the discount." }, fetchPr);
+  assert.equal(source.branch, branch);
+  assert.equal(source.baseCommit, head, "the pull request as it is on GitHub now");
+  assert.ok(source.root.startsWith(copies), "read from DevCrew's own copy, not the project's folder");
+  assert.match((await baseFileReader(source.root, source.baseCommit)("src/checkout.js") as { text: string }).text, /coupon \? 90 : 100/, "the pull request's change is there");
+  assert.deepEqual(snapshot(repo), before, "the project's folder, .git included, is as it was");
+  assert.throws(() => git(repo, "rev-parse", "--verify", `refs/heads/${branch}`), "the branch was not fetched into the project");
+
+  // Without a way to read pull requests, or for one that is not on GitHub, it is refused in plain words.
+  await assert.rejects(projectSource(projectFinder(repo), { project: "shop", branch, ticket: "x" }), (e: unknown) => e instanceof SourceError && /branch of a pull request/.test((e as Error).message));
+  await assert.rejects(
+    projectSource(projectFinder(repo), { project: "shop", branch: "devcrew/no-such-pr-20261128-0000", ticket: "x" }, fetchPr),
+    (e: unknown) => e instanceof SourceError && /Fetching devcrew\/no-such-pr-20261128-0000/.test((e as Error).message),
+  );
 });

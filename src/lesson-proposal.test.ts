@@ -170,7 +170,7 @@ test("saved, a lesson's proposal reads as a ready proposal, and open-pr holds it
   assert.equal(view.outsideAccepted, null);
   assert.equal(view.tests?.verdict, "passed");
   assert.equal(view.pullRequest, null);
-  assert.deepEqual(view.fromLesson, { id: "45e09c76d5ba" }, "its page links back to the lesson");
+  assert.deepEqual(view.fromLesson, { id: "45e09c76d5ba", keptOnly: true }, "its page links back to the lesson, and knows only titles were kept");
 
   const github = { check: async () => assert.fail("GitHub is not asked before the proposal's own checks pass") } as never;
   await assert.rejects(planOpenPr(folder, { github }), (e: Error) => e instanceof OpenPrError && /outside its spec \(server\/Tests\/EmailOutboxTests\.cs\)/.test(e.message));
