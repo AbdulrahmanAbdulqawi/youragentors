@@ -1586,3 +1586,29 @@ button.pc-dot { cursor: pointer; }
   .wb-code-body { max-height: 70vh; }
   .wb-title { font-size: 26px; }
 }
+
+/* ---------------------------------------------------------------- the Ask page */
+.ask-cols { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
+.ask-main { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.ask-form .row { gap: 16px; }
+.ask-form .field { flex: none; }
+.ask-text { line-height: 1.65; }
+.cite { display: inline-block; margin: 0 2px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunk); color: var(--text); font: 12px/1.6 var(--mono); vertical-align: baseline; unicode-bidi: isolate; direction: ltr; }
+button.cite { cursor: pointer; }
+button.cite:hover, button.cite:focus-visible { border-color: var(--accent); }
+.ask-sources { display: flex; flex-direction: column; gap: 12px; }
+.cited { margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.cited:focus { outline: 2px solid var(--accent); }
+.cited figcaption { padding: 8px 12px; background: var(--sunk); color: var(--text-2); font: 600 12px var(--mono); overflow-wrap: anywhere; direction: ltr; text-align: left; }
+.cited pre { margin: 0; padding: 12px; overflow-x: auto; background: var(--field); color: var(--text); font: 13px/1.6 var(--mono); text-align: left; }
+.cited-n { display: inline-block; min-width: 4ch; color: var(--faint); user-select: none; }
+.ask-side { gap: 12px; }
+.ask-side .title { font-size: 20px; }
+.ask-recent { display: flex; flex-direction: column; gap: 12px; }
+.ask-recent-item { display: flex; gap: 10px; align-items: flex-start; padding: 0; border: 0; background: none; color: var(--text); font: 14px/1.45 var(--sans); text-align: start; cursor: pointer; }
+.ask-recent-item:hover { text-decoration: underline; }
+.ask-recent-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ask-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 999px; background: var(--warn); }
+.ask-dot.good { background: var(--good); }
+.ask-dot.bad { background: var(--bad); }
+@media (max-width: 980px) { .ask-cols { grid-template-columns: minmax(0, 1fr); } }

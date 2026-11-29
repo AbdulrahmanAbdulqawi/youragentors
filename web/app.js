@@ -1312,6 +1312,139 @@ async function projectsView() {
     cards.length > 0 ? h("div", { class: "sheet-grid" }, cards) : h("div", { class: "sheet" }, h("p", { class: "body" }, "No projects yet. Add one above.")))];
 }
 
+// ---------------------------------------------------------------- ask
+
+/** How an answer came out, as a stamp: its tone, its word, and why, in a sentence. */
+const ASK_OUTCOME = {
+  answered: ["good", "Answered", "Every claim points to the code it came from."],
+  dont_know: ["warn", "I don't know", "The code that was found does not answer this."],
+  weak_retrieval: ["warn", "I don't know", "Nothing in the project matched the question's words, so no model was asked. It cost nothing."],
+  ungrounded: ["bad", "Held back", "The answer did not point to code it was shown, so it was held back."],
+};
+
+/**
+ * An answer's text with its [path:line] citations as small buttons that bring the cited lines into view. Everything
+ * stays text, never HTML; a bracket that is not a citation stays as written.
+ */
+function withCitations(text, citations) {
+  const out = [];
+  let last = 0;
+  for (const match of String(text).matchAll(/\[([^[\]]+)\]/g)) {
+    const refs = match[1].split(/[,;]/).map((part) => /^\s*([^\s:]+):(\d+)(?:\s*[-–]\s*(\d+))?\s*$/.exec(part));
+    if (refs.some((ref) => !ref)) continue;
+    out.push(...withMarks(text.slice(last, match.index)));
+    for (const [, file, start, end = start] of refs) {
+      const i = citations.findIndex((c) => c.path === file && c.startLine === Number(start) && c.endLine === Number(end));
+      const label = `${file.split("/").pop()}:${start}${end !== start ? `–${end}` : ""}`;
+      out.push(i < 0
+        ? h("span", { class: "cite", title: file }, label)
+        : h("button", { class: "cite", type: "button", title: file, onclick: () => document.getElementById(`cite-${i}`)?.scrollIntoView({ behavior: "smooth", block: "center" }) }, label));
+    }
+    last = match.index + match[0].length;
+  }
+  out.push(...withMarks(text.slice(last)));
+  return out;
+}
+
+/** One answer: its stamp and cost, its text with citations, and the exact lines each citation points to. */
+function askAnswer(view) {
+  const [tone, word, why] = ASK_OUTCOME[view.outcome] ?? ["warn", view.outcome, ""];
+  const facts = view.earlier
+    ? `Asked ${when(view.earlier)} · ${money(view.costUsd)}`
+    : [money(view.costUsd), seconds(view.durationMs), view.searches > 0 && plural(view.searches, "extra search", "extra searches"),
+      view.citations.length > 0 && plural(view.citations.length, "place") + " in the code"].filter(Boolean).join(" · ");
+  return h("section", { class: "sheet ask-answer", "aria-label": "Answer" },
+    h("div", { class: "row between" }, ledgerStamp(tone, word, why), h("span", { class: "kicker" }, facts)),
+    String(view.answer).split(/\n\s*\n/).filter((p) => p.trim() !== "").map((p) => h("p", { class: "body ask-text" }, withCitations(p, view.citations))),
+    view.outcome !== "answered" && why && h("p", { class: "small muted" }, why),
+    view.citations.length > 0 && h("div", { class: "ask-sources" },
+      h("h3", { class: "label" }, "Where this comes from"),
+      view.citations.map((c, i) => h("figure", { class: "cited", id: `cite-${i}`, tabindex: "-1" },
+        h("figcaption", {}, `${c.path} · ${c.startLine === c.endLine ? `line ${c.startLine}` : `lines ${c.startLine}–${c.endLine}`}`),
+        h("pre", { dir: "ltr" }, c.lines.map((l) => h("span", { class: "cited-line" }, h("span", { class: "cited-n" }, String(l.n)), l.text, "\n")),
+          c.cut && h("span", { class: "muted" }, "…"))))));
+}
+
+async function askView() {
+  const projects = (await api("/api/projects")).filter((p) => p.state !== "missing");
+  const head = h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "Ask about a project"));
+  if (projects.length === 0) {
+    return [h("section", { class: "page" }, head,
+      h("div", { class: "sheet" }, h("p", { class: "body" }, "Add a project first: the crew needs to read it once before it can answer."),
+        h("div", {}, h("a", { class: "btn primary", href: "#/projects" }, "Go to Projects"))))];
+  }
+  const saved = localStorage.getItem("ask-project");
+  const project = h("select", { id: "ask-project" }, projects.map((p) => h("option", { value: p.name, selected: p.name === saved }, p.name)));
+  const readAt = h("p", { class: "kicker" });
+  const question = h("textarea", { id: "ask-question", rows: 3, maxlength: 2000, placeholder: "Who can open the feedback form? Where is the contact form handled?" });
+  const send = h("button", { class: "btn primary", type: "submit" }, "Ask");
+  const cost = h("span", { class: "small muted" });
+  const answer = h("div", { "aria-live": "polite" });
+  const recent = h("div", { class: "ask-recent" });
+
+  // What the answers come from: the branch and commit that were read, and whether the folder has moved on since.
+  const describe = () => {
+    const p = projects.find((x) => x.name === project.value);
+    if (!p) return fill(readAt);
+    const read = [p.readBranch && `branch ${p.readBranch}`, p.commit && `at ${p.commit}`].filter(Boolean).join(" ");
+    fill(readAt, p.state === "current"
+      ? `Answers come from ${read || "the copy that was read"} · up to date · read ${when(p.refreshedAt)}`
+      : h("span", {}, `Answers come from ${read || "the copy that was read"}, read ${when(p.refreshedAt)}. `,
+        h("strong", {}, `The folder is now on ${p.branch ? `branch ${p.branch}` : "another commit"}${p.headCommit ? ` at ${p.headCommit}` : ""}. `),
+        h("a", { href: "#/projects" }, "Refresh it on Projects"), " to ask about that."));
+  };
+  async function loadRecent() {
+    try {
+      const data = await api(`/api/ask?project=${encodeURIComponent(project.value)}`);
+      fill(cost, `Usually $0.05 to $0.15 · at most ${money(data.capUsd)}, your limit per question · nothing in the project changes`);
+      fill(recent, data.recent.length === 0
+        ? h("p", { class: "small muted" }, "No questions yet.")
+        : data.recent.map((r) => {
+          const [tone, word] = ASK_OUTCOME[r.outcome] ?? ["warn", r.outcome];
+          return h("button", { class: "ask-recent-item", type: "button", onclick: () => {
+            question.value = r.question;
+            fill(answer, askAnswer({ ...r, citations: [], earlier: r.at }));
+          } }, h("span", { class: `ask-dot ${tone}`, "aria-hidden": "true" }), h("span", {}, r.question, h("span", { class: "muted" }, ` · ${word} · ${money(r.costUsd)}`)));
+        }));
+    } catch (problem) {
+      fill(recent, failure(problem));
+    }
+  }
+  project.addEventListener("change", () => {
+    localStorage.setItem("ask-project", project.value);
+    describe();
+    fill(answer);
+    loadRecent();
+  });
+  const form = h("form", { class: "sheet ask-form", onsubmit: async (event) => {
+    event.preventDefault();
+    if (!question.value.trim()) return fill(answer, h("div", { class: "notice" }, "Write a question first."));
+    send.disabled = true;
+    fill(answer, h("div", { class: "notice" }, "Looking through the project and asking…"));
+    try {
+      fill(answer, askAnswer(await api("/api/ask", { project: project.value, question: question.value })));
+      loadRecent();
+    } catch (problem) {
+      fill(answer, failure(problem));
+    }
+    send.disabled = false;
+  } },
+    h("div", { class: "pair" },
+      h("div", { class: "field" }, h("label", { for: "ask-project" }, "Project"), project, readAt)),
+    h("div", { class: "field" }, h("label", { for: "ask-question" }, "Your question"), question),
+    h("div", { class: "row" }, send, cost));
+  describe();
+  loadRecent();
+  return [h("section", { class: "page" }, head,
+    rules([
+      ["rule-readonly", "Read-only", "Asking only reads the copy of the project that was last read. Refresh it on Projects to ask about newer code."],
+      ["rule-capped", "Capped", "Every question is under your limit per question and your monthly limit. When nothing matches, no model is asked and it costs nothing."],
+    ]),
+    h("div", { class: "ask-cols" },
+      h("div", { class: "ask-main" }, form, answer),
+      h("aside", { class: "sheet ask-side", "aria-label": "Recent questions" }, h("h2", { class: "title" }, "Recent questions"), recent)))];
+}
+
 // ---------------------------------------------------------------- history
 
 /** The golden-set runs are DevCrew testing itself, not your work: kept apart in History. */
@@ -3496,6 +3629,7 @@ async function route() {
   let content;
   try {
     if (section === "projects") content = await projectsView();
+    else if (section === "ask") content = await askView();
     else if (section === "history") content = await historyView();
     else if (section === "settings") content = await settingsView();
     else if (section === "learn" && id) content = await learnLessonView(id);

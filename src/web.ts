@@ -22,6 +22,8 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { CallModel } from "./agent.ts";
+import { ask } from "./ask.ts";
+import { askAnswerView } from "./ask-view.ts";
 import { BudgetError, spendThisMonth, spentThisMonth } from "./budget.ts";
 import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey, updateSettings } from "./config.ts";
 import { checkpointInfo, type Db, readCheckpoint, writeCheckpoint } from "./db.ts";
@@ -98,7 +100,12 @@ export interface WebDeps {
   lessonImplement?: (args: ImplementArgs) => Promise<ImplementRun>;
   /** How a project lesson's plan is drafted (Mentor v2); the real spec writer unless a test gives a fake. */
   lessonWritePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
+  /** How the Ask page answers a question; the real Librarian (src/ask.ts) unless a test gives a fake. */
+  ask?: typeof ask;
 }
+
+/** The longest question the Ask page takes. */
+export const ASK_QUESTION_MAX = 2000;
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
 export class HttpError extends Error {
@@ -1024,9 +1031,18 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             }
             const suites = (row.detected_tests?.suites ?? []) as FoundSuite[];
             const outdated = head === undefined ? new Set<string>() : await outdatedBoxes(row.name, row.root, suites);
+            // Which branch the folder is on now, and the branch the commit that was read sits on (the Ask page says
+            // what it answers from). Read-only git; null when git cannot tell (a detached HEAD, a commit on no branch).
+            const quiet = (args: string[]) => gitRead(row.root, args).then((s) => s.trim(), () => "");
+            const branchNow = head === undefined ? "" : await quiet(["rev-parse", "--abbrev-ref", "HEAD"]);
+            const readOn = row.commit_sha ? (await quiet(["name-rev", "--name-only", "--refs=refs/heads/*", row.commit_sha])).replace(/\^0$/, "") : "";
             return {
               name: row.name,
               root: row.root,
+              commit: row.commit_sha ? String(row.commit_sha).slice(0, 7) : null,
+              readBranch: readOn && readOn !== "undefined" ? readOn : null,
+              branch: branchNow && branchNow !== "HEAD" ? branchNow : null,
+              headCommit: head ? head.slice(0, 7) : null,
               files: row.file_count,
               refreshedAt: new Date(row.indexed_at).toISOString(),
               reviews: Number(row.reviews),
@@ -1073,6 +1089,48 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
           job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
         });
+      },
+    },
+    {
+      // A question about one project's code, answered by the Librarian (src/ask.ts): read-only, from the project's
+      // index, every claim cited by file and line. One model call under the per-run and monthly caps; when retrieval
+      // finds nothing that matches, "I don't know" with no model call. Logged as a run of kind "ask".
+      method: "POST",
+      pattern: /^\/api\/ask$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const project = text(body, "project");
+        const question = typeof body.question === "string" ? body.question.trim() : "";
+        if (question === "") throw new HttpError(400, "Write a question first.");
+        if (question.length > ASK_QUESTION_MAX) throw new HttpError(400, `A question can be at most ${ASK_QUESTION_MAX} characters.`);
+        const known = await db.query("SELECT name FROM repos WHERE name = $1", [project]);
+        if (known.rowCount === 0) throw new HttpError(404, `There is no project called "${project}". Add it on Projects first.`);
+        const result = await (deps.ask ?? ask)({ db, embed: await embed(), config, callModel: deps.callModel }, project, question);
+        return askAnswerView(result);
+      },
+    },
+    {
+      // A project's last ten questions on the Ask page, from the run log, and the most one question may cost.
+      method: "GET",
+      pattern: /^\/api\/ask$/,
+      run: async (_match, _request, url) => {
+        const project = url.searchParams.get("project") ?? "";
+        if (!/^[\w.-]{1,100}$/.test(project)) throw new HttpError(400, "That is not a project name.");
+        const found = await db.query(
+          `SELECT started_at, cost_usd, detail->>'question' AS question, detail->>'outcome' AS outcome, detail->>'answer' AS answer
+             FROM runs WHERE kind = 'ask' AND repo = $1 ORDER BY id DESC LIMIT 10`,
+          [project],
+        );
+        return {
+          capUsd: config.budget.maxUsdPerRun,
+          recent: (found.rows as { started_at: Date; cost_usd: string; question: string | null; outcome: string | null; answer: string | null }[]).map((r) => ({
+            at: new Date(r.started_at).toISOString(),
+            costUsd: Number(r.cost_usd),
+            question: r.question ?? "",
+            outcome: r.outcome ?? "",
+            answer: r.answer ?? "",
+          })),
+        };
       },
     },
     {

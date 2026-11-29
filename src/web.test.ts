@@ -157,6 +157,12 @@ const db = {
       return { rowCount: 1, rows: [{ spec: text(d.spec), base: text(d.baseCommit), stage: text(d.stage), round: text(d.round), done: text(d.done), at: new Date() }] };
     }
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
+    // The Ask page's recent questions: one earlier question on "shop".
+    if (sql.includes("WHERE kind = 'ask' AND repo = $1")) {
+      return params[0] === "shop"
+        ? { rowCount: 1, rows: [{ started_at: new Date(0), cost_usd: "0.047", question: "Where is a set?", outcome: "answered", answer: "In a.js [a.js:1]." }] }
+        : { rowCount: 0, rows: [] };
+    }
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
     if (sql.startsWith("UPDATE repos SET test_image")) return { rowCount: params[0] === "shop" ? 1 : 0, rows: [] };
     if (sql.includes("FROM test_boxes")) {
@@ -289,6 +295,9 @@ let githubPullRequest: (n: number) => Promise<PullRequest> = async () => {
 let githubFailedRuns: () => Promise<FailedRun[]> = async () => [];
 let githubComments: () => Promise<Comment[]> = async () => [];
 
+/** Questions the Ask page's fake Librarian was asked. */
+const asked: { repo: string; question: string }[] = [];
+
 let lessonImplement: (args: ImplementArgs) => Promise<ImplementRun> = async () => {
   throw new Error("no lesson run in these tests");
 };
@@ -342,6 +351,24 @@ before(async () => {
       lessonsDir: path.join(envDir, "lessons"),
       practiceCopies: path.join(envDir, "practice"),
       lessonImplement: (args) => lessonImplement(args),
+      // The Ask page's Librarian: a fake that records each question and answers from one piece of code.
+      ask: async (_deps, repo, question) => {
+        asked.push({ repo, question });
+        return {
+          question,
+          answer: "Only confirmed guests [a.js:1].",
+          outcome: "answered",
+          citations: [{ path: "a.js", startLine: 1, endLine: 1 }],
+          invalidCitations: [],
+          hits: [{ path: "a.js", startLine: 1, endLine: 2, content: "const a = 1;\nconst b = 2;", similarity: 0.9, keywordMatch: true }],
+          searches: [],
+          topSimilarity: 0.9,
+          inputTokens: 10,
+          outputTokens: 5,
+          costUsd: 0.05,
+          durationMs: 900,
+        };
+      },
     },
     [`127.0.0.1:${port}`],
   );
@@ -637,6 +664,38 @@ test("keys are set from the Settings page, only from its own page, and no answer
   const removed = await call("POST", "/api/keys", { origin, body: { key: "DEVCREW_GITHUB_TOKEN", value: null } });
   assert.equal(github(removed.text).set, false);
   assert.doesNotMatch(readFileSync(envFile, "utf8"), /DEVCREW_GITHUB_TOKEN/);
+});
+
+test("the Ask page asks about a known project only, and gets the cited lines and its recent questions", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const before = asked.length;
+  // Refusals, none of which reaches the Librarian.
+  assert.equal((await call("POST", "/api/ask", { origin, body: { project: "nope", question: "Why?" } })).status, 404);
+  assert.equal((await call("POST", "/api/ask", { origin, body: { project: "shop", question: "   " } })).status, 400);
+  assert.equal((await call("POST", "/api/ask", { origin, body: { project: "shop", question: "x".repeat(2001) } })).status, 400);
+  assert.equal((await call("POST", "/api/ask", { origin, body: { project: "shop", question: "Why?" }, type: "text/plain" })).status, 403);
+  assert.equal((await call("POST", "/api/ask", { body: { project: "shop", question: "Why?" } })).status, 403);
+  assert.equal(asked.length, before);
+  // A question: the answer and exactly the cited line, not the pieces of code behind it.
+  const answered = await call("POST", "/api/ask", { origin, body: { project: "shop", question: "  Who can open it?  " } });
+  assert.equal(answered.status, 200);
+  const view = JSON.parse(answered.text);
+  assert.deepEqual(asked.at(-1), { repo: "shop", question: "Who can open it?" });
+  assert.equal(view.outcome, "answered");
+  assert.deepEqual(view.citations, [{ path: "a.js", startLine: 1, endLine: 1, lines: [{ n: 1, text: "const a = 1;" }], cut: false }]);
+  assert.equal(view.hits, undefined);
+  // Recent questions, and the most one may cost.
+  const recent = JSON.parse((await call("GET", "/api/ask?project=shop")).text);
+  assert.equal(recent.recent.length, 1);
+  assert.equal(recent.recent[0].question, "Where is a set?");
+  assert.equal(typeof recent.capUsd, "number");
+  assert.equal((await call("GET", "/api/ask?project=../x")).status, 400);
+  // What the answers come from: the branch the folder is on and its commit (this project was never read: no commit yet).
+  const shop = JSON.parse((await call("GET", "/api/projects")).text).find((p: { name: string }) => p.name === "shop");
+  assert.equal(shop.branch, "main");
+  assert.equal(shop.headCommit, targetBase.slice(0, 7));
+  assert.equal(shop.commit, null);
+  assert.equal(shop.readBranch, null);
 });
 
 test("planning needs a known project, and is refused when it is not sent as JSON", async () => {
