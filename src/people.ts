@@ -117,6 +117,12 @@ export async function saveTokens(db: Db, app: TokenLock, person: Person, tokens:
   );
 }
 
+/** Whether the owner blocked this person on Settings (decision D19): a blocked person cannot sign in. */
+export async function isBlocked(db: Db, githubId: number): Promise<boolean> {
+  const { rows } = await db.query("SELECT blocked FROM people WHERE github_id = $1", [githubId]);
+  return (rows[0] as { blocked?: boolean } | undefined)?.blocked === true;
+}
+
 /** A person's tokens, opened; undefined when none are kept (never signed in, forgotten, or must sign in again). */
 export async function readTokens(db: Db, app: TokenLock, githubId: number): Promise<Tokens | undefined> {
   const { rows } = await db.query(

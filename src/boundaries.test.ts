@@ -156,6 +156,8 @@ test("only the listed files use the network", () => {
         "reads GitHub's REST API (decision D5): GET requests only, to the configured API host, with the GitHub token from config (decision D18); never writes to GitHub: the one write is src/open-pr.ts's",
       "src/open-pr.ts":
         "decisions D13 and D18: GitHub's REST API with DEVCREW_GITHUB_TOKEN from config, to the configured API host only: one GET of the repository to check the token before anything is pushed, and, after a person types yes and the branch is pushed, one POST that opens it as a draft pull request; and, only when the person also ticked it, joins that draft to the GitHub stack of the DevCrew pull request it is built on (decided by Abdulrahman, 2026-11-23): one GET of that one's stack and one POST that makes the stack or adds the draft on top",
+      "src/github-sign-in.ts":
+        "sign in with GitHub (decision D19): swaps a sign-in code for that person's tokens at github.com/login/oauth/access_token, asks the configured API host who signed in (GET /user), and revokes a token there (DELETE /applications/{client_id}/token); tokens only in a header or the revoke body, never a URL or a log",
       "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
       "web/sign-in.js": "the sign-in page: one POST of the typed password to its own server's /api/sign-in (src/web.ts), nothing else",
       "scripts/make-review-fixtures.mjs":

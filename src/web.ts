@@ -71,6 +71,8 @@ import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
+import { createGitHubSignIn, SignInError } from "./github-sign-in.ts";
+import { isBlocked, saveTokens } from "./people.ts";
 import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
 import { fetchPrBranch, PrBranchError, type PrBranchOptions, repoForBase, sameTree, stackProposals } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
@@ -126,6 +128,8 @@ export interface WebDeps {
   pickFolder?: (startAt: string) => Promise<string | null>;
   /** Copies a GitHub repository into the repos folder; git unless a test gives a fake. */
   copyFromGitHub?: typeof copyFromGitHub;
+  /** Where sign-in with GitHub talks to (decision D19): github.com and config.github.apiUrl unless a test gives a stand-in, and its clock. */
+  gitHubSignIn?: { webUrl: string; apiUrl: string; now?: () => number };
 }
 
 /** The most one batch of an upload may hold, as JSON (base64 adds about a third). */
@@ -181,13 +185,46 @@ export function passwordMatches(given: string, password: string): boolean {
   return timingSafeEqual(hash(given), hash(password));
 }
 
-/** The session token in a Cookie header, if there is one. */
-export function sessionToken(cookieHeader: string | undefined): string | undefined {
+/** A cookie's value in a Cookie header, if it is there. */
+export function cookieValue(cookieHeader: string | undefined, name: string): string | undefined {
   for (const part of (cookieHeader ?? "").split(";")) {
     const at = part.indexOf("=");
-    if (at > 0 && part.slice(0, at).trim() === SESSION_COOKIE) return part.slice(at + 1).trim();
+    if (at > 0 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
   }
   return undefined;
+}
+
+/** The session token in a Cookie header, if there is one. */
+export function sessionToken(cookieHeader: string | undefined): string | undefined {
+  return cookieValue(cookieHeader, SESSION_COOKIE);
+}
+
+/**
+ * Who a session belongs to (decision D19): the owner, who signed in with the password (or the local screen, which has
+ * none), or a person, who signed in with GitHub and is known by their numeric GitHub id.
+ */
+export type Who = { readonly kind: "owner" } | { readonly kind: "person"; readonly githubId: number; readonly login: string };
+const OWNER: Who = Object.freeze({ kind: "owner" });
+
+/**
+ * The cookie that holds a started sign-in with GitHub's `state` for its 10 minutes (decision D19). SameSite=Lax, not
+ * Strict: GitHub's trip back is a visit from another site, and a Strict cookie would stay behind. It holds nothing
+ * but the `state`, which is good for one try.
+ */
+const STATE_COOKIE = "devcrew_github_state";
+
+/**
+ * A page that moves on to `target` by itself (decision D19), for the end of a trip to GitHub. Not a redirect: the
+ * browser came from github.com, and it does not send a SameSite=Strict cookie on a redirect that began on another
+ * site, so a redirect would show the sign-in page again. The targets are DevCrew's own fixed addresses.
+ */
+function movingOn(response: ServerResponse, target: string, cookies: string[]): void {
+  response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", ...(cookies.length ? { "Set-Cookie": cookies } : {}) });
+  response.end(
+    `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="robots" content="noindex">\n` +
+      `<meta http-equiv="refresh" content="0;url=${target}">\n<title>Your Agentors</title>\n</head>\n` +
+      `<body>\n<p><a href="${target}">Continue to Your Agentors</a></p>\n</body>\n</html>\n`,
+  );
 }
 
 /** A `runs` row of kind "review", as the database returns it. */
@@ -445,19 +482,93 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   const password = deps.config.web.password;
   // Behind an https address the cookie is never sent over plain http.
   const secureCookie = deps.config.web.publicUrl?.startsWith("https:") ?? false;
-  /** Signed-in sessions: a random token per sign-in, and when it ends. */
-  const sessions = new Map<string, number>();
+  /** Signed-in sessions: a random token per sign-in, when it ends, and whose it is (decision D19). */
+  const sessions = new Map<string, { ends: number; who: Who }>();
   /** When each wrong password of the last minute was typed. */
   const wrongPasswords: number[] = [];
 
-  /** Whether the request belongs to a signed-in session. Always true when the screen has no password. */
-  function signedIn(request: IncomingMessage): boolean {
-    if (password === undefined) return true;
+  /** Whose session the request belongs to; undefined when it has none. Always the owner when the screen has no password. */
+  function whoIs(request: IncomingMessage): Who | undefined {
+    if (password === undefined) return OWNER;
     const token = sessionToken(request.headers.cookie);
-    const ends = token === undefined ? undefined : sessions.get(token);
-    if (token === undefined || ends === undefined) return false;
-    if (ends > Date.now()) return true;
+    const session = token === undefined ? undefined : sessions.get(token);
+    if (token === undefined || session === undefined) return undefined;
+    if (session.ends > Date.now()) return session.who;
     sessions.delete(token);
+    return undefined;
+  }
+
+  /** Starts a session for `who`: returns its cookie, which scripts cannot read, sent only to this site. */
+  function startSession(who: Who): string {
+    const now = Date.now();
+    for (const [token, session] of sessions) if (session.ends <= now) sessions.delete(token);
+    const token = randomBytes(32).toString("base64url");
+    sessions.set(token, { ends: now + SESSION_MS, who });
+    return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secureCookie ? "; Secure" : ""}`;
+  }
+
+  // Sign in with GitHub (decision D19), when the App is set up: GitHub sends people back to this screen's own address.
+  const githubApp = deps.config.githubApp;
+  const gitHubSignIn = githubApp
+    ? createGitHubSignIn({
+        clientId: githubApp.clientId,
+        clientSecret: githubApp.clientSecret,
+        callbackUrl: `${deps.config.web.publicUrl ?? `http://localhost:${deps.config.web.port}`}/auth/github/callback`,
+        apiUrl: deps.gitHubSignIn?.apiUrl ?? deps.config.github.apiUrl,
+        ...(deps.gitHubSignIn ? { webUrl: deps.gitHubSignIn.webUrl } : {}),
+        ...(deps.gitHubSignIn?.now ? { now: deps.gitHubSignIn.now } : {}),
+      })
+    : undefined;
+  /** The state cookie: set for 10 minutes, or cleared (an empty value, 0 seconds). Only for /auth/github. */
+  const stateCookie = (state: string, seconds: number) =>
+    `${STATE_COOKIE}=${state}; Path=/auth/github; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secureCookie ? "; Secure" : ""}`;
+
+  /**
+   * Sign in with GitHub's three addresses, open before sign-in (decision D19). Returns false when the address is not
+   * one of them, or the App is not set up. A sign-in that stops goes back to the sign-in page with a short word for
+   * why (#signin=…), and the reason in plain words in the server's log; never a token, code or secret.
+   */
+  async function gitHubRoute(url: URL, request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+    if (!gitHubSignIn || !githubApp) return false;
+    if (url.pathname === "/auth/github") {
+      try {
+        const started = gitHubSignIn.start();
+        response.writeHead(302, { Location: started.url, "Set-Cookie": stateCookie(started.state, 600), "Cache-Control": "no-store" });
+        response.end();
+      } catch (error) {
+        if (!(error instanceof SignInError)) throw error;
+        console.error(`[web] Sign in with GitHub not started: ${error.message}`);
+        movingOn(response, `/#signin=${error.reason}`, []);
+      }
+      return true;
+    }
+    if (url.pathname === "/auth/github/callback") {
+      const cookies = [stateCookie("", 0)];
+      let target = "/";
+      try {
+        const { person, tokens } = await gitHubSignIn.finish(url.searchParams, cookieValue(request.headers.cookie, STATE_COOKIE));
+        if (await isBlocked(db, person.githubId)) {
+          // Blocked by the owner on Settings: the token is taken back at once and nothing is kept.
+          await gitHubSignIn.revoke(tokens.access);
+          throw new SignInError("blocked", `GitHub account ${person.login} (${person.githubId}) is blocked here; its token was revoked.`);
+        }
+        await saveTokens(db, githubApp, person, tokens);
+        cookies.push(startSession({ kind: "person", githubId: person.githubId, login: person.login }));
+      } catch (error) {
+        // Only the message: a database error's other fields may quote the row it refused.
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`[web] Sign in with GitHub stopped: ${message}`);
+        target = `/#signin=${error instanceof SignInError ? error.reason : "failed"}`;
+      }
+      movingOn(response, target, cookies);
+      return true;
+    }
+    if (url.pathname === "/auth/github/installed") {
+      // Where GitHub sends a person after they install the App or change its repositories. What GitHub adds to the
+      // address (installation_id, setup_action) is not read: the Projects page asks GitHub itself.
+      movingOn(response, "/#/projects", []);
+      return true;
+    }
     return false;
   }
 
@@ -473,13 +584,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       wrongPasswords.push(now);
       throw new HttpError(401, "That is not the password.");
     }
-    for (const [token, ends] of sessions) if (ends <= now) sessions.delete(token);
-    const token = randomBytes(32).toString("base64url");
-    sessions.set(token, now + SESSION_MS);
-    response.setHeader(
-      "Set-Cookie",
-      `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secureCookie ? "; Secure" : ""}`,
-    );
+    response.setHeader("Set-Cookie", startSession(OWNER));
     json(response, 200, { signedIn: true });
   }
   const envFile = deps.envFile ?? ".env";
@@ -1883,7 +1988,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         await signIn(request, response, password);
         return;
       }
-      const signedOut = !signedIn(request);
+      if (method === "GET" && url.pathname.startsWith("/auth/github") && (await gitHubRoute(url, request, response))) return;
+      const who = whoIs(request);
+      const signedOut = who === undefined;
 
       const asset = method === "GET" ? (signedOut ? SIGN_IN_STATIC : STATIC)[url.pathname] : undefined;
       if (asset) {
@@ -1893,6 +2000,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         return;
       }
       if (signedOut) throw new HttpError(401, "Sign in first: open the screen's address and type its password.");
+      if (method === "GET" && url.pathname === "/api/me") {
+        json(response, 200, who.kind === "owner" ? { kind: "owner" } : { kind: "person", login: who.login });
+        return;
+      }
+      // Until each part of the screen knows whose things it shows (G5), a person who signed in with GitHub reaches
+      // none of it: nothing of the owner's can leak in the meantime.
+      if (who.kind === "person") throw new HttpError(403, "Signed in with GitHub: this part of Your Agentors is not open to GitHub accounts yet.");
       for (const route of routes) {
         const match = route.method === method ? url.pathname.match(route.pattern) : null;
         if (match) {
