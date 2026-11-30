@@ -16,6 +16,14 @@
 #   DEVCREW_GITHUB_TOKEN    optional: the one GitHub token (decision D18), for
 #                           reading and copying repositories and for open-pr's
 #                           push and draft pull request
+# Optional, sign in with GitHub for other people (decision D19). All four or
+# none; the steps to create the GitHub App are in PROGRESS.md:
+#   DEVCREW_GITHUB_APP_CLIENT_ID      from the App's page on GitHub
+#   DEVCREW_GITHUB_APP_CLIENT_SECRET  generated on the App's page
+#   DEVCREW_GITHUB_APP_SLUG           from https://github.com/apps/<slug>
+#   DEVCREW_TOKEN_KEY                 32 random bytes in base64, locks people's
+#                                     GitHub tokens in the database
+#   DEVCREW_MAX_USD_PER_PERSON_MONTH  optional, a person's month, default 5.00
 # Optional, for the test boxes' own Docker (defaults below):
 #   DEVCREW_DOCKER_MEMORY           its memory cap, like 6g
 #   DEVCREW_DOCKER_CPUS             its CPU cap, like 2
@@ -117,6 +125,12 @@ services:
       DEVCREW_MAX_USD_PER_IMPLEMENT: ${DEVCREW_MAX_USD_PER_IMPLEMENT:-3.00}
       DEVCREW_MAX_USD_PER_PLAN: ${DEVCREW_MAX_USD_PER_PLAN:-8.00}
       DEVCREW_GITHUB_TOKEN: ${DEVCREW_GITHUB_TOKEN:-}
+      # Sign in with GitHub (decision D19): empty means off.
+      DEVCREW_GITHUB_APP_CLIENT_ID: ${DEVCREW_GITHUB_APP_CLIENT_ID:-}
+      DEVCREW_GITHUB_APP_CLIENT_SECRET: ${DEVCREW_GITHUB_APP_CLIENT_SECRET:-}
+      DEVCREW_GITHUB_APP_SLUG: ${DEVCREW_GITHUB_APP_SLUG:-}
+      DEVCREW_TOKEN_KEY: ${DEVCREW_TOKEN_KEY:-}
+      DEVCREW_MAX_USD_PER_PERSON_MONTH: ${DEVCREW_MAX_USD_PER_PERSON_MONTH:-5.00}
       # Projects copied from GitHub or uploaded on this online screen are kept in the repos volume, and the
       # Projects page lists that same folder.
       DEVCREW_REPOS_DIR: /repos

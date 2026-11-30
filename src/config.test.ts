@@ -21,7 +21,7 @@ const key = "sk-ant-test-0000000000001234";
 test("applies defaults when only the API key is set", () => {
   const config = parseConfig({ ANTHROPIC_API_KEY: key });
   assert.equal(config.model, "claude-opus-5-5");
-  assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20, maxUsdPerReview: 2, maxUsdPerImplement: 3, maxUsdPerPlan: 8, maxUsdPerLesson: 1, maxUsdPerProjectLesson: 5 });
+  assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20, maxUsdPerReview: 2, maxUsdPerImplement: 3, maxUsdPerPlan: 8, maxUsdPerLesson: 1, maxUsdPerProjectLesson: 5, maxUsdPerPersonMonth: 5 });
   assert.equal(config.databaseUrl, "postgres://devcrew:devcrew@localhost:5434/devcrew");
   assert.equal(config.langfuse, undefined);
   assert.deepEqual(config.retrieval, { topK: 10, minSimilarity: 0.8, maxSearches: 3 });
@@ -169,6 +169,87 @@ test("a public address for the screen needs a password, and the address must be 
   assert.equal(parseConfig({ DEVCREW_WEB_PASSWORD: password }).web.password, password);
 });
 
+// Made-up App values for the tests below (decision D19); none of them is a real secret.
+const appSecret = "0123456789abcdef0123456789abcdef0fake5678";
+const appKey = Buffer.alloc(32, 7).toString("base64");
+const app = {
+  DEVCREW_GITHUB_APP_CLIENT_ID: "Iv23liFAKEclient01",
+  DEVCREW_GITHUB_APP_CLIENT_SECRET: appSecret,
+  DEVCREW_GITHUB_APP_SLUG: "your-agentors",
+  DEVCREW_TOKEN_KEY: appKey,
+};
+const online = { DEVCREW_WEB_PUBLIC_URL: "https://app.youragentors.com", DEVCREW_WEB_PASSWORD: "correct horse battery" };
+
+test("sign in with GitHub is off unless all four App values are set, and then needs the password and an https address or the loopback", () => {
+  assert.equal(parseConfig(online).githubApp, undefined);
+  assert.deepEqual(parseConfig({ ...online, ...app }).githubApp, {
+    clientId: "Iv23liFAKEclient01",
+    clientSecret: appSecret,
+    slug: "your-agentors",
+    tokenKey: appKey,
+  });
+  // On this computer, to try it: the loopback address, with the password.
+  assert.equal(parseConfig({ ...app, DEVCREW_WEB_PASSWORD: online.DEVCREW_WEB_PASSWORD }).githubApp?.slug, "your-agentors");
+
+  // Some set and not the others: refused, naming what is missing, never repeating a value.
+  for (const left of Object.keys(app)) {
+    const some = { ...online, ...app, [left]: "" };
+    assert.throws(
+      () => parseConfig(some),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, new RegExp(`all of .*or none of them\\. Missing: ${left}`));
+        assert.ok(!error.message.includes(appSecret) && !error.message.includes(appKey), "no secret in the message");
+        return true;
+      },
+      left,
+    );
+  }
+  // The owner's way in must stay: no GitHub sign-in without the password.
+  assert.throws(() => parseConfig({ ...app }), /DEVCREW_WEB_PASSWORD must be set too: it is the owner's way in/);
+  // GitHub sends the browser back only to an https address, or to this computer.
+  assert.throws(() => parseConfig({ ...app, ...online, DEVCREW_WEB_PUBLIC_URL: "http://app.youragentors.com" }), /needs DEVCREW_WEB_PUBLIC_URL to be an https address/);
+  assert.throws(
+    () => parseConfig({ ...app, DEVCREW_WEB_PASSWORD: online.DEVCREW_WEB_PASSWORD, DEVCREW_WEB_HOST: "0.0.0.0" }),
+    /or, to try it on this computer, the screen on the loopback address/,
+  );
+});
+
+test("the App's values are checked: the client ID, the slug, and a token key of exactly 32 bytes", () => {
+  const withKey = (key: string) => () => parseConfig({ ...online, ...app, DEVCREW_TOKEN_KEY: key });
+  for (const key of [
+    Buffer.alloc(31, 7).toString("base64"),
+    Buffer.alloc(33, 7).toString("base64"),
+    Buffer.alloc(32, 7).toString("base64url"),
+    Buffer.alloc(32, 7).toString("hex"),
+    `${appKey.slice(0, 42)}B=`, // 44 characters, but not how base64 writes 32 bytes
+    "correct horse battery staple and more words",
+  ]) {
+    assert.throws(withKey(key), (error: unknown) => {
+      assert.match(String(error), /DEVCREW_TOKEN_KEY must be 32 random bytes in base64/);
+      assert.ok(!String(error).includes(key), "the key is never repeated");
+      return true;
+    }, key);
+  }
+  assert.throws(() => parseConfig({ ...online, ...app, DEVCREW_GITHUB_APP_SLUG: "Your Agentors" }), /DEVCREW_GITHUB_APP_SLUG must be the App's name/);
+  assert.throws(() => parseConfig({ ...online, ...app, DEVCREW_GITHUB_APP_SLUG: "your-agentors/" }), /DEVCREW_GITHUB_APP_SLUG must be the App's name/);
+  assert.throws(() => parseConfig({ ...online, ...app, DEVCREW_GITHUB_APP_CLIENT_ID: "Iv23li FAKE" }), /DEVCREW_GITHUB_APP_CLIENT_ID must be the Client ID/);
+});
+
+test("a person's monthly cap: $5.00 unless set, and with GitHub sign-in on never above half of the month", () => {
+  assert.equal(parseConfig({}).budget.maxUsdPerPersonMonth, 5);
+  assert.equal(parseConfig({ DEVCREW_MAX_USD_PER_PERSON_MONTH: "2.5" }).budget.maxUsdPerPersonMonth, 2.5);
+  assert.throws(() => parseConfig({ DEVCREW_MAX_USD_PER_PERSON_MONTH: "0" }), /DEVCREW_MAX_USD_PER_PERSON_MONTH must be greater than 0/);
+  // Everyone but the owner shares half of the month (D19), so one person cannot have more than that half.
+  assert.equal(parseConfig({ ...online, ...app, DEVCREW_MAX_USD_PER_MONTH: "10" }).budget.maxUsdPerPersonMonth, 5);
+  assert.throws(
+    () => parseConfig({ ...online, ...app, DEVCREW_MAX_USD_PER_MONTH: "8" }),
+    /DEVCREW_MAX_USD_PER_PERSON_MONTH cannot be larger than half of DEVCREW_MAX_USD_PER_MONTH/,
+  );
+  // Without GitHub sign-in nobody else spends, so a small month stays allowed with the default.
+  assert.equal(parseConfig({ DEVCREW_MAX_USD_PER_MONTH: "6" }).budget.maxUsdPerMonth, 6);
+});
+
 test("test boxes are on unless set off, except on the online screen, which has Docker only when it says so", () => {
   const online = { DEVCREW_WEB_PUBLIC_URL: "https://devcrew.example.com", DEVCREW_WEB_PASSWORD: "correct horse battery" };
   assert.equal(parseConfig({}).sandbox.boxes, true);
@@ -212,6 +293,15 @@ test("redaction never prints secrets", () => {
   assert.ok(!printed.includes("9876"), "not even the end of the screen's password");
   assert.match(printed, /…1234/);
   assert.match(printed, /set \(never shown\)/);
+  assert.match(printed, /not set up \(no sign-in with GitHub\)/);
+
+  // The GitHub App (D19): its client secret masked, its token key never shown at all; the public client ID shown.
+  const withApp = JSON.stringify(redactConfig(parseConfig({ ...online, ...app })));
+  assert.ok(!withApp.includes(appSecret), "the client secret is never printed");
+  assert.ok(!withApp.includes(appKey) && !withApp.includes(appKey.slice(-5, -1)), "no part of the token key is printed");
+  assert.match(withApp, /…5678/);
+  assert.match(withApp, /"tokenKey":"set \(never shown\)"/);
+  assert.match(withApp, /Iv23liFAKEclient01/);
 });
 
 test("editing .env sets, replaces and removes only the named keys", () => {
