@@ -5,8 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Your Agentors</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&amp;display=swap">
 <link rel="stylesheet" href="/app.css">
+<!-- First, so the page has its language and direction (English or Arabic) before it is drawn. -->
+<script src="/i18n.js"></script>
 </head>
 <body>
 <header class="top">
@@ -24,7 +26,9 @@
         <li><a href="#/projects" data-nav="projects"><span class="dot"></span><span class="lbl">Projects<span class="cap">the crew reads</span></span></a></li>
         <li><a href="#/implement" data-nav="implement"><span class="dot"></span><span class="lbl">Implement<span class="cap">the crew writes</span></span></a></li>
         <li><a href="#/review" data-nav="review"><span class="dot"></span><span class="lbl">Review<span class="cap">the crew checks</span></span></a></li>
+        <li><a href="#/ask" data-nav="ask"><span class="dot"></span><span class="lbl">Ask<span class="cap">the crew answers</span></span></a></li>
         <li><a href="#/history" data-nav="history"><span class="dot"></span><span class="lbl">History<span class="cap">the crew's log</span></span></a></li>
+        <li><a href="#/learn" data-nav="learn"><span class="dot"></span><span class="lbl">Learn<span class="cap">the crew teaches</span></span></a></li>
       </ol>
       <span class="route-sep" aria-hidden="true"></span>
       <a href="#/settings" data-nav="settings" class="settings-stop"><span class="dot"></span><span class="lbl">Settings<span class="cap">house rules</span></span></a>
@@ -36,6 +40,7 @@
       <span class="spend-bar" aria-hidden="true"><i id="spend-fill"></i></span>
     </div>
     <div class="drawer-actions">
+      <button class="lang-switch" id="lang" type="button"></button>
       <button class="theme" id="theme" type="button" aria-label="Switch to dark"></button>
       <a class="btn primary" id="start" href="#/review">New review</a>
     </div>

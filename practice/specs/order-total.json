@@ -1,0 +1,26 @@
+{
+  "ticket": "زبون طلب صحنين سلتة، والموقع حسب عليه سعر صحن واحد بس. الطلبات اللي فيها أكثر من حبة من نفس الصنف تطلع أرخص من اللازم.",
+  "title": "Count each dish's quantity in the order total",
+  "goal": "The order total multiplies each dish's price by its quantity, and a test with a quantity of two or more shows it.",
+  "files": ["src/order.js", "test/order.test.js"],
+  "checks": [
+    {
+      "id": "uses-quantity",
+      "file": "src/order.js",
+      "pattern": "price\\s*\\*\\s*item\\.quantity|item\\.quantity\\s*\\*\\s*item\\.price",
+      "must": "match",
+      "why": "the total must multiply each dish's price by its quantity"
+    },
+    {
+      "id": "test-quantity-two",
+      "file": "test/order.test.js",
+      "pattern": "quantity:\\s*[2-9]",
+      "must": "match",
+      "why": "a test must order more than one of a dish"
+    }
+  ],
+  "forYou": [
+    "Two dishes of the same kind cost twice the price of one.",
+    "Free delivery from 10,000 rials still works."
+  ]
+}

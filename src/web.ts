@@ -21,7 +21,27 @@ import type { LiveTests } from "./test-progress.ts";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
-import type { CallModel } from "./agent.ts";
+import { type CallModel, ModelError } from "./agent.ts";
+import { ask } from "./ask.ts";
+import { askAnswerView } from "./ask-view.ts";
+import { type PlainAnswer, plainAnswer } from "./plain-answer.ts";
+import {
+  addUploadFiles,
+  copyFromGitHub,
+  finishUpload,
+  isCopy,
+  listFolders,
+  parseGitHubRepo,
+  pickFolderOnWindows,
+  PROJECT_NAME,
+  removeCopy,
+  SourceError,
+  startUpload,
+  updateCopy,
+  UPLOAD_FILE_MAX_BYTES,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_MAX_FILES,
+} from "./project-sources.ts";
 import { BudgetError, spendThisMonth, spentThisMonth } from "./budget.ts";
 import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey, updateSettings } from "./config.ts";
 import { checkpointInfo, type Db, readCheckpoint, writeCheckpoint } from "./db.ts";
@@ -55,6 +75,8 @@ import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.t
 import { fetchPrBranch, PrBranchError, type PrBranchOptions, repoForBase, sameTree, stackProposals } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
 import { JOBS_DIR, loadJobs, saveJob } from "./job-store.ts";
+import { createLearnApi, LearnError } from "./learn-api.ts";
+import type { ImplementArgs, ImplementRun, WritePlanArgs, WrittenPlan } from "./lesson-run.ts";
 import { estimates, type JobStep, loadStepHistory, median, plannedSteps, type Progress, progressOf, recordStepTimes, STEP_LABELS } from "./progress.ts";
 import type { ReviewTracer } from "./trace.ts";
 
@@ -88,7 +110,29 @@ export interface WebDeps {
   stacksDir?: string;
   /** Where the screen's jobs are kept across restarts; DevCrew's .cache/jobs unless a test gives its own. */
   jobsDir?: string;
+  /** Where lessons are kept (Mentor v1); DevCrew's .cache/lessons unless a test gives its own. */
+  lessonsDir?: string;
+  /** Where lessons' copies of the practice project are made; DevCrew's .cache/practice unless a test gives its own. */
+  practiceCopies?: string;
+  /** How a lesson's implement run is made; the real pipeline unless a test gives a fake. */
+  lessonImplement?: (args: ImplementArgs) => Promise<ImplementRun>;
+  /** How a project lesson's plan is drafted (Mentor v2); the real spec writer unless a test gives a fake. */
+  lessonWritePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
+  /** How the Ask page answers a question; the real Librarian (src/ask.ts) unless a test gives a fake. */
+  ask?: typeof ask;
+  /** The plain version of an answer (src/plain-answer.ts); injected in tests. */
+  plain?: typeof plainAnswer;
+  /** Opens the folder window on this computer; Windows' own unless a test gives a fake. */
+  pickFolder?: (startAt: string) => Promise<string | null>;
+  /** Copies a GitHub repository into the repos folder; git unless a test gives a fake. */
+  copyFromGitHub?: typeof copyFromGitHub;
 }
+
+/** The most one batch of an upload may hold, as JSON (base64 adds about a third). */
+export const UPLOAD_BATCH_BYTES = 8 * 1024 * 1024;
+
+/** The longest question the Ask page takes. */
+export const ASK_QUESTION_MAX = 2000;
 
 /** A refusal with the HTTP status to send. The message is shown to the person. */
 export class HttpError extends Error {
@@ -274,12 +318,12 @@ const json = (response: ServerResponse, status: number, body: unknown): void => 
   response.end(JSON.stringify(body));
 };
 
-async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(request: IncomingMessage, limitBytes = 64 * 1024): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size > 64 * 1024) throw new HttpError(413, "The request is too large.");
+    if (size > limitBytes) throw new HttpError(413, "The request is too large.");
     chunks.push(chunk as Buffer);
   }
   let parsed: unknown;
@@ -353,6 +397,8 @@ const ref = (body: Record<string, unknown>, name: string): string => {
 const STATIC: Record<string, { file: string; type: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  // The screen in English or Arabic (loaded first, in <head>).
+  "/i18n.js": { file: "i18n.js", type: "text/javascript; charset=utf-8" },
   // The icons and the bot, drawn as SVG by script (loaded before app.js).
   "/icons.js": { file: "icons.js", type: "text/javascript; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
@@ -364,6 +410,8 @@ const SIGN_IN_STATIC: Record<string, { file: string; type: string }> = {
   "/sign-in.js": { file: "sign-in.js", type: "text/javascript; charset=utf-8" },
   "/sign-in.css": { file: "sign-in.css", type: "text/css; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+  // The sign-in page in English or Arabic: words only, no data.
+  "/i18n.js": { file: "i18n.js", type: "text/javascript; charset=utf-8" },
   // The bot beside the name: drawings only, no data.
   "/icons.js": { file: "icons.js", type: "text/javascript; charset=utf-8" },
 };
@@ -488,6 +536,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     }
     meter.expected = expected;
   }
+
+  /** Windows' folder window opens on the computer the screen runs on: only for the local screen on Windows, or a test's fake. */
+  const pickFolderHere = (): boolean => config.web.publicUrl === undefined && (deps.pickFolder !== undefined || process.platform === "win32");
 
   function start(
     kind: Job["kind"],
@@ -691,7 +742,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     }
     const left = items.filter((item) => !done.some((d) => d.name === item.name));
     const request = { route: "plans/run" as const, body };
-    return start("plan-run", name, `Implementing ${left.length} approved spec${left.length === 1 ? "" : "s"}, two at a time.`, async (job) => {
+    return start("plan-run", name, left.length === 1 ? "Implementing 1 approved spec, two at a time." : `Implementing ${left.length} approved specs, two at a time.`, async (job) => {
       job.results = [...done];
       // Done specs stay done for a run that carries this one on.
       for (const d of done) await writeCheckpoint(db, savedKey(job.id, d.name), { proposalId: d.proposalId, status: d.status, headline: d.headline, costUsd: d.costUsd });
@@ -844,7 +895,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     const more = lastRound - offer.round;
     // A cut-off fix run carries on from its own steps when it saved any; else it starts from the finished run's.
     const fresh = !from || (await checkpointInfo(db, checkpointKey(from.id))) === undefined;
-    return start("implement", view.project, `Fixing ${view.title || "the proposal"} from its saved work: up to ${more} more round${more === 1 ? "" : "s"}.`, async (job) => {
+    return start("implement", view.project, more === 1 ? `Fixing ${view.title || "the proposal"} from its saved work: up to 1 more round.` : `Fixing ${view.title || "the proposal"} from its saved work: up to ${more} more rounds.`, async (job) => {
       job.fixes = id;
       const outcome = await runImplement(
         {
@@ -886,6 +937,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         auth: config.auth.mode,
         model: config.model,
         job: running() ?? null,
+        // The online screen (behind a public address) uploads folders; the one on this computer reads them in place.
+        online: config.web.publicUrl !== undefined,
+        pickFolder: pickFolderHere(),
+        projectsRoot: config.projects.root,
+        reposDir: config.projects.reposDir,
+        uploadMaxBytes: UPLOAD_MAX_BYTES,
+        uploadFileMaxBytes: UPLOAD_FILE_MAX_BYTES,
       }),
     },
     {
@@ -1014,9 +1072,20 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             }
             const suites = (row.detected_tests?.suites ?? []) as FoundSuite[];
             const outdated = head === undefined ? new Set<string>() : await outdatedBoxes(row.name, row.root, suites);
+            // Which branch the folder is on now, and the branch the commit that was read sits on (the Ask page says
+            // what it answers from). Read-only git; null when git cannot tell (a detached HEAD, a commit on no branch).
+            const quiet = (args: string[]) => gitRead(row.root, args).then((s) => s.trim(), () => "");
+            const branchNow = head === undefined ? "" : await quiet(["rev-parse", "--abbrev-ref", "HEAD"]);
+            const readOn = row.commit_sha ? (await quiet(["name-rev", "--name-only", "--refs=refs/heads/*", row.commit_sha])).replace(/\^0$/, "") : "";
             return {
               name: row.name,
               root: row.root,
+              commit: row.commit_sha ? String(row.commit_sha).slice(0, 7) : null,
+              readBranch: readOn && readOn !== "undefined" ? readOn : null,
+              branch: branchNow && branchNow !== "HEAD" ? branchNow : null,
+              headCommit: head ? head.slice(0, 7) : null,
+              // One of the screen's own copies (from GitHub or an upload): removing the project removes it too.
+              copy: isCopy(config.projects.reposDir, row.root),
               files: row.file_count,
               refreshedAt: new Date(row.indexed_at).toISOString(),
               reviews: Number(row.reviews),
@@ -1066,14 +1135,182 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       },
     },
     {
+      // A question about one project's code, answered by the Librarian (src/ask.ts): read-only, from the project's
+      // index, every claim cited by file and line. One model call under the per-run and monthly caps; when retrieval
+      // finds nothing that matches, "I don't know" with no model call. Logged as a run of kind "ask".
+      method: "POST",
+      pattern: /^\/api\/ask$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const project = text(body, "project");
+        const question = typeof body.question === "string" ? body.question.trim() : "";
+        if (question === "") throw new HttpError(400, "Write a question first.");
+        if (question.length > ASK_QUESTION_MAX) throw new HttpError(400, `A question can be at most ${ASK_QUESTION_MAX} characters.`);
+        const known = await db.query("SELECT name FROM repos WHERE name = $1", [project]);
+        if (known.rowCount === 0) throw new HttpError(404, `There is no project called "${project}". Add it on Projects first.`);
+        const lang = body.lang === "ar" ? "ar" : "en";
+        const result = await (deps.ask ?? ask)({ db, embed: await embed(), config, callModel: deps.callModel }, project, question);
+        const view = askAnswerView(result);
+        if (result.outcome !== "answered") return view;
+        // The same answer in plain words, in the screen's language (2026-11-30), for someone who does not read code.
+        // When it cannot be made, the page says why and shows the answer as it is.
+        try {
+          const plain = await (deps.plain ?? plainAnswer)({ db, config, callModel: deps.callModel }, { repo: project, question, answer: result.answer, lang });
+          return { ...view, plainCostUsd: plain.costUsd, ...(plain.ok ? { plain: plain.plain } : { plainWhy: plain.why }) };
+        } catch (error) {
+          if (error instanceof BudgetError || error instanceof ModelError) return { ...view, plainWhy: error.message };
+          throw error;
+        }
+      },
+    },
+    {
+      // A project's last ten questions on the Ask page, from the run log, and the most one question may cost.
+      method: "GET",
+      pattern: /^\/api\/ask$/,
+      run: async (_match, _request, url) => {
+        const project = url.searchParams.get("project") ?? "";
+        if (!/^[\w.-]{1,100}$/.test(project)) throw new HttpError(400, "That is not a project name.");
+        // Each question with its plain version, when one was made: the first that passed after it, for the same question.
+        const found = await db.query(
+          `SELECT a.started_at, a.cost_usd, a.detail->>'question' AS question, a.detail->>'outcome' AS outcome, a.detail->>'answer' AS answer,
+                  p.detail->'plain' AS plain, p.cost_usd AS plain_cost
+             FROM runs a
+             LEFT JOIN LATERAL (
+               SELECT q.detail, q.cost_usd FROM runs q
+                WHERE q.kind = 'ask-plain' AND q.repo = a.repo AND q.ok AND q.id > a.id AND q.detail->>'question' = a.detail->>'question'
+                ORDER BY q.id LIMIT 1) p ON true
+            WHERE a.kind = 'ask' AND a.repo = $1 ORDER BY a.id DESC LIMIT 10`,
+          [project],
+        );
+        type Row = { started_at: Date; cost_usd: string; question: string | null; outcome: string | null; answer: string | null; plain: PlainAnswer | null; plain_cost: string | null };
+        return {
+          capUsd: config.budget.maxUsdPerRun,
+          recent: (found.rows as Row[]).map((r) => ({
+            at: new Date(r.started_at).toISOString(),
+            costUsd: Number(r.cost_usd) + Number(r.plain_cost ?? 0),
+            question: r.question ?? "",
+            outcome: r.outcome ?? "",
+            answer: r.answer ?? "",
+            ...(r.plain ? { plain: r.plain } : {}),
+          })),
+        };
+      },
+    },
+    {
       method: "POST",
       pattern: /^\/api\/projects\/([^/]+)\/refresh$/,
       run: async (match) => {
         const { name, root } = await project(decodeURIComponent(match[1]!));
         return start("refresh", name, "Looking for files that changed.", async (job) => {
+          // A copy made from GitHub first takes in its branch's new commits (read-only token); a folder read in place
+          // and an uploaded copy are read as they are.
+          if (isCopy(config.projects.reposDir, root)) {
+            job.message = "Bringing in new commits from GitHub.";
+            await updateCopy({ reposDir: config.projects.reposDir, root, token: config.github.token });
+          }
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
           job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.${boxesInBackground(name, root, result)}`;
         });
+      },
+    },
+    {
+      // Where a project can come from (2026-11-29): on this computer, the folders inside the projects folder.
+      method: "GET",
+      pattern: /^\/api\/projects\/folders$/,
+      run: async (_match, _request, url) => listFolders(config.projects.root, url.searchParams.get("dir") || config.projects.root),
+    },
+    {
+      // Windows' own folder window, on the computer the screen runs on; never on the online screen.
+      method: "POST",
+      pattern: /^\/api\/projects\/pick-folder$/,
+      run: async () => {
+        if (!pickFolderHere()) throw new HttpError(409, "Picking a folder needs the screen running on your own Windows computer. Online, upload the folder instead.");
+        return { path: await (deps.pickFolder ?? pickFolderOnWindows)(config.projects.root) };
+      },
+    },
+    {
+      // The repositories the read-only GitHub token can see.
+      method: "GET",
+      pattern: /^\/api\/projects\/github$/,
+      run: async () => {
+        try {
+          return { repositories: await (deps.github ?? createGitHubReader(config.github)).repositories() };
+        } catch (error) {
+          if (error instanceof GitHubError) throw new HttpError(400, error.message);
+          throw error;
+        }
+      },
+    },
+    {
+      // Copies a GitHub repository into DevCrew's own repos folder, then reads it like any project.
+      method: "POST",
+      pattern: /^\/api\/projects\/github$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const { owner, repo } = parseGitHubRepo(text(body, "repository"));
+        const name = (typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : repo).toLowerCase();
+        if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
+        if ((await db.query("SELECT name FROM repos WHERE name = $1", [name])).rowCount) throw new HttpError(409, `There is already a project called "${name}".`);
+        const branch = typeof body.branch === "string" && body.branch.trim() !== "" ? body.branch.trim() : undefined;
+        return start("refresh", name, `Copying ${owner}/${repo} from GitHub.`, async (job) => {
+          const root = await (deps.copyFromGitHub ?? copyFromGitHub)({ reposDir: config.projects.reposDir, owner, repo, name, ...(branch ? { branch } : {}), token: config.github.token });
+          job.message = "Reading the project for the first time. This can take several minutes.";
+          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
+          job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
+        });
+      },
+    },
+    {
+      // The online screen's upload (2026-11-29): a new upload, then its files in batches, then "done".
+      method: "POST",
+      pattern: /^\/api\/uploads$/,
+      run: async () => ({ id: await startUpload(config.projects.reposDir), maxBytes: UPLOAD_MAX_BYTES, maxFiles: UPLOAD_MAX_FILES, fileMaxBytes: UPLOAD_FILE_MAX_BYTES }),
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/uploads\/([0-9a-f]{16})$/,
+      run: async (match, request) => {
+        const body = await readJson(request, UPLOAD_BATCH_BYTES);
+        if (!Array.isArray(body.files)) throw new HttpError(400, "No files were sent.");
+        const files = body.files.map((f) => ({ path: String((f as { path?: unknown })?.path ?? ""), data: String((f as { data?: unknown })?.data ?? "") }));
+        return addUploadFiles(config.projects.reposDir, match[1]!, files);
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/uploads\/([0-9a-f]{16})\/done$/,
+      run: async (match, request) => {
+        const body = await readJson(request);
+        const name = text(body, "name").toLowerCase();
+        if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
+        const known = await db.query("SELECT root FROM repos WHERE name = $1", [name]);
+        const knownRoot = known.rows[0]?.root as string | undefined;
+        if (knownRoot !== undefined && path.resolve(knownRoot) !== path.resolve(config.projects.reposDir, name)) {
+          throw new HttpError(409, `There is already a project called "${name}" that was not uploaded. Pick another name.`);
+        }
+        return start("refresh", name, "Saving the uploaded folder.", async (job) => {
+          const root = await finishUpload(config.projects.reposDir, match[1]!, name);
+          job.message = "Reading the project. This can take several minutes.";
+          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
+          job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
+        });
+      },
+    },
+    {
+      // Removes a project (2026-11-29): its index and test boxes (the database removes them with it) and, when it is
+      // one of DevCrew's own copies, that copy. A folder read in place, the run log and proposals stay.
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/remove$/,
+      run: async (match, request) => {
+        const body = await readJson(request);
+        const { name, root } = await project(decodeURIComponent(match[1]!));
+        if (body.confirm !== name) throw new HttpError(400, `Type ${name} to remove it.`);
+        const busy = running();
+        if (busy) throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
+        await db.query("DELETE FROM repos WHERE name = $1", [name]);
+        const copy = isCopy(config.projects.reposDir, root);
+        if (copy) await removeCopy(config.projects.reposDir, root);
+        return { removed: name, folderRemoved: copy };
       },
     },
     {
@@ -1444,7 +1681,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             shared: draft.shared,
             notes: draft.notes,
           };
-          job.message = `The plan is ready: ${draft.specs.length} draft spec${draft.specs.length === 1 ? "" : "s"} for you to read, edit and approve.`;
+          job.message = draft.specs.length === 1
+            ? "The plan is ready: 1 draft spec for you to read, edit and approve."
+            : `The plan is ready: ${draft.specs.length} draft specs for you to read, edit and approve.`;
         });
       },
     },
@@ -1534,6 +1773,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           remoteUrl: plan.remoteUrl,
           branch: plan.branch,
           baseBranch: plan.baseBranch,
+          // The commit it is built from, in a scratch copy (never the project's working folder), and the description
+          // GitHub will show: the person reads both before typing yes (2026-11-28).
+          baseCommit: plan.baseCommit,
+          body: plan.body,
           fix: plan.fix,
           files: plan.files,
           title: plan.title,
@@ -1569,6 +1812,24 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       },
     },
   ];
+
+  // The learning section (Mentor v1, item M7), behind the same sign-in (decision L1).
+  routes.push(
+    ...createLearnApi({
+      db,
+      config: () => config,
+      callModel: deps.callModel,
+      readJson: (request) => readJson(request as IncomingMessage),
+      // A finished lesson on a project is sent to the same proposals the Implement page lists (2026-11-28).
+      proposalsDir,
+      // A lesson from a point of a pull request's review reads that branch from the same copies Implement's fixes use.
+      ...(deps.prBranches ? { prBranches: deps.prBranches } : {}),
+      ...(deps.lessonsDir ? { lessonsDir: deps.lessonsDir } : {}),
+      ...(deps.practiceCopies ? { practiceCopies: deps.practiceCopies } : {}),
+      ...(deps.lessonImplement ? { implement: deps.lessonImplement } : {}),
+      ...(deps.lessonWritePlan ? { writePlan: deps.lessonWritePlan } : {}),
+    }).routes,
+  );
 
   /** The implement plan for a project at a base, from the spec the person approved. Spends nothing. */
   async function implementPlan(body: Record<string, unknown>) {
@@ -1629,6 +1890,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // budget, a missing credential. Anything else is a fault, said loudly.
       const expected =
         error instanceof HttpError ||
+        error instanceof LearnError ||
         error instanceof DiffError ||
         error instanceof BudgetError ||
         error instanceof ConfigError ||
@@ -1637,8 +1899,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         error instanceof SpecError ||
         error instanceof SandboxError ||
         error instanceof PrBranchError ||
-        error instanceof KeyError;
-      const status = error instanceof HttpError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
+        error instanceof KeyError ||
+        error instanceof SourceError;
+      const status = error instanceof HttpError || error instanceof LearnError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });
     }

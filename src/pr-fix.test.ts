@@ -28,6 +28,7 @@ const comment = (n: number, over: Partial<Comment> = {}): Comment => ({
 function fake(options: { pr?: PullRequest; runs?: FailedRun[]; comments?: Comment[] } = {}) {
   const calls: string[] = [];
   const github: GitHubReader = {
+    repositories: async () => [],
     issuesWithLabel: async () => [],
     pullRequest: async (o, r, n) => (calls.push(`pr ${o}/${r}#${n}`), options.pr ?? pr()),
     failedRuns: async (o, r, b) => (calls.push(`runs ${b}`), options.runs ?? []),

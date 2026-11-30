@@ -21,7 +21,7 @@ const key = "sk-ant-test-0000000000001234";
 test("applies defaults when only the API key is set", () => {
   const config = parseConfig({ ANTHROPIC_API_KEY: key });
   assert.equal(config.model, "claude-opus-5-5");
-  assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20, maxUsdPerReview: 2, maxUsdPerImplement: 3, maxUsdPerPlan: 8 });
+  assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20, maxUsdPerReview: 2, maxUsdPerImplement: 3, maxUsdPerPlan: 8, maxUsdPerLesson: 1, maxUsdPerProjectLesson: 5 });
   assert.equal(config.databaseUrl, "postgres://devcrew:devcrew@localhost:5434/devcrew");
   assert.equal(config.langfuse, undefined);
   assert.deepEqual(config.retrieval, { topK: 10, minSimilarity: 0.8, maxSearches: 3 });
@@ -136,6 +136,16 @@ test("rejects a per-run cap above the monthly cap", () => {
   );
 });
 
+test("a lesson on your own project has its own cap: $5.00 unless set, and never above the monthly cap", () => {
+  assert.equal(parseConfig({ ANTHROPIC_API_KEY: key }).budget.maxUsdPerProjectLesson, 5);
+  assert.equal(parseConfig({ ANTHROPIC_API_KEY: key, DEVCREW_MAX_USD_PER_PROJECT_LESSON: "3.5" }).budget.maxUsdPerProjectLesson, 3.5);
+  assert.throws(
+    () => parseConfig({ ANTHROPIC_API_KEY: key, DEVCREW_MAX_USD_PER_PROJECT_LESSON: "30", DEVCREW_MAX_USD_PER_MONTH: "20" }),
+    /DEVCREW_MAX_USD_PER_PROJECT_LESSON cannot be larger than DEVCREW_MAX_USD_PER_MONTH/,
+  );
+  assert.throws(() => parseConfig({ ANTHROPIC_API_KEY: key, DEVCREW_MAX_USD_PER_PROJECT_LESSON: "0" }), /DEVCREW_MAX_USD_PER_PROJECT_LESSON/);
+});
+
 test("rejects a half-configured Langfuse", () => {
   assert.throws(
     () => parseConfig({ ANTHROPIC_API_KEY: key, LANGFUSE_HOST: "http://localhost:3000" }),
@@ -233,6 +243,18 @@ test("settings are saved to .env only when valid, and a reset brings back the de
     assert.equal(perChange(updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: 6 }, started)).value, 6);
     assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: 300 }, started), /between 0.5 and 30/);
     updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: null }, started);
+
+    // The limit for a lesson on your own project (Mentor v2, N5) is on the screen beside the others.
+    const projectLesson = (views: ReturnType<typeof adjustableSettings>) => views.find((s) => s.key === "DEVCREW_MAX_USD_PER_PROJECT_LESSON")!;
+    assert.deepEqual([projectLesson(adjustableSettings(file, started)).value, projectLesson(adjustableSettings(file, started)).default], [5, 5]);
+    assert.equal(projectLesson(updateSettings(file, { DEVCREW_MAX_USD_PER_PROJECT_LESSON: 4 }, started)).value, 4);
+    assert.match(readFileSync(file, "utf8"), /^DEVCREW_MAX_USD_PER_PROJECT_LESSON=4$/m);
+    const kept = readFileSync(file, "utf8");
+    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_PROJECT_LESSON: 25 }, started), /between 0.5 and 20/);
+    // Valid alone, but above the monthly limit it is refused, and nothing is written.
+    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 3.5 }, started), /DEVCREW_MAX_USD_PER_PROJECT_LESSON cannot be larger/);
+    assert.equal(readFileSync(file, "utf8"), kept);
+    updateSettings(file, { DEVCREW_MAX_USD_PER_PROJECT_LESSON: null }, started);
 
     const reset = updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: null, DEVCREW_MAX_USD_PER_REVIEW: null }, started);
     assert.deepEqual([month(reset).value, month(reset).source], [20, "default"]);

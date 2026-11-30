@@ -126,6 +126,18 @@ export async function migrate(db: Db): Promise<void> {
       decided_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (run_id, file, line)
     );
+
+    -- The learning section's skills (Mentor v1, item M9): one row per skill a learner proved in a lesson, with its
+    -- proof. A skill without proof cannot be kept: the proof is required, and src/skills.ts adds none without one.
+    CREATE TABLE IF NOT EXISTS learner_skills (
+      learner    text NOT NULL,
+      skill      text NOT NULL,
+      lesson_id  text NOT NULL,
+      proof_kind text NOT NULL CHECK (proof_kind IN ('exercise', 'understanding')),
+      proof      text NOT NULL CHECK (length(proof) > 0),
+      at         timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (learner, skill, lesson_id)
+    );
   `);
 }
 

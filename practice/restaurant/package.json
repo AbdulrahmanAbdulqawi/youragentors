@@ -1,0 +1,11 @@
+{
+  "name": "restaurant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A small restaurant site with a booking form. Your Agentors' practice project for learners.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}

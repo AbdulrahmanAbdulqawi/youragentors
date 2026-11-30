@@ -173,6 +173,12 @@ test("a ready proposal is pushed as a new branch and opened as a draft, after ye
     assert.match(pr.body, /- \[ \] a is 2 in the app/);
     assert.ok(pr.body.includes(`\`base000\`..\`${opened!.commit.slice(0, 7)}\``), "the review names the pushed commit");
     assert.ok(!pr.body.includes("5c4a7c4"), "not the scratch commit the reviewers read");
+    // What GitHub shows names the product, Your Agentors, never the repository's own name (CLAUDE.md, 2026-11-28).
+    assert.match(pr.body, /^> Draft opened by Your Agentors /);
+    assert.doesNotMatch(pr.body, /DevCrew/);
+    const commitMessage = git(w.bare, "log", "-1", "--format=%B", plan.branch);
+    assert.match(commitMessage, /Proposed by Your Agentors;/);
+    assert.doesNotMatch(commitMessage, /DevCrew/);
 
     assert.deepEqual(snapshot(w.target), before, "the local target, .git included, is unchanged");
   } finally {
@@ -197,7 +203,7 @@ test("a fix for a devcrew/* pull request is a new -fix branch, a draft into that
     assert.equal(plan.fix, true);
     assert.equal(plan.baseBranch, prBranch);
     assert.equal(plan.branch, "devcrew/raise-a-fix-20261118-1130");
-    assert.match(plan.body, /A fix for DevCrew's pull request on `devcrew\/raise-a-20261118-0900`\.\*\* It goes into that branch/);
+    assert.match(plan.body, /A fix for Your Agentors' pull request on `devcrew\/raise-a-20261118-0900`\.\*\* It goes into that branch/);
     assert.match(describePlan(plan), /Into: +devcrew\/raise-a-20261118-0900, as a DRAFT pull request[\s\S]*A fix for DevCrew's pull request/);
 
     const opened = await openPr(plan, { run: w.run, github: w.github, confirm: async () => true });
@@ -211,7 +217,7 @@ test("a fix for a devcrew/* pull request is a new -fix branch, a draft into that
     rmSync(path.join(w.proposal, "pr.json"), { force: true });
     const plain = await planOpenPr(w.proposal, { run: w.run, github: w.github, now: NOW });
     assert.equal(plain.fix, false);
-    assert.doesNotMatch(plain.body, /A fix for DevCrew's pull request/);
+    assert.doesNotMatch(plain.body, /A fix for Your Agentors' pull request/);
   } finally {
     rmSync(w.root, { recursive: true, force: true });
   }

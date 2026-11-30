@@ -2,6 +2,10 @@
 
 DevCrew is the internal multi-agent system behind AaMa Development. Read [README.md](README.md) for what it is and [PROGRESS.md](PROGRESS.md) for what is built.
 
+## Name
+
+The public name is **Your Agentors**. Abdulrahman owns the domain `youragentors.com`: the homepage is there, and the screen is on `app.youragentors.com`. "DevCrew" is only the repository's internal name. Anything people outside see, including the teaching version on the `teacher` branch, uses Your Agentors; do not invent a new product name (decided by Abdulrahman, 2026-11-24).
+
 ## Hard boundaries (do not change without Abdulrahman)
 
 - **Suggest-only.** No code in this repo may merge, deploy, push to protected branches or modify CI on a target repository. The one write allowed is `open-pr` (decided by Abdulrahman, 2026-11-18): after a person types yes, it pushes a ready proposal as a new `devcrew/*` branch, never forced, and opens a draft pull request; a person merges. Only if the person also ticks it, `open-pr` joins that draft to the GitHub stack of the DevCrew pull request it is built on (decided by Abdulrahman, 2026-11-23, decision D16). Agents get read-only tools unless a task explicitly says otherwise.

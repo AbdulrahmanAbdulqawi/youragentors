@@ -70,6 +70,10 @@ services:
       DEVCREW_MAX_USD_PER_IMPLEMENT: ${DEVCREW_MAX_USD_PER_IMPLEMENT:-3.00}
       DEVCREW_MAX_USD_PER_PLAN: ${DEVCREW_MAX_USD_PER_PLAN:-8.00}
       DEVCREW_GITHUB_TOKEN: ${DEVCREW_GITHUB_TOKEN:-}
+      # Projects copied from GitHub or uploaded on this online screen are kept in the repos volume, and the
+      # Projects page lists that same folder.
+      DEVCREW_REPOS_DIR: /repos
+      DEVCREW_PROJECTS_ROOT: /repos
     volumes:
       - devcrew-cache:/app/.cache
       - devcrew-proposals:/app/proposals

@@ -6,6 +6,10 @@
 // card too.
 document.getElementById("word-bot").append(bot("stand", { size: 32, live: false, halo: true }));
 
+// The page is written in English; in Arabic its words are shown in Arabic (i18n.js, loaded first).
+translateTree(document.body);
+document.title = tr("Sign in · Your Agentors");
+
 const form = document.getElementById("sign-in");
 const input = document.getElementById("password");
 const problem = document.getElementById("problem");
@@ -31,9 +35,9 @@ form.addEventListener("submit", async (event) => {
       return;
     }
     const data = await response.json().catch(() => ({}));
-    problem.textContent = data.error ?? `The server answered ${response.status}.`;
+    problem.textContent = trServer(data.error ?? t("The server answered {0}.", response.status));
   } catch {
-    problem.textContent = "The server did not answer. Check the connection and try again.";
+    problem.textContent = tr("The server did not answer. Check the connection and try again.");
   }
   problem.hidden = false;
   button.disabled = false;

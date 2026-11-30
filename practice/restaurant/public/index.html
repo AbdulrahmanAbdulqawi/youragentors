@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مطعم الشرفة: احجز طاولة</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #faf7f0; color: #222; }
+  main { max-width: 420px; margin: 40px auto; padding: 0 16px; }
+  label { display: block; margin-top: 14px; font-weight: 600; }
+  input, button { width: 100%; box-sizing: border-box; min-height: 44px; margin-top: 6px; font: inherit; }
+  button { margin-top: 20px; background: #7a2e12; color: #fff; border: 0; border-radius: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>احجز طاولة</h1>
+  <form id="booking">
+    <label for="name">الاسم</label>
+    <input id="name" name="name" required>
+    <label for="guests">عدد الأشخاص</label>
+    <input id="guests" name="guests" type="number" min="1" max="12" required>
+    <label for="date">التاريخ (يوم/شهر/سنة)</label>
+    <input id="date" name="date" placeholder="24/11/2026" required>
+    <label for="time">الوقت</label>
+    <input id="time" name="time" placeholder="19:00" required>
+    <button type="submit">احجز</button>
+  </form>
+  <p id="result" role="status"></p>
+</main>
+<script>
+  document.getElementById("booking").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = Object.fromEntries(new FormData(event.target));
+    const response = await fetch("/api/bookings", { method: "POST", body: JSON.stringify(form) });
+    document.getElementById("result").textContent = response.ok ? "تم الحجز!" : "ما قدرنا نحجز. جرّب مرة ثانية.";
+  });
+</script>
+</body>
+</html>

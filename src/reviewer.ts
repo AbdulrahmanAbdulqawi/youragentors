@@ -140,16 +140,37 @@ export interface DroppedFinding {
   raw: unknown;
 }
 
-/** The JSON object in a reply, tolerating a code fence or stray text around it. */
+/**
+ * A reply whose JSON object cannot be read. `at` is where reading broke, counted in the whole reply (not in the part
+ * that was parsed), when the parser said; the run log keeps the text around it (src/spec-writer.ts, `replyForLog`).
+ */
+export class JsonReplyError extends Error {
+  readonly at: number | undefined;
+  constructor(message: string, at?: number) {
+    super(message);
+    this.name = "JsonReplyError";
+    this.at = at;
+  }
+}
+
+/** The JSON object in a reply, tolerating a code fence or stray text around it. Throws JsonReplyError. */
 export function extractJson(text: string): unknown {
-  const unfenced = text.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "");
+  const fence = /^\s*```(?:json)?\s*/i;
+  const lead = fence.exec(text)?.[0].length ?? 0;
+  const unfenced = text.replace(fence, "").replace(/\s*```\s*$/, "");
   try {
     return JSON.parse(unfenced);
   } catch {
     const first = unfenced.indexOf("{");
     const last = unfenced.lastIndexOf("}");
-    if (first < 0 || last <= first) throw new Error("the reply holds no JSON object");
-    return JSON.parse(unfenced.slice(first, last + 1));
+    if (first < 0 || last <= first) throw new JsonReplyError("the reply holds no JSON object");
+    try {
+      return JSON.parse(unfenced.slice(first, last + 1));
+    } catch (error) {
+      const message = (error as Error).message;
+      const position = /at position (\d+)/.exec(message)?.[1];
+      throw new JsonReplyError(message, position === undefined ? undefined : lead + first + Number(position));
+    }
   }
 }
 

@@ -692,6 +692,7 @@ test("a run cut off in its tests has already counted what it spent, and carries 
     assert.match(outcome.patch!, /coupons\.find/);
     assert.equal(outcome.rounds.length, 1);
     assert.match(lines[0]!, /^Carrying on where the cut-off run stopped: round 1's change was written, checked and reviewed/);
+    assert.ok(lines.includes("The project's tests: passed."), `one suite says how it went: ${lines.join(" | ")}`);
     // The proposal's cost is the whole work's; the run log counts each dollar once, in the run that spent it.
     assert.ok(Math.abs(outcome.costUsd - 0.19) < 1e-9, `${outcome.costUsd}`);
     assert.equal(runs.length, 2);

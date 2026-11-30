@@ -1,6 +1,7 @@
 // The single place that reads environment variables. Nothing else in the
 // codebase may touch process.env (see CLAUDE.md).
 
+import path from "node:path";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { z } from "zod";
@@ -45,6 +46,10 @@ const schema = z.object({
   DEVCREW_MAX_USD_PER_IMPLEMENT: usd("DEVCREW_MAX_USD_PER_IMPLEMENT", 3),
   // Decision D4: what running one plan's specs may spend in all.
   DEVCREW_MAX_USD_PER_PLAN: usd("DEVCREW_MAX_USD_PER_PLAN", 8),
+  // Mentor v1, decisions L2 and L6: what one lesson of the learning section may spend, its implement run and teacher together.
+  DEVCREW_MAX_USD_PER_LESSON: usd("DEVCREW_MAX_USD_PER_LESSON", 1),
+  // Mentor v2, decision N-D3: what one lesson on the learner's own project may spend, its plan, run and teacher together.
+  DEVCREW_MAX_USD_PER_PROJECT_LESSON: usd("DEVCREW_MAX_USD_PER_PROJECT_LESSON", 5),
   DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
     .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
     .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
@@ -119,6 +124,11 @@ const schema = z.object({
   // Decision D13: a second fine-grained token, Pull requests: read and write only, used by open-pr alone. Never logged.
   DEVCREW_GITHUB_PR_TOKEN: optional,
   DEVCREW_GITHUB_API: z.string().trim().url("DEVCREW_GITHUB_API must be a URL").default("https://api.github.com"),
+  // Where DevCrew keeps its own copies of projects: copied from GitHub, or uploaded on the online screen (2026-11-29).
+  // The only project folders DevCrew writes or removes. Default: .cache/repos in DevCrew's folder; /repos on Coolify.
+  DEVCREW_REPOS_DIR: optional,
+  // The folder the Projects page lists to pick a project from. Default: the folder that holds DevCrew's own folder.
+  DEVCREW_PROJECTS_ROOT: optional,
 });
 
 export interface Config {
@@ -145,6 +155,10 @@ export interface Config {
     readonly maxUsdPerImplement: number;
     /** What running one plan's specs may spend in all, side by side (decision D4). */
     readonly maxUsdPerPlan: number;
+    /** What one lesson of the learning section may spend: its implement run and the teacher together (decision L2). */
+    readonly maxUsdPerLesson: number;
+    /** What one lesson on the learner's own project may spend: its plan, implement run and teacher together (N-D3). */
+    readonly maxUsdPerProjectLesson: number;
   };
   readonly databaseUrl: string;
   readonly embedding: {
@@ -208,6 +222,13 @@ export interface Config {
     /** Decision D13: the token open-pr opens a draft pull request with, after a person types yes; nothing else uses it. */
     readonly prToken?: string;
   };
+  /** Where projects come from (2026-11-29): absolute folders. */
+  readonly projects: {
+    /** DevCrew's own copies (GitHub, uploads): the only project folders it writes or removes. */
+    readonly reposDir: string;
+    /** The folder the Projects page lists to pick a project from. */
+    readonly root: string;
+  };
 }
 
 export class ConfigError extends Error {
@@ -248,6 +269,12 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     if (e.DEVCREW_MAX_USD_PER_REVIEW > e.DEVCREW_MAX_USD_PER_MONTH) {
       problems.push("DEVCREW_MAX_USD_PER_REVIEW cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
     }
+    if (e.DEVCREW_MAX_USD_PER_LESSON > e.DEVCREW_MAX_USD_PER_MONTH) {
+      problems.push("DEVCREW_MAX_USD_PER_LESSON cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
+    }
+    if (e.DEVCREW_MAX_USD_PER_PROJECT_LESSON > e.DEVCREW_MAX_USD_PER_MONTH) {
+      problems.push("DEVCREW_MAX_USD_PER_PROJECT_LESSON cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
+    }
     // DEVCREW_MAX_USD_PER_IMPLEMENT is not checked against the month: an implement
     // run's allowance is already the smaller of the two (allowanceForRun), and the
     // Settings page, which cannot change this cap, would otherwise refuse a monthly
@@ -285,6 +312,8 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerReview: e.DEVCREW_MAX_USD_PER_REVIEW,
       maxUsdPerImplement: e.DEVCREW_MAX_USD_PER_IMPLEMENT,
       maxUsdPerPlan: e.DEVCREW_MAX_USD_PER_PLAN,
+      maxUsdPerLesson: e.DEVCREW_MAX_USD_PER_LESSON,
+      maxUsdPerProjectLesson: e.DEVCREW_MAX_USD_PER_PROJECT_LESSON,
     }),
     databaseUrl: e.DATABASE_URL,
     embedding: Object.freeze({
@@ -325,6 +354,10 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
           })
         : undefined,
     github: Object.freeze({ apiUrl: e.DEVCREW_GITHUB_API.replace(/\/+$/, ""), token: e.DEVCREW_GITHUB_TOKEN, prToken: e.DEVCREW_GITHUB_PR_TOKEN }),
+    projects: Object.freeze({
+      reposDir: path.resolve(e.DEVCREW_REPOS_DIR ?? path.join(process.cwd(), ".cache", "repos")),
+      root: path.resolve(e.DEVCREW_PROJECTS_ROOT ?? path.dirname(process.cwd())),
+    }),
   });
 }
 
@@ -409,6 +442,15 @@ export const ADJUSTABLE = [
     min: 0.05,
     max: 10,
     read: (c: Config) => c.budget.maxUsdPerRun,
+  },
+  {
+    key: "DEVCREW_MAX_USD_PER_PROJECT_LESSON",
+    label: "Limit per lesson on your project",
+    help: "The most one lesson on one of your own projects may cost: the crew's plan, the fix and its review, and the teacher together. Real projects have bigger files than the practice restaurant, so their reviews need more room.",
+    unit: "usd",
+    min: 0.5,
+    max: 20,
+    read: (c: Config) => c.budget.maxUsdPerProjectLesson,
   },
   {
     key: "DEVCREW_REVIEW_MIN_CONFIDENCE",

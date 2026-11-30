@@ -11,6 +11,8 @@ This repository is private and internal. It is not a product.
 | **MVP** | **Librarian**: a knowledge agent that answers questions about a codebase with `file:line` citations | Built; see PROGRESS.md |
 | v1      | **Review crew**: correctness, security and test reviewers, plus a synthesizer that writes one review | Built, with a local screen; posting is a dry run. See [v1 design](#v1-design-the-review-crew) |
 | v2      | **Implementer** (ticket to suggested change) and **incident scout** (logs to suggested diagnosis)  | Implementer built and tested with a fake model, not yet run on a real one; see [v2 design](#v2-design-the-implementer) and the v2 summary in PROGRESS.md. Incident scout planned |
+| Mentor v1 | **Learning section**: a teacher agent explains the crew's work in Arabic, a guess before the answer, one part done by the learner, and no approval without understanding | Built and run for real on the practice restaurant; the project's tests in a lesson and the public page are still open. See [Mentor v1 design](#mentor-v1-design-the-learning-section) |
+| Mentor v2 | **Lessons on your own project**: the same lesson on a project from the Projects page, from a task the learner types, in a workbench with the real code beside the lesson | Built on branch `teacher` (N0 to N10) and run for real on yemenbreeze; see [Mentor v2 design](#mentor-v2-design-lessons-on-your-own-project) |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
 
@@ -127,9 +129,11 @@ node src/cli.ts implement ../shop --base main --spec specs/unknown-coupon.json
 
 - **Review**: pick a project and two branches, see the size and the most it can cost, start the review.
 - **Decide**: the findings one at a time, in everyday words, each with its suggested fix and the code. For each one you choose Copy the fix, I fixed it, Not a problem or Look later. Findings the reviewer was not sure of are shown too, after the others.
-- **Projects**: add a project by its folder, refresh its index.
+- **Projects**: add a project, refresh its index, or remove it. A project comes from a folder on this computer (typed, picked in Windows' own folder window with "Pick folder…", or chosen from the projects folder, `DEVCREW_PROJECTS_ROOT`), read where it is; from GitHub (the repositories the read-only token can see, or any link), copied into the screen's own folder (`DEVCREW_REPOS_DIR`, default `.cache/repos`) and brought up to date by Refresh; or, on the online screen, uploaded from the browser, with packages, builds and secret files left out on the person's computer first (at most 50 MB, files up to 300 KB). Remove deletes the index and test boxes, and the folder only when it is one of the screen's own copies; History and proposals stay.
+- **Ask**: pick a project and ask about its code or design. The answer comes from the project's index (`ask`, the Librarian), cites file and line for every claim and shows the cited lines; the page says which branch and commit the answers come from, and points to Refresh when the folder has moved on. The same caps as `ask`; "I don't know" with no model call when nothing matches. The project's last ten questions are listed beside it. An answer is shown first in plain words, for someone who does not read code: each part of the question with a short answer (and a yes or no stamp), how it works as two to five pictures, who or what gets through and what does not, the one thing worth knowing, and what was not checked. It is written by one more small model call (`src/plain-answer.ts`, about $0.02 to $0.04, under the same caps) from the Librarian's answer only, in the screen's language, English or Arabic; code checks refuse a version with file names, code words or citations, or one not in Arabic when the screen is, and it is asked for once more. The Librarian's own answer, with the cited lines, waits behind "For developers: show the code".
 - **History**: every review, its result, its cost and how much of it you have decided.
 - **Settings**: the monthly limit, the limit per review, the limit per question and the review's confidence threshold, each with Save and Reset to default, and Reset all. Changes are written to `.env` (only those four lines; nothing else in the file is read back or shown) and apply at once, to the screen and to the CLI. A value set in the shell or by Docker still wins over `.env` and is shown as locked. A change the configuration would reject, such as a per-review limit above the monthly one, is refused and nothing is written.
+- **English or Arabic**: the button beside light and dark ("عربي" / "EN") switches the whole screen, and the page mirrors itself right to left in Arabic. The first visit follows the browser's language; the choice is kept in this browser. Code, paths, diffs and commands stay left to right. What the crew and the models write (findings, answers, proposals, the run's step lines it does not know) is shown as it was written. The Arabic lives in `web/i18n.js`, keyed by the English text; `src/i18n.test.ts` fails when a text on the screen has no Arabic, or an Arabic text no longer has its English.
 - **Keys and tokens** (on the Settings page): the Anthropic API key, the Claude plan token, the read-only GitHub token, and Langfuse's address and keys, each with Save and Remove. They are write-only: the page is told whether each is set and its last four characters, never the key, and the box is emptied once a key is saved. Text a key never holds (spaces, quotes, `#`, a new line) is refused, as is a change that would leave Langfuse half set; nothing is written then. Keys go to `.env` like the limits, and a key set in the shell or by Docker is locked. New keys apply at once, except Langfuse's, which apply after the screen is restarted. The page says which way DevCrew pays for Claude (`DEVCREW_AUTH`); that choice is still made in `.env`.
 
 It is the same code the CLI runs, behind a small HTTP server (`src/web.ts`, Node's own `http`, no framework) and three static files in `web/`. It stays suggest-only: the screen reads repositories and records your decisions in the `review_decisions` table; it never edits, commits, posts or applies a fix. "Copy the fix" puts text on your clipboard and nothing else.
@@ -143,9 +147,9 @@ The screen has no sign-in, so it listens on `127.0.0.1` only (`DEVCREW_WEB_HOST`
 - `DEVCREW_WEB_PUBLIC_URL`: the address people open, like `https://devcrew.example.com`. The screen answers to it, and accepts changes from its page, besides its local address.
 - `DEVCREW_WEB_PASSWORD`: at least 12 characters. Until it is typed, the address shows a sign-in page and nothing else: every other file and every `/api` request answers 401. A right password starts a session for 7 days, in a cookie scripts cannot read, sent only to this site and, behind `https`, only over https. Sessions are kept in memory, so a restart or a deploy signs everyone out. Past 10 wrong passwords in a minute, sign-in is refused until the minute is over.
 
-Keys and tokens are set in Coolify's environment variables, not on the Settings page: the container cannot write `.env`, and Coolify's values would win anyway. Projects are clones in the `/repos` volume (for example `git clone https://github.com/owner/repo /repos/repo` in Coolify's terminal for the `web` container), added on the Projects page by that folder. Running a project's own tests is off on a server: the test boxes need Docker, and handing the container the server's Docker would hand it every other app there too. `open-pr` is off too: it pushes with a person's own git sign-in.
+Keys and tokens are set in Coolify's environment variables, not on the Settings page: the container cannot write `.env`, and Coolify's values would win anyway. Projects are clones in the `/repos` volume (for example `git clone https://github.com/owner/repo /repos/repo` in Coolify's terminal for the `web` container), added on the Projects page by that folder, copied from GitHub there, or uploaded from the browser (`DEVCREW_REPOS_DIR` and `DEVCREW_PROJECTS_ROOT` are both `/repos` in `docker-compose.coolify.yml`). "Pick folder…" is hidden there: it would open a window on the server. Running a project's own tests is off on a server: the test boxes need Docker, and handing the container the server's Docker would hand it every other app there too. `open-pr` is off too: it pushes with a person's own git sign-in.
 
-Not on the screen yet: asking questions, the golden sets, and the dry-run PR comment. Those are still CLI commands.
+Not on the screen yet: the golden sets and the dry-run PR comment. Those are still CLI commands.
 
 What your decisions say about the reviewers: how many findings were fixed, had their fix copied, were not a problem or were left for later, per reviewer and per confidence band. No model call. Until there are about 20 verdicts it says the numbers are too few to act on.
 
@@ -396,6 +400,178 @@ node src/cli.ts implement-golden golden/implement.json
 - The screen.
 - Langfuse traces for `implement`.
 - The incident scout.
+
+## Mentor v1 design: the learning section
+
+> Built by the [Mentor v1 checklist](PROGRESS.md#checklist-mentor-v1), one item at a time; each part below names its item. A real lesson reached "done" through the screen on 2026-11-26; the project's tests inside a lesson (M10b) and the public page (M11) are still open.
+
+The learning section lets someone new to coding learn by watching the crew fix a real bug, explained in Arabic at their level. It is the same workshop with a teacher beside the apprentice: the implementer, the checks, the test box and the review crew do the work exactly as for a client, and a new agent, the teacher, explains it and asks questions. The learner guesses before the answer is shown, does one small part, and must answer a question about the change before they can approve it.
+
+**Not in v1:** pricing and the client message, the learner's own GitHub project, and turning an idea into a plan.
+
+### A lesson, step by step
+
+| State | What happens | Who acts |
+| --- | --- | --- |
+| `draft` | The learner picks a level (beginner or junior) and a practice bug | Learner |
+| `planned` | The teacher explains the task and writes the "where is the bug?" question, from the spec alone | Teacher |
+| `guessing` | The implement run starts in the background; its steps are kept but not shown | Learner |
+| `watching` | The guess is in: the run's steps appear with the teacher's explanation per stage, and learning moments | Implement run, teacher |
+| `your-turn` | The run is ready: the learner picks the missing line of the new test from three choices | Learner, reviewer's verdict |
+| `checking` | The understanding question about the change; a wrong answer gets a second explanation and another try | Learner, teacher |
+| `done` | The learner approved, which the server allows only after a correct answer. Skills are saved with their proof | Learner |
+
+Two stops can come from any running state: `stopped` when the lesson's cap is reached (nothing more is spent, and the page says how much was spent and where it stopped), and `not ready` when the implement run ends not ready (the page shows why, as the proposal page does).
+
+Two rules are enforced in code, each with a test (M3, M7):
+
+- **No approval without understanding.** `approve` is refused unless the lesson holds a correct answer to its understanding question.
+- **No answer before the guess.** The guess question is written before the implementer's output exists, and the API returns no implementer step for a lesson whose guess is not answered.
+
+### What is reused, and what is new
+
+Reused as it is:
+
+- **The implement pipeline** (`runImplement`): the implementer, the spec's contract checks, the project's tests in a test box, the review crew and fix rounds, with `onActivity` for the live steps and `checkpoint` so a restart resumes.
+- **Model calls and money:** `callClaude` behind the `CallModel` type, the monthly cap (`spentThisMonth`) and the per-run allowance (`allowanceForRun`); runs are logged in `runs`.
+- **The screen:** its sign-in, its job store (`.cache/jobs/`, one JSON file per job), its Ledger look and router.
+- **Test boxes:** the practice project is a Node project with `node --test`, so the existing Node box runs its tests.
+
+New:
+
+| Part | File | Item |
+| --- | --- | --- |
+| The practice project, three bugs of rising difficulty, each with a spec and a known fix kept outside it | `practice/restaurant/`, `practice/specs/`, `practice/fixes/` | M2 |
+| A fresh git copy of the practice project per lesson, in DevCrew's own folder, so lessons never touch the original | `src/practice.ts` | M2 |
+| The lesson and its moves between states, pure | `src/lesson.ts` | M3 |
+| The teacher: six kinds of call, each with a fixed system prompt and a checked JSON reply | `src/teacher.ts` | M4 |
+| The teacher's golden set | `golden/teacher.json` | M5 |
+| The lesson runner: plans, starts the implement run, waits for answers, saves its state | `src/lesson-run.ts` | M6 |
+| The learning API under `/api/learn/` | `src/web.ts` | M7 |
+| The learning pages, `#/learn`, Arabic and right to left | `web/app.js`, `web/app.css` | M8 |
+| Skills with their proof | table `learner_skills` | M9 |
+
+### The teacher
+
+One agent with no tools: it explains what it is given and asks questions, and it cannot read files or run anything. Each call has a fixed system prompt in English that asks for Arabic text at the learner's level. The data goes in the user message inside tags that carry a random boundary, as the implementer's do: the spec, the activity lines, the diff and the review are untrusted, and so is anything the learner types.
+
+| Call | Gets | Replies (JSON) | Checked in code |
+| --- | --- | --- | --- |
+| `plan` | spec, level | `explanation` | Arabic, length |
+| `guess` | spec, level (nothing from the run) | `question`, three `options`, `correct`, `why` | exactly three options, one correct, Arabic |
+| `stage` | one stage's activity lines, level | `explanation`, optional `moment` (a concept such as "token" or "test" and two sentences on it) | Arabic, length, a moment from a fixed list |
+| `exercise` | the new test from the diff, level | the line to hide, three `options`, `correct` | the correct option must be the hidden line exactly as it is in the diff; the others must differ from it |
+| `understand` | diff, review summary, level | `question`, three `options`, `correct`, `why` | three options, one correct, Arabic |
+| `again` | the question, the wrong answer, level | `explanation` in other words | Arabic, length, does not name the correct option's letter |
+
+"Arabic" means most letters in the text are Arabic; code, file names and numbers may stay as they are. A reply that fails a check is not shown: the call is tried once more, then the lesson says the teacher could not explain this step, and goes on.
+
+The teacher explains per stage of the run (writing, checking, testing, reviewing), not per tool call, so a lesson makes about six to ten teacher calls.
+
+### Money
+
+Every call goes through the caps. A lesson has its own cap, `DEVCREW_MAX_USD_PER_LESSON` (default $1.00, decision L2, raised by L6), inside the monthly cap. The implement run gets what is left of the lesson's cap after a reserve for the teacher, and no more than `DEVCREW_MAX_USD_PER_IMPLEMENT`. Each teacher call has a small cap of its own, and they are logged as runs of kind `teach`. When the lesson's money runs out, it stops in `stopped`; it never asks for more.
+
+### The data kept
+
+- **The lesson:** one record through the screen's job store (`.cache/lessons/<id>.json`) holding its state, level, practice bug, the teacher's texts, the learner's answers and the implement run's job id. A restart loses nothing, and a lesson cut off in its implement run carries on from the saved step.
+- **The practice copy:** `.cache/practice/<lesson id>/`, a git repository made from `practice/restaurant/`, removed after 30 days.
+- **Skills:** table `learner_skills` (learner, skill, lesson, proof kind, proof text, time). A skill is added only with its proof: an exercise answered correctly, or an understanding answer.
+- **The learner:** in v1 there are no accounts. The learning section is behind the team sign-in (decision L1), and a learner types a name on the start page; skills are kept under that name.
+
+## Mentor v2 design: lessons on your own project
+
+> Planned, not built. The [Mentor v2 checklist](PROGRESS.md#checklist-mentor-v2) builds this, one item at a time; each part below names its item. The look is "Option C, the workbench", drawn on the canvas "Lessons on your own project" (page "Option C · all parts").
+
+Mentor v1 teaches on a practice restaurant. Mentor v2 lets a lesson run on a project from the Projects page: the learner picks the project and a branch, writes a task in their own words, checks the plan the crew drafts from it, and then has the same lesson as in v1, with their real code shown beside it. For a team this is onboarding: a new developer learns the codebase by watching the crew fix real tasks in it, and has to show they understood each fix before approving it.
+
+**Not in v2:** "Look later" findings and GitHub issues as lesson tasks, level-up rules for the project map, and lessons for people outside the team sign-in.
+
+### The workbench
+
+Every lesson page, practice or project, has three parts (N7):
+
+- **The top bar:** the task's title, the project with its branch and commit, the lesson's state and its cap, and three crew stamps (implementer, checks, reviewers) that pulse while working, turn gold when done and red when stopped.
+- **The code panel**, left to right and in English: only what the lesson may show at that moment (N6). Before the guess: the project's file list at the base commit, with the plan's allowed files in gold. After it: the change file by file in tabs, the new test with its hidden line, and a summary of what changed.
+- **The lesson panel**, Arabic and right to left: the teacher's words, the questions and the buttons.
+
+On a phone the code panel goes under the lesson panel.
+
+| Part | Lesson state | Code panel | Lesson panel |
+| --- | --- | --- | --- |
+| C1 Pick your project | `draft` | the project's file list, read-only | name, practice or your project, project and branch, level |
+| C2 Write the task | `draft` | the file list | the task in the learner's words, the teacher's tip |
+| C3 Check the plan | `plan-to-check` | the plan's allowed files in gold | goal, how we know it is done, what to check yourself, the cap; OK or change the task |
+| C4 Stop and guess | `guessing` | locked | the complaint and three choices |
+| C5 Watch the crew | `watching` | the change by file | each stage explained, learning moments |
+| C6 Your turn | `your-turn` | the new test, one line hidden | three code choices, two tries |
+| C7 Why, then approve | `checking` | the test complete | the understanding question; approve locked until it is right |
+| C8 Done | `done` | a summary of the change | skills with proof, the parts of the project the learner now knows (decision N-D5); «ابعثه لصفحة Implement», which saves the change as a proposal there (N10) |
+| C9 Stopped or not ready | `stopped`, `not-ready` | the change so far | why it stopped, what was done, what to do next; never approve (N8) |
+
+### A project lesson, step by step
+
+A project lesson adds two states before v1's `planned`; a practice lesson skips them, since its specs are written by hand (N3):
+
+| State | What happens | Who acts |
+| --- | --- | --- |
+| `draft` | The learner picks the project, a branch and a level, and types the task | Learner |
+| `writing-plan` | The spec writer drafts the plan from the task at the base commit: the goal, the files the crew may touch, the code checks and what the person should check. The draft keeps its "draft" line | Spec writer |
+| `plan-to-check` | The plan is shown in simple words. Nothing else runs until the learner presses OK; "change the task" goes back to `draft` with the task kept | Learner |
+| `planned` and on | As in Mentor v1 | |
+
+Three rules are held in code, each with a test:
+
+- **No crew work before the plan's OK** (N3). The draft line stays until the server's `plan-ok` removes it, and `spec.ts` refuses any spec that still has it.
+- **Nothing from the run before the guess** (M3, M7, N6). Neither the steps nor the code panel's change; before the guess, `/code` answers with the file list and the plan's allowed files only.
+- **No approval without understanding** (M3, M7).
+
+### Reading the project
+
+- **Which project** (N2): one on the Projects page (table `repos`), and a branch that exists there. The branch's commit at the start is the lesson's base, and stays fixed for the whole lesson.
+- **Read in place** (decision N-D4): files are read with git at that commit, and the implement run builds its change in a scratch repository that borrows the project's objects, exactly as `implement` does. The working tree, uncommitted edits and untracked files such as `.env` are never read, and nothing is written into the project's folder; a test hashes the folder before and after a lesson.
+- **The project's tests:** when the project has a test box on the Projects page, the run uses it as client changes do, so "ready" also means its tests pass (N9).
+- **Who sees the code** (decision N-D6): anyone behind the team sign-in, the same people who can already open the project on the Projects page. The task and the project's files are untrusted data, fenced in the user message.
+
+### What is reused, and what is new
+
+Reused as it is: the spec writer (`writeSpecDraft`) and the draft-line rule; `planImplement` and `runImplement` with their checks, test boxes and review crew; the teacher's six calls; the lesson's locks in `src/lesson.ts`; skills; the screen's sign-in, job store and Ledger look.
+
+New:
+
+| Part | Where | Item |
+| --- | --- | --- |
+| A lesson's source: a practice bug, or a project, a branch and a task | `src/lesson-run.ts`, `src/learn-api.ts` | N2 |
+| The plan inside the lesson: `writing-plan`, `plan-to-check` and the OK | `src/lesson.ts`, `src/lesson-run.ts` | N3 |
+| The exercise from the lines a change added to test files, in any language, in place of today's JavaScript-only `newTests` | `src/teacher-golden.ts` and its callers | N4 |
+| The cap for a project lesson | `src/config.ts`, the Settings page | N5 |
+| The API: `/api/learn/projects`, project lessons, `plan-ok`, `/code` | `src/learn-api.ts` | N6 |
+| The workbench pages, with the crew's step lines in Arabic | `web/app.js`, `web/app.css` | N7 |
+| Stopped and not-ready pages; the review's points in simple words | `web/app.js` | N8 |
+| Sending a finished lesson to the Implement page as a proposal | `src/lesson-proposal.ts`, `src/learn-api.ts` (`/send`), `web/app.js` | N10 |
+
+### Money
+
+A project lesson has its own cap, `DEVCREW_MAX_USD_PER_PROJECT_LESSON` (default $5.00, decision N-D3, raised from $2.00 after the first real lesson), inside the monthly cap (N5). It covers the plan's draft, the teacher and the implement run with its review; the teacher keeps its reserve as in v1. Practice lessons keep `DEVCREW_MAX_USD_PER_LESSON` ($1.00). Real projects have bigger files than the restaurant, so their reviews need more room. On yemenbreeze (2026-11-27), a lesson on a 7-to-9-file change cost $1.48: $0.40 for the plan, $0.19 for the teacher, $0.90 for the crew and its review; at $2.00 its implementer had no room to read the plan's files.
+
+### The data kept
+
+- **The lesson:** as in v1, plus the project, the branch, the base commit, the task and the plan. A ready run also keeps its proposal's files, and a sent lesson the name of the proposal it became.
+- **No copy of the project:** it is read in place.
+
+### After «تم»: from a lesson to a pull request
+
+Approving a lesson only marks it done. A finished lesson on a project then offers «ابعثه لصفحة Implement», a press of its own (N10, asked for by Abdulrahman on 2026-11-28):
+
+- **What it does:** it saves the crew's change as a normal proposal under DevCrew's own `proposals/`, the same files an Implement run saves, into the lesson's branch. The project is not touched and nothing is pushed. One lesson becomes one proposal.
+- **Then, on the proposal's page:** as for any proposal. Accept the files outside the plan if there are any, then "Open a draft pull request…" and type yes (`open-pr`). A person merges on GitHub.
+- **What the screens show** (the design "From a finished lesson to a pull request"): the send box shows the road in three steps; the proposal links back to its lesson; before a pull request, two numbered steps, the files outside the plan with the implementer's reason for each, then the pull request, locked until they are accepted; the plan shows the commit it is built from and the description GitHub will show; once open, what happens now. What GitHub shows names Your Agentors.
+- **A next lesson from the review:** once a proposal is a pull request, each point that must or should be fixed has "Start a lesson from it", which opens Learn with the task filled in and the pull request's branch picked. A `devcrew/…` branch is read from DevCrew's own copy (the same one the Implement page's fixes use), never fetched into the project's folder, and the lesson's change comes back as a fix of that pull request.
+- **Lessons finished before N10** kept only part of their run: their proposal is made from what they kept (the plan, the change, the review's points, the checks and the tests' verdict), and says so.
+- **Practice lessons** are never sent: the restaurant is a copy made for the lesson.
+- **Skills:** as in v1, each with its proof. With decision N-D5, also the parts of the project the learner has met, taken from the top folders of the files each approved lesson changed.
+
+Open questions are under "For Abdulrahman to decide (Mentor v2)" in PROGRESS.md (N-D1 to N-D6), each with the default the checklist builds.
 
 ## Conventions
 

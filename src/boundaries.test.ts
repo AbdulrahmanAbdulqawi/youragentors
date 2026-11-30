@@ -117,6 +117,11 @@ test("only the listed files start other programs", () => {
         "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with the person's git sign-in); and decision D11 (2026-11-22): stacks a plan's proposals as commits in its own bare copy under .cache/stacks/ (init, worktree add and remove, apply, commit, update-ref there), so a spec can start from the proposals it builds on; the target repository is only read",
       "src/sandbox.ts":
         "decision D1 (v3): runs git archive and tar to copy a commit into its own temp folder, and docker to run a project's test command there with no network, no env, no root and hard limits; never pulls or builds images",
+      "src/practice.ts":
+        "Mentor v1 (item M2): runs git (init, add, commit, rev-parse, diff) in a lesson's own copy of the practice project under DevCrew's git-ignored .cache/practice/, or in a throwaway copy under the system temp folder for the teacher's golden set (item M5); never in practice/ itself or any other repository"
+      ,
+      "src/project-sources.ts":
+        "2026-11-29 (asked for by Abdulrahman): runs git only inside DevCrew's own repos folder (config.projects.reposDir): clone a GitHub repository there with the read-only token (decision D5) and give it local branches, update that copy (fetch, reset to what was fetched), and make an uploaded folder a git project (init, add, commit); and, for the screen on this Windows computer only, PowerShell to show Windows' own folder window; never in a folder read in place",
       "src/implement-golden.ts":
         "runs scripts/make-implement-fixtures.mjs to build the scratch implement-golden repository; implement only reads it",
       "src/review-golden.ts":
@@ -182,12 +187,17 @@ test("only the listed files write files", () => {
       "src/test-boxes.ts":
         "decision D14 (v5, item E2): makes and removes its own build folder under the system temp folder (DevCrew's Dockerfile and run script, and copies of the suite's dependency files read from git); never the target folder",
       "src/proposals.ts":
-        "creates a new folder under DevCrew's own proposals/ (never overwriting one) holding an implement run's result, for the command line and the screen",
+        "creates a new folder under DevCrew's own proposals/ (never overwriting one) holding an implement run's result, for the command line and the screen, or a finished lesson's change sent to the Implement page (2026-11-28)",
       "src/job-store.ts":
         "keeps the screen's jobs (drafts, plans with the person's edits and approvals, results) as one JSON file each under DevCrew's git-ignored .cache/jobs/, so a restart loses none of them; never the target folder",
       "src/config.ts":
         "the Settings page saves the spending and confidence limits, and the keys and tokens listed in KEYS (write-only: never read back to the page), to .env (to a temporary file first, then renamed into place)",
       "scripts/set-api-key.mjs": "stores the API key in .env, typed with hidden input",
+      "src/project-sources.ts":
+        "2026-11-29: writes only inside DevCrew's own repos folder (config.projects.reposDir): an upload's files from the online screen, the copies made from GitHub or uploads, and removing those copies; never a folder read in place",
+      "src/practice.ts":
+        "Mentor v1 (item M2): copies practice/restaurant/ into a new folder per lesson under DevCrew's git-ignored .cache/practice/ (never overwriting one), and removes those copies after 30 days; for the teacher's golden set (item M5), makes, fills and removes a throwaway copy under the system temp folder; never practice/ itself"
+      ,
       "src/proposal.ts":
         "creates, fills and removes its own scratch repository (mkdtemp under the system temp folder) to build an implementer's proposal, copying the target's shallow file into it when there is one; never writes the target repository",
       "scripts/make-review-fixtures.mjs":
@@ -256,6 +266,8 @@ test("only src/pr-branch.ts fetches commits from a remote, and only into DevCrew
     allowed: {
       "src/pr-branch.ts":
         "decision D9 (v3, item 4.3): fetches one devcrew/* branch from the target's GitHub origin into DevCrew's own copy under .cache/pr-branches/, never into the target",
+      "src/project-sources.ts":
+        "2026-11-29: Refresh on a project copied from GitHub fetches its branch into that copy, which lives in DevCrew's own repos folder; never a project read in place",
     },
     instead: "Read the target as it is (gitRead). A devcrew/* pull request's branch is read through fetchPrBranch and repoForBase in src/pr-branch.ts.",
   });

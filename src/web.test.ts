@@ -2,7 +2,7 @@
 // the screen, and that a decision is recorded only for a real finding.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -17,6 +17,8 @@ import type { Embedder } from "./embed.ts";
 import { type Comment, type FailedRun, GitHubError, type Issue, type PullRequest } from "./github.ts";
 import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
 import { type PullRequestApi, runProgram, type Runner } from "./open-pr.ts";
+import type { ImplementArgs, ImplementRun } from "./lesson-run.ts";
+import { loadPracticeBugs, readFix } from "./practice.ts";
 import { createApp, passwordMatches, refusal, type ReviewRow, reviewView, sessionToken } from "./web.ts";
 
 const hosts = ["127.0.0.1:4400", "localhost:4400"];
@@ -155,6 +157,12 @@ const db = {
       return { rowCount: 1, rows: [{ spec: text(d.spec), base: text(d.baseCommit), stage: text(d.stage), round: text(d.round), done: text(d.done), at: new Date() }] };
     }
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
+    // The Ask page's recent questions: one earlier question on "shop", with the plain version made after it.
+    if (sql.includes("WHERE a.kind = 'ask' AND a.repo = $1")) {
+      return params[0] === "shop"
+        ? { rowCount: 1, rows: [{ started_at: new Date(0), cost_usd: "0.047", question: "Where is a set?", outcome: "answered", answer: "In a.js [a.js:1].", plain: { lang: "en", parts: [{ question: "Where is it set?", answer: "On the first line of the main page." }] }, plain_cost: "0.02" }] }
+        : { rowCount: 0, rows: [] };
+    }
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
     if (sql.startsWith("UPDATE repos SET test_image")) return { rowCount: params[0] === "shop" ? 1 : 0, rows: [] };
     if (sql.includes("FROM test_boxes")) {
@@ -287,6 +295,28 @@ let githubPullRequest: (n: number) => Promise<PullRequest> = async () => {
 let githubFailedRuns: () => Promise<FailedRun[]> = async () => [];
 let githubComments: () => Promise<Comment[]> = async () => [];
 
+/** Where the Projects page lists folders from and keeps its copies, in this test's own folder (2026-11-29). */
+const projectsRoot = path.join(envDir, "projects");
+const reposDir = path.join(envDir, "repos");
+mkdirSync(path.join(projectsRoot, "shop-two", ".git"), { recursive: true });
+// Also in the throwaway .env, so a Settings change (which reads .env again) keeps them.
+writeFileSync(envFile, `DEVCREW_AUTH=subscription
+DEVCREW_PROJECTS_ROOT='${projectsRoot}'
+DEVCREW_REPOS_DIR='${reposDir}'
+`);
+/** What the fake folder window answers, and the GitHub copies asked for. */
+let pickedFolder: string | null = null;
+const copied: { owner: string; repo: string; name: string; branch?: string; token?: string }[] = [];
+
+/** Questions the Ask page's fake Librarian was asked. */
+const asked: { repo: string; question: string }[] = [];
+/** Answers the fake plain-words step was asked to rewrite, and in which language. */
+const plainAsked: { repo: string; lang: string; answer: string }[] = [];
+
+let lessonImplement: (args: ImplementArgs) => Promise<ImplementRun> = async () => {
+  throw new Error("no lesson run in these tests");
+};
+
 let model: CallModel = async () => {
   throw new Error("no model call in these tests");
 };
@@ -305,7 +335,10 @@ before(async () => {
   const handle = createApp(
     {
       db,
-      config: parseConfig({ DATABASE_URL: "postgres://unused", DEVCREW_AUTH: "subscription" }),
+      // Projects are listed from, and copies kept in, this test's own folders.
+      config: parseConfig({ DATABASE_URL: "postgres://unused", DEVCREW_AUTH: "subscription", DEVCREW_PROJECTS_ROOT: projectsRoot, DEVCREW_REPOS_DIR: reposDir }),
+      pickFolder: async () => pickedFolder,
+      copyFromGitHub: async (args) => (copied.push(args), path.join(args.reposDir, args.name)),
       // No model call unless a test puts a fake one here; the embedder is never used (no fake model searches).
       callModel: (request) => model(request),
       loadEmbedder: async () => ({}) as Embedder,
@@ -322,6 +355,7 @@ before(async () => {
         failedRuns: async (owner, repo, branch) => (githubCalls.push(`runs ${owner}/${repo} ${branch}`), githubFailedRuns()),
         pullRequestComments: async (owner, repo, n) => (githubCalls.push(`comments ${owner}/${repo}#${n}`), githubComments()),
         pullRequest: async (owner, repo, n) => (githubCalls.push(`pr ${owner}/${repo}#${n}`), githubPullRequest(n)),
+        repositories: async () => (githubCalls.push("repositories"), [{ fullName: "acme/shop", private: true, defaultBranch: "main" }]),
         failedJobs: async (owner, repo, id) => (
           githubCalls.push(`jobs ${owner}/${repo} ${id}`), [{ name: "test", steps: ["Run node --test"], url: `https://github.com/acme/shop/actions/runs/${id}/job/1` }]
         ),
@@ -332,6 +366,33 @@ before(async () => {
       stacksDir: path.join(envDir, "stacks"),
       // The screen's jobs, kept across restarts, in this test's own folder.
       jobsDir: path.join(envDir, "jobs"),
+      // The learning section's lessons and practice copies, in this test's own folder; the run is a fake (Mentor v1).
+      lessonsDir: path.join(envDir, "lessons"),
+      practiceCopies: path.join(envDir, "practice"),
+      lessonImplement: (args) => lessonImplement(args),
+      // The plain version of an answer: a fake that records the language it was asked for.
+      plain: async (_deps, request) => {
+        plainAsked.push({ repo: request.repo, lang: request.lang, answer: request.answer });
+        return { ok: true, costUsd: 0.02, plain: { lang: request.lang, parts: [{ question: "Who can open it?", answer: "Only guests whose place is confirmed." }] } };
+      },
+      // The Ask page's Librarian: a fake that records each question and answers from one piece of code.
+      ask: async (_deps, repo, question) => {
+        asked.push({ repo, question });
+        return {
+          question,
+          answer: "Only confirmed guests [a.js:1].",
+          outcome: "answered",
+          citations: [{ path: "a.js", startLine: 1, endLine: 1 }],
+          invalidCitations: [],
+          hits: [{ path: "a.js", startLine: 1, endLine: 2, content: "const a = 1;\nconst b = 2;", similarity: 0.9, keywordMatch: true }],
+          searches: [],
+          topSimilarity: 0.9,
+          inputTokens: 10,
+          outputTokens: 5,
+          costUsd: 0.05,
+          durationMs: 900,
+        };
+      },
     },
     [`127.0.0.1:${port}`],
   );
@@ -629,6 +690,84 @@ test("keys are set from the Settings page, only from its own page, and no answer
   assert.doesNotMatch(readFileSync(envFile, "utf8"), /DEVCREW_GITHUB_TOKEN/);
 });
 
+test("the Ask page asks about a known project only, and gets the cited lines and its recent questions", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const before = asked.length;
+  // Refusals, none of which reaches the Librarian.
+  assert.equal((await call("POST", "/api/ask", { origin, body: { project: "nope", question: "Why?" } })).status, 404);
+  assert.equal((await call("POST", "/api/ask", { origin, body: { project: "shop", question: "   " } })).status, 400);
+  assert.equal((await call("POST", "/api/ask", { origin, body: { project: "shop", question: "x".repeat(2001) } })).status, 400);
+  assert.equal((await call("POST", "/api/ask", { origin, body: { project: "shop", question: "Why?" }, type: "text/plain" })).status, 403);
+  assert.equal((await call("POST", "/api/ask", { body: { project: "shop", question: "Why?" } })).status, 403);
+  assert.equal(asked.length, before);
+  // A question: the answer and exactly the cited line, not the pieces of code behind it.
+  const answered = await call("POST", "/api/ask", { origin, body: { project: "shop", question: "  Who can open it?  " } });
+  assert.equal(answered.status, 200);
+  const view = JSON.parse(answered.text);
+  assert.deepEqual(asked.at(-1), { repo: "shop", question: "Who can open it?" });
+  assert.equal(view.outcome, "answered");
+  assert.deepEqual(view.citations, [{ path: "a.js", startLine: 1, endLine: 1, lines: [{ n: 1, text: "const a = 1;" }], cut: false }]);
+  assert.equal(view.hits, undefined);
+  // The same answer in plain words, in English unless the page asks for Arabic; what it cost is said apart.
+  assert.deepEqual(plainAsked.at(-1), { repo: "shop", lang: "en", answer: "Only confirmed guests [a.js:1]." });
+  assert.equal(view.plain.parts[0].answer, "Only guests whose place is confirmed.");
+  assert.equal(view.plainCostUsd, 0.02);
+  const arabic = JSON.parse((await call("POST", "/api/ask", { origin, body: { project: "shop", question: "من يفتحه؟", lang: "ar" } })).text);
+  assert.equal(plainAsked.at(-1)!.lang, "ar");
+  assert.equal(arabic.plain.lang, "ar");
+  // Recent questions with their plain version, and the most one may cost; a question's cost includes its plain version.
+  const recent = JSON.parse((await call("GET", "/api/ask?project=shop")).text);
+  assert.equal(recent.recent.length, 1);
+  assert.equal(recent.recent[0].question, "Where is a set?");
+  assert.equal(recent.recent[0].plain.parts[0].question, "Where is it set?");
+  assert.equal(recent.recent[0].costUsd, 0.067);
+  assert.equal(typeof recent.capUsd, "number");
+  assert.equal((await call("GET", "/api/ask?project=../x")).status, 400);
+  // What the answers come from: the branch the folder is on and its commit (this project was never read: no commit yet).
+  const shop = JSON.parse((await call("GET", "/api/projects")).text).find((p: { name: string }) => p.name === "shop");
+  assert.equal(shop.branch, "main");
+  assert.equal(shop.headCommit, targetBase.slice(0, 7));
+  assert.equal(shop.commit, null);
+  assert.equal(shop.readBranch, null);
+});
+
+test("projects come from a folder here, the folder window, GitHub or an upload, and removing one keeps a folder read in place", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const post = (url: string, body: unknown) => call("POST", url, { origin, body });
+  const status = JSON.parse((await call("GET", "/api/status")).text);
+  assert.equal(status.online, false);
+  assert.equal(status.pickFolder, true);
+  // Folders inside the projects folder only.
+  const folders = JSON.parse((await call("GET", "/api/projects/folders")).text);
+  assert.deepEqual(folders.folders.map((f: { name: string; git: boolean }) => [f.name, f.git]), [["shop-two", true]]);
+  assert.equal((await call("GET", `/api/projects/folders?dir=${encodeURIComponent(path.join(projectsRoot, ".."))}`)).status, 400);
+  // The folder window: the folder chosen, or nothing.
+  pickedFolder = path.join(projectsRoot, "shop-two");
+  assert.equal(JSON.parse((await post("/api/projects/pick-folder", {})).text).path, pickedFolder);
+  pickedFolder = null;
+  assert.equal(JSON.parse((await post("/api/projects/pick-folder", {})).text).path, null);
+  // GitHub: the token's repositories, and refusals before anything is copied.
+  assert.deepEqual(JSON.parse((await call("GET", "/api/projects/github")).text).repositories, [{ fullName: "acme/shop", private: true, defaultBranch: "main" }]);
+  assert.equal((await post("/api/projects/github", { repository: "https://gitlab.com/acme/shop" })).status, 400);
+  assert.equal((await post("/api/projects/github", { repository: "acme/shop" })).status, 409); // "shop" is taken
+  assert.equal((await post("/api/projects/github", { repository: "acme/shop", name: "../x" })).status, 400);
+  assert.equal(copied.length, 0);
+  // An upload: files in, a path outside the project and a secret refused, and a name taken by a folder read in place refused.
+  const { id } = JSON.parse((await post("/api/uploads", {})).text);
+  const sent = JSON.parse((await post(`/api/uploads/${id}`, { files: [{ path: "src/a.js", data: Buffer.from("const a = 1;\n").toString("base64") }] })).text);
+  assert.deepEqual(sent, { files: 1, bytes: 13 });
+  assert.equal((await post(`/api/uploads/${id}`, { files: [{ path: "../a.js", data: "" }] })).status, 400);
+  assert.equal((await post(`/api/uploads/${id}`, { files: [{ path: ".env", data: "" }] })).status, 400);
+  assert.equal((await post(`/api/uploads/${id}/done`, { name: "shop" })).status, 409);
+  assert.ok(existsSync(path.join(reposDir, ".uploads", id, "src", "a.js")));
+  // Removing: only with the name typed; a folder read in place stays where it is.
+  assert.equal((await post("/api/projects/shop/remove", { confirm: "shp" })).status, 400);
+  const removed = JSON.parse((await post("/api/projects/shop/remove", { confirm: "shop" })).text);
+  assert.deepEqual(removed, { removed: "shop", folderRemoved: false });
+  assert.ok(queries.some((q) => q.sql === "DELETE FROM repos WHERE name = $1" && q.params[0] === "shop"));
+  assert.ok(existsSync(target));
+});
+
 test("planning needs a known project, and is refused when it is not sent as JSON", async () => {
   const origin = `http://127.0.0.1:${port}`;
   const none = await call("POST", "/api/plan", { origin, body: { project: "nope", base: "main", head: "x" } });
@@ -681,6 +820,9 @@ test("the screen opens a draft pull request only after the word yes, and never p
   assert.equal(planned.repository, "acme/shop");
   assert.match(planned.branch, /^devcrew\/raise-a-to-2-/);
   assert.equal(planned.baseMoved, false);
+  // What the person reads before typing yes: the commit it is built from and the description GitHub will show.
+  assert.match(planned.baseCommit, /^[0-9a-f]{40}$/);
+  assert.match(planned.body, /^> Draft opened by Your Agentors /);
 
   // A proposal that open-pr refuses (no spec, no handoff) is a 400 with the reason.
   assert.equal((await call("GET", `/api/proposals/${proposalId}/pr`)).status, 400);
@@ -1260,6 +1402,123 @@ test("a not-ready proposal says why, and Fix it carries its run on from the save
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");
+    };
+  }
+});
+
+/** A teacher that answers each kind of call well (Mentor v1). The options come back shuffled, so tests find them by text. */
+const lessonTeacher: CallModel = async (request) => {
+  const s = request.system;
+  const text = s.includes("Explain the task")
+    ? '{"explanation": "الزبون يحجز والحجز ما يوصل."}'
+    : s.includes("guess where the problem is")
+      ? '{"question": "وين المشكلة؟", "options": ["في التاريخ اللي ينرسل", "في لون الزر", "في الإنترنت"], "correct": 0, "why": "شرح."}'
+      : s.includes("Explain this stage")
+        ? '{"explanation": "الفريق خلّص هذي الخطوة."}'
+        : s.includes("Make the exercise")
+          ? JSON.stringify({ line: 'assert.equal(booking.date, "2026-11-24");', options: ['assert.equal(booking.date, "2026-11-24");', 'assert.equal(booking.date, "24/11/2026");', "assert.ok(true);"], correct: 0 })
+          : s.includes("checks the learner understood")
+            ? '{"question": "ليش كان الحجز يفشل؟", "options": ["التاريخ بصيغة غلط", "الزر", "الإنترنت"], "correct": 0, "why": "شرح."}'
+            : '{"explanation": "تخيّل رسالة بلغة ما يفهمها ساعي البريد."}';
+  return { text, inputTokens: 300, outputTokens: 80, costUsd: 0.01, apiDurationMs: 300 };
+};
+
+test("the learning API: a lesson from start to done, with its order and its gate held on the server", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const post = (url: string, body: unknown = {}) => call("POST", url, { origin, body });
+  const get = async (url: string) => JSON.parse((await call("GET", url)).text);
+  const booking = (await loadPracticeBugs()).find((b) => b.id === "booking-date")!;
+  const files = await readFix(booking);
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const runs: ImplementArgs[] = [];
+  model = lessonTeacher;
+  lessonImplement = async (args) => {
+    runs.push(args);
+    args.onActivity({ text: "The implementer is reading the project and writing the change.", stage: true });
+    args.onActivity({ text: "Changed src/booking.js" });
+    await released;
+    return { status: "ready", headline: "Ready.", reasons: [], patch: "-    date: form.date,\n+    date: toIsoDate(form.date),", files, review: "No problems.", costUsd: 0.2 };
+  };
+  try {
+    const bugs = await get("/api/learn/bugs");
+    assert.deepEqual(bugs.bugs.map((b: { id: string }) => b.id), ["booking-date", "order-total", "opening-hours"]);
+
+    assert.equal((await post("/api/learn/lessons", { learner: "Salem", level: "expert", bugId: "booking-date" })).status, 400, "an unknown level");
+    assert.equal((await post("/api/learn/lessons", { learner: "Salem", level: "beginner", bugId: "nope" })).status, 400, "an unknown bug");
+    assert.equal((await call("POST", "/api/learn/lessons", { body: { learner: "Salem", level: "beginner", bugId: "booking-date" } })).status, 403, "not from the screen's own page");
+
+    const started = await post("/api/learn/lessons", { learner: "Salem", level: "beginner", bugId: "booking-date" });
+    assert.equal(started.status, 200, started.text);
+    const lesson = JSON.parse(started.text);
+    assert.equal(lesson.state, "guessing");
+    assert.equal(lesson.guess.correct, undefined, "the guess's answer is not sent before the guess");
+    const id: string = lesson.id;
+    await new Promise((r) => setTimeout(r, 20));
+    const before = await get(`/api/learn/lessons/${id}`);
+    assert.deepEqual(before.steps, [], "no step of the run before the guess");
+    assert.ok(before.stepsWaiting >= 2, "though the crew is already at work");
+    assert.equal(runs[0]!.root, path.resolve(envDir, "practice", id), "the run works in the lesson's own copy");
+
+    // Refusals: too early, out of order, a bad pick, an unknown lesson.
+    const tooEarly = await post(`/api/learn/lessons/${id}/approve`);
+    assert.equal(tooEarly.status, 409);
+    assert.match(JSON.parse(tooEarly.text).error, /Cannot approve/);
+    assert.equal((await post(`/api/learn/lessons/${id}/understand`, { picked: 0 })).status, 409);
+    assert.equal((await post(`/api/learn/lessons/${id}/exercise`, { picked: 0 })).status, 409);
+    assert.equal((await post(`/api/learn/lessons/${id}/guess`, { picked: 5 })).status, 400);
+    assert.equal((await post(`/api/learn/lessons/${id}/guess`, { picked: "0" })).status, 400);
+    assert.equal((await post("/api/learn/lessons/0123456789ab/guess", { picked: 0 })).status, 404);
+
+    const guessed = JSON.parse((await post(`/api/learn/lessons/${id}/guess`, { picked: 0 })).text);
+    assert.equal(guessed.state, "watching");
+    assert.ok(guessed.steps.length >= 2, "the steps show once the guess is in");
+    assert.equal(typeof guessed.guess.correct, "number");
+    release();
+    let now = guessed;
+    for (let i = 0; i < 200 && now.state === "watching"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      now = await get(`/api/learn/lessons/${id}`);
+    }
+    assert.equal(now.state, "your-turn", JSON.stringify(now));
+    assert.equal(now.exercise.correct, undefined, "the exercise's answer is not sent before it is answered");
+
+    const right = now.exercise.options.indexOf('assert.equal(booking.date, "2026-11-24");');
+    assert.equal(JSON.parse((await post(`/api/learn/lessons/${id}/exercise`, { picked: right })).text).state, "checking");
+    assert.equal((await post(`/api/learn/lessons/${id}/approve`)).status, 409, "still no approval without understanding");
+    const question = (await get(`/api/learn/lessons/${id}`)).understand;
+    assert.equal(question.correct, undefined);
+    const correct = question.options.indexOf("التاريخ بصيغة غلط");
+    const wrong = JSON.parse((await post(`/api/learn/lessons/${id}/understand`, { picked: (correct + 1) % 3 })).text);
+    assert.equal(wrong.again.length, 1, "a wrong answer gets a second explanation");
+    assert.equal((await post(`/api/learn/lessons/${id}/approve`)).status, 409);
+    await post(`/api/learn/lessons/${id}/understand`, { picked: correct });
+    const done = JSON.parse((await post(`/api/learn/lessons/${id}/approve`)).text);
+    assert.equal(done.state, "done");
+    assert.ok(done.spentUsd > 0.2 && done.spentUsd < done.capUsd, `spent $${done.spentUsd}`);
+    assert.deepEqual(done.skills.map((s: { proofKind: string }) => s.proofKind), ["exercise", "understanding"], "the skills this lesson proved");
+    assert.deepEqual(done.progress, { level: "beginner", counted: 1, toNext: 2 }, "understood on the second try: it counts");
+    const progress = await get("/api/learn/progress?learner=Salem");
+    assert.equal(progress.level, "beginner");
+    assert.equal((await call("GET", "/api/learn/progress")).status, 400, "whose progress must be said");
+
+    // An answer sent to another lesson is judged by that lesson's state: one still guessing takes no exercise.
+    const other = JSON.parse((await post("/api/learn/lessons", { learner: "Huda", level: "junior", bugId: "booking-date" })).text);
+    assert.equal((await post(`/api/learn/lessons/${other.id}/exercise`, { picked: right })).status, 409);
+    assert.equal((await post(`/api/learn/lessons/${other.id}/approve`)).status, 409);
+
+    const mine = await get("/api/learn/lessons?learner=Salem");
+    assert.deepEqual(mine.lessons.map((l: { id: string }) => l.id), [id], "a learner's own lessons");
+    assert.equal(mine.lessons[0].state, "done");
+    const kept = JSON.parse(readFileSync(path.join(envDir, "lessons", `${id}.json`), "utf8"));
+    assert.equal(kept.record.lesson.state, "done", "the lesson is kept on disk");
+  } finally {
+    release();
+    model = async () => {
+      throw new Error("no model call in these tests");
+    };
+    lessonImplement = async () => {
+      throw new Error("no lesson run in these tests");
     };
   }
 });

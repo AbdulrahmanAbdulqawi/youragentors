@@ -516,6 +516,8 @@ export async function runImplement(deps: ImplementDeps, spec: Spec, planned: Pla
         deps.onTests,
         deps.tests.baseCache,
       );
+      // One suite: how it went, as several suites say each of theirs (a lesson showed the step and never its result).
+      if (!many) note(`The project's tests: ${tests.verdict}.`);
       // One reason per suite that is not passing, each fixable or not on its own.
       if (many) {
         for (const s of tests.suites!.filter((s) => !s.ok)) {

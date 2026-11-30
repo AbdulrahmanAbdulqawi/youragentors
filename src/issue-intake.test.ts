@@ -37,6 +37,7 @@ test("labels are plain text only; anything else is refused before GitHub is aske
   for (const bad of ["", " devcrew", "a&b=c", "x".repeat(51), "dev\ncrew", "../x"]) assert.throws(() => checkLabel(bad), /not a label/, JSON.stringify(bad));
   const calls: string[] = [];
   const github: GitHubReader = {
+    repositories: async () => [],
     issuesWithLabel: async (o, r, l) => (calls.push(`${o}/${r}?${l}`), [issue(), issue({ number: 13, title: "Second" })]),
     failedRuns: async () => [],
     pullRequestComments: async () => [],
