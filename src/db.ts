@@ -127,6 +127,28 @@ export async function migrate(db: Db): Promise<void> {
       PRIMARY KEY (run_id, file, line)
     );
 
+    -- People who sign in with GitHub (decision D19, src/people.ts): known by their numeric GitHub id, never by their
+    -- login, which can change hands. Their two GitHub tokens are sealed (AES-256-GCM, the key in Coolify's
+    -- environment, never here), both kept or both gone; only src/people.ts reads or writes them. blocked and trusted
+    -- are the owner's marks on Settings: blocked cannot sign in, trusted gets test boxes.
+    CREATE TABLE IF NOT EXISTS people (
+      github_id            bigint PRIMARY KEY CHECK (github_id > 0),
+      login                text NOT NULL,
+      name                 text,
+      access_token_sealed  text,
+      access_expires_at    timestamptz,
+      refresh_token_sealed text,
+      refresh_expires_at   timestamptz,
+      needs_sign_in        boolean NOT NULL DEFAULT false,
+      blocked              boolean NOT NULL DEFAULT false,
+      trusted              boolean NOT NULL DEFAULT false,
+      first_signed_in_at   timestamptz NOT NULL DEFAULT now(),
+      last_signed_in_at    timestamptz NOT NULL DEFAULT now(),
+      CHECK ((access_token_sealed IS NULL) = (refresh_token_sealed IS NULL)),
+      CHECK (access_token_sealed IS NULL OR access_token_sealed LIKE 'v1.%'),
+      CHECK (refresh_token_sealed IS NULL OR refresh_token_sealed LIKE 'v1.%')
+    );
+
     -- The learning section's skills (Mentor v1, item M9): one row per skill a learner proved in a lesson, with its
     -- proof. A skill without proof cannot be kept: the proof is required, and src/skills.ts adds none without one.
     CREATE TABLE IF NOT EXISTS learner_skills (

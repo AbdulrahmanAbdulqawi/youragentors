@@ -260,6 +260,34 @@ test("one GitHub token for everything, and it reaches git only as a header from 
   for (const f of files) assert.doesNotMatch(f.source, /https:\/\/[^"'`\s]*\$\{[^}]*token[^}]*\}@/i, `${f.path}: a token in a URL`);
 });
 
+test("only src/people.ts opens people's GitHub tokens, with a key no other file handles (decision D19)", () => {
+  const files = nonTestFiles();
+  checkRule(files, {
+    what: "read or write people's sealed GitHub tokens",
+    patterns: [/_token_sealed\b/],
+    allowed: {
+      "src/people.ts": "seals and opens people's GitHub tokens: the one place they are read or written",
+      "src/db.ts": "creates the people table's columns; it never reads them",
+    },
+    instead: "Use saveTokens, readTokens or forgetTokens in src/people.ts.",
+  });
+  checkRule(files, {
+    what: "handle the key that seals people's GitHub tokens",
+    patterns: [/\btokenKey\b/, /DEVCREW_TOKEN_KEY/],
+    allowed: {
+      "src/config.ts": "reads DEVCREW_TOKEN_KEY from the environment, checks it and never prints it",
+      "src/people.ts": "seals and opens people's tokens with it",
+    },
+    instead: "Pass config.githubApp to src/people.ts as it is; never read, copy or log the key anywhere else.",
+  });
+  checkRule(files, {
+    what: "decrypt anything",
+    patterns: [/createDecipher/],
+    allowed: { "src/people.ts": "opens people's sealed GitHub tokens, for the person and column each was sealed for" },
+    instead: "Open people's tokens only through readTokens in src/people.ts.",
+  });
+});
+
 test("only src/pr-branch.ts fetches commits from a remote, and only into DevCrew's own copy", () => {
   // Fetching into a target would write to it. Decision D9 allows one fetch: a devcrew/* branch into DevCrew's own folder.
   checkRule(nonTestFiles(), {
