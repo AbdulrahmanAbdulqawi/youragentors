@@ -19,7 +19,7 @@ import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
 import { type PullRequestApi, runProgram, type Runner } from "./open-pr.ts";
 import type { ImplementArgs, ImplementRun } from "./lesson-run.ts";
 import { loadPracticeBugs, readFix } from "./practice.ts";
-import { createApp, passwordMatches, refusal, type ReviewRow, reviewView, sessionToken } from "./web.ts";
+import { boxesAfterScan, createApp, passwordMatches, refusal, type ReviewRow, reviewView, sessionToken } from "./web.ts";
 
 const hosts = ["127.0.0.1:4400", "localhost:4400"];
 
@@ -729,6 +729,20 @@ test("the Ask page asks about a known project only, and gets the cited lines and
   assert.equal(shop.headCommit, targetBase.slice(0, 7));
   assert.equal(shop.commit, null);
   assert.equal(shop.readBranch, null);
+});
+
+test("after a scan, test boxes are built where they are on, and never tried where they are off", () => {
+  let builds = 0;
+  const build = () => void builds++;
+  assert.match(boxesAfterScan(true, 2, build), /being built in the background \(2\)/);
+  assert.equal(builds, 1);
+  // Off (the online screen without its own Docker): nothing is built, so no box fails asking to start Docker Desktop.
+  const off = boxesAfterScan(false, 2, build);
+  assert.match(off, /Its tests were found \(2\), but they are not run: test boxes are turned off on this screen/);
+  assert.doesNotMatch(off, /Docker Desktop/);
+  assert.equal(builds, 1, "nothing is built where boxes are off");
+  assert.equal(boxesAfterScan(true, 0, build), "", "no suites, no boxes");
+  assert.equal(builds, 1);
 });
 
 test("projects come from a folder here, the folder window, GitHub or an upload, and removing one keeps a folder read in place", async () => {

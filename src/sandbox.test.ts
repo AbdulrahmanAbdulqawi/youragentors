@@ -394,6 +394,17 @@ test("test runs share Docker's memory: a run waits until what it needs is free, 
   const big = await reserveMemory(fake.spawner, 999_999);
   big();
   assert.equal(fake.calls.filter((c) => c[0] === "info").length, 1, "Docker's memory is read once");
+
+  // A Docker of its own with a memory cap reports the whole server's memory: the set total wins, and Docker is not asked.
+  const capped = fakeDocker({ memTotal: String(64 * 1024 * 1024 * 1024) });
+  const first = await reserveMemory(capped.spawner, net, 5120);
+  let fits = false;
+  const beside = reserveMemory(capped.spawner, net, 5120).then((give) => ((fits = true), give));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fits, false, "two database runs do not fit in 5120 MB, however much the server has");
+  first();
+  (await beside)();
+  assert.equal(capped.calls.filter((c) => c[0] === "info").length, 0);
 });
 
 test("the tests' output reaches whoever watches, as text, after they are told the tests started", async () => {

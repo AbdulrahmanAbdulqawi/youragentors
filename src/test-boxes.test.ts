@@ -71,7 +71,8 @@ test("Node: a browser for Karma, the lock file decides the installer, and instal
   assert.match(r.dockerfile, /cd "\/devcrew\/deps\/shop\.client" && export npm_config_cache=\/devcrew-cache\/npm .* && npm ci --ignore-scripts/);
   // What npm downloads stays in this project's own cache between builds, never one shared with other projects.
   assert.match(r.dockerfile, /RUN --mount=type=cache,id=devcrew-node-shop,target=\/devcrew-cache /);
-  assert.match(r.dockerfile, /npm ci --ignore-scripts --no-audit --no-fund && mv node_modules \/node_modules && chmod -R a\+rX \/node_modules/);
+  // A project with no packages gets no node_modules from npm: it is made first, so the move never fails.
+  assert.match(r.dockerfile, /npm ci --ignore-scripts --no-audit --no-fund && mkdir -p node_modules && mv node_modules \/node_modules && chmod -R a\+rX \/node_modules/);
   assert.match(r.runScript, /cd "\/work\/shop\.client"\nexec \/node_modules\/\.bin\/ng test --watch=false --browsers=ChromeHeadless/);
 
   const yarn = recipe("shop", { ...karma, runner: "jest", needsBrowser: false, version: "20" }, ["shop.client/package.json", "shop.client/yarn.lock"]);

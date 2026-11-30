@@ -37,6 +37,11 @@ export interface SandboxLimits {
   outputMaxBytes: number;
   /** The copy is refused above this size, before Docker starts. */
   copyMaxBytes: number;
+  /**
+   * The memory all test runs may use at once. Unset: Docker's total less the headroom. Set where Docker reports more
+   * than it may use: a Docker of its own inside a container with a memory cap still reports the whole server's.
+   */
+  totalMemoryMb?: number;
 }
 
 export const DEFAULT_LIMITS: SandboxLimits = {
@@ -228,7 +233,8 @@ const budgets = new WeakMap<Spawner, Promise<number>>();
  * slower but never starves them (found 2026-11-22: ReelHub's .NET suite took 4 minutes alone, and timed out
  * at 10 when the base and the change ran side by side, each with its database, in 8 GB).
  */
-function memoryBudget(spawner: Spawner): Promise<number> {
+function memoryBudget(spawner: Spawner, totalMb?: number): Promise<number> {
+  if (totalMb !== undefined) return Promise.resolve(totalMb);
   let budget = budgets.get(spawner);
   if (!budget) {
     budget = capture(spawner, "docker", ["info", "--format", "{{.MemTotal}}"]).then(
@@ -242,10 +248,11 @@ function memoryBudget(spawner: Spawner): Promise<number> {
 
 /**
  * Waits until `mb` of Docker's memory is free for a test run, then takes it; the returned function gives it back.
- * A run always starts when no other is running, even if it needs more than the budget.
+ * A run always starts when no other is running, even if it needs more than the budget. `totalMb`, when set, is the
+ * budget instead of what Docker reports (SandboxLimits.totalMemoryMb).
  */
-export async function reserveMemory(spawner: Spawner, mb: number): Promise<() => void> {
-  const budget = await memoryBudget(spawner);
+export async function reserveMemory(spawner: Spawner, mb: number, totalMb?: number): Promise<() => void> {
+  const budget = await memoryBudget(spawner, totalMb);
   const fits = () => memory.inUse === 0 || memory.inUse + mb <= budget;
   if (memory.waiting.length > 0 || !fits()) {
     // The run that gives its memory back takes this run's share for it, then lets it go.
@@ -454,7 +461,7 @@ export async function runInSandbox(request: SandboxRequest, deps: { spawner?: Sp
 
     const name = `devcrew-sandbox-${path.basename(copyDir).slice(SANDBOX_PREFIX.length).toLowerCase().replace(/[^a-z0-9]/g, "")}-${Date.now()}`;
     // Waits until Docker has the memory this run needs; the wait is not part of its time limit.
-    release = await reserveMemory(spawner, limits.memoryMb + (request.database ? DATABASE_MEMORY_MB : 0));
+    release = await reserveMemory(spawner, limits.memoryMb + (request.database ? DATABASE_MEMORY_MB : 0), limits.totalMemoryMb);
     // v5 item E4: the tests' database, started first and ready before they run. Its start-up time is not the tests'.
     if (request.database) {
       databaseContainer = `${name}-db`;

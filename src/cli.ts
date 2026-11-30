@@ -787,8 +787,10 @@ async function main(argv: string[]): Promise<number> {
         console.log(`TESTS_FOUND repo=${result.repo} suites=${result.tests.suites.length}`);
         for (const suite of result.tests.suites) console.log(`  ${describeSuite(suite)}`);
         for (const note of result.tests.notes) console.log(`  left out: ${note}`);
-        // Decision D14: a test box per suite, built right away (the only step with the internet on).
-        if (result.commit) {
+        // Decision D14: a test box per suite, built right away (the only step with the internet on); none where test
+        // boxes are off (DEVCREW_TEST_BOXES), so none fails for want of Docker.
+        if (result.commit && !config.sandbox.boxes && result.tests.suites.length > 0) console.log("TEST_BOXES off (DEVCREW_TEST_BOXES): none built");
+        if (result.commit && config.sandbox.boxes) {
           const boxes = await buildBoxes(
             { db, timeoutS: config.sandbox.buildTimeoutS, log: (line) => console.log(line) },
             { name, root, commit: result.commit, suites: result.tests.suites },

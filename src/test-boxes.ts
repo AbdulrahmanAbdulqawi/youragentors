@@ -196,7 +196,9 @@ export function recipeFor(project: string, suite: FoundSuite, files: readonly st
         // parent folder, so the copy of the code finds them with no link inside it (a link a Linux container makes
         // in the copy cannot be removed from Windows afterwards).
         // npm, yarn and pnpm keep what they download in this project's own cache, so a rebuild fetches only what is new.
-        `RUN --mount=type=cache,id=${cacheId(project, "node")},target=/devcrew-cache cd "/devcrew/deps/${dir}" && export npm_config_cache=/devcrew-cache/npm YARN_CACHE_FOLDER=/devcrew-cache/yarn npm_config_store_dir=/devcrew-cache/pnpm && ${install} && mv node_modules /node_modules && chmod -R a+rX /node_modules && rm -rf /devcrew/deps`,
+        // A project with no packages gets no node_modules from npm, so it is made first (the practice restaurant,
+        // 2026-11-30: "mv: cannot stat 'node_modules'").
+        `RUN --mount=type=cache,id=${cacheId(project, "node")},target=/devcrew-cache cd "/devcrew/deps/${dir}" && export npm_config_cache=/devcrew-cache/npm YARN_CACHE_FOLDER=/devcrew-cache/yarn npm_config_store_dir=/devcrew-cache/pnpm && ${install} && mkdir -p node_modules && mv node_modules /node_modules && chmod -R a+rX /node_modules && rm -rf /devcrew/deps`,
         "",
       ].join("\n"),
       runScript: [

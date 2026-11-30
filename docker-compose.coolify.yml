@@ -6,6 +6,7 @@
 # Coolify's proxy adds HTTPS.
 #   site  https://youragentors.com:8080      the public homepage (site/)
 #   web   https://app.youragentors.com:4400  the screen, behind its sign-in
+# The docker service gets no domain: only the screen talks to it.
 #
 # Typed in Coolify's environment variables, never committed:
 #   DEVCREW_WEB_PUBLIC_URL  the screen's address, without the port:
@@ -13,11 +14,24 @@
 #   DEVCREW_WEB_PASSWORD    for the screen's sign-in page, at least 12 characters
 #   ANTHROPIC_API_KEY       billed per token
 #   DEVCREW_GITHUB_TOKEN    optional, read-only (decision D5)
+# Optional, for the test boxes' own Docker (defaults below):
+#   DEVCREW_DOCKER_MEMORY           its memory cap, like 6g
+#   DEVCREW_DOCKER_CPUS             its CPU cap, like 2
+#   DEVCREW_SANDBOX_TOTAL_MEMORY_MB what test runs share at once, in MB; keep it
+#                                   about 1 GB under DEVCREW_DOCKER_MEMORY, which
+#                                   also holds Docker itself and box builds
 # SERVICE_PASSWORD_POSTGRES is made up by Coolify on the first deploy.
 #
-# Not here on purpose: Docker access (test runs stay off on the server: the
-# test boxes would need the server's Docker, which runs every other app too),
-# and the open-pr token (open-pr pushes with a person's own git sign-in).
+# Test boxes (decided by Abdulrahman, 2026-11-30): the screen builds and runs
+# them in a Docker of its own, the docker service, never the server's Docker,
+# which runs every other app. It runs "privileged", which Docker inside a
+# container needs: a break-in to the screen could, with effort, reach the
+# server through it. Its API takes only clients holding its own certificate
+# (TLS, made on each start), so nothing else on the server can drive it, on
+# whatever network Coolify puts it.
+#
+# Not here on purpose: the open-pr token (open-pr pushes with a person's own
+# git sign-in).
 
 services:
   # The public homepage: plain files, no secrets, no database.
@@ -44,12 +58,45 @@ services:
       timeout: 3s
       retries: 10
 
+  # DevCrew's own Docker, only for test boxes: their images, their packages and
+  # the runs of a project's tests, each sealed with no network. It cannot see
+  # the server's other containers. Capped in memory and CPU so the other apps
+  # keep theirs.
+  docker:
+    image: docker:28-dind
+    privileged: true
+    restart: unless-stopped
+    environment:
+      # Makes a certificate authority, a server certificate and a client
+      # certificate on each start, and serves the API on 2376 with TLS only.
+      DOCKER_TLS_CERTDIR: /certs
+    # /scratch is shared with the screen at the same path and must be its user's
+    # (1000), whichever of the two creates it first.
+    entrypoint: ["sh", "-c", "mkdir -p /scratch && chown 1000:1000 /scratch && exec dockerd-entrypoint.sh"]
+    mem_limit: ${DEVCREW_DOCKER_MEMORY:-6g}
+    cpus: ${DEVCREW_DOCKER_CPUS:-2}
+    expose:
+      - "2376"
+    volumes:
+      - devcrew-docker:/var/lib/docker
+      # Only the client certificate is shared; the authority's and the server's
+      # keys stay inside this container.
+      - devcrew-docker-client:/certs/client
+      - devcrew-scratch:/scratch
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   web:
     build: .
     command: ["serve"]
     restart: unless-stopped
     depends_on:
       db:
+        condition: service_healthy
+      docker:
         condition: service_healthy
     expose:
       - "4400"
@@ -74,13 +121,30 @@ services:
       # Projects page lists that same folder.
       DEVCREW_REPOS_DIR: /repos
       DEVCREW_PROJECTS_ROOT: /repos
+      # Test boxes, in the docker service above, reached with its client
+      # certificate. The docker command line reads these three itself.
+      DEVCREW_TEST_BOXES: "on"
+      DOCKER_HOST: tcp://docker:2376
+      DOCKER_TLS_VERIFY: "1"
+      DOCKER_CERT_PATH: /certs/client
+      DEVCREW_SANDBOX_TOTAL_MEMORY_MB: ${DEVCREW_SANDBOX_TOTAL_MEMORY_MB:-5120}
+      # A test run's copy of the project is made under the temp folder and
+      # mounted into its box by path, so it must be a folder the docker service
+      # has at the same path.
+      TMPDIR: /scratch
     volumes:
       - devcrew-cache:/app/.cache
       - devcrew-proposals:/app/proposals
       - devcrew-repos:/repos
+      - devcrew-docker-client:/certs/client:ro
+      - devcrew-scratch:/scratch
 
 volumes:
   devcrew-db:
   devcrew-cache:
   devcrew-proposals:
   devcrew-repos:
+  # The test boxes' images and packages: can grow to tens of GB.
+  devcrew-docker:
+  devcrew-docker-client:
+  devcrew-scratch:
