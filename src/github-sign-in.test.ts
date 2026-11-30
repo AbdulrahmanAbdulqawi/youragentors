@@ -199,6 +199,14 @@ const db = {
       if (row) row.blocked = params[1];
       return { rows: [], rowCount: row ? 1 : 0 };
     }
+    if (sql.includes("UPDATE people SET trusted")) {
+      if (row) row.trusted = params[1];
+      return { rows: [], rowCount: row ? 1 : 0 };
+    }
+    if (sql.includes("SELECT trusted, blocked FROM people")) return { rows: row ? [{ trusted: row.trusted, blocked: row.blocked }] : [] };
+    if (sql.includes("FROM people ORDER BY last_signed_in_at")) {
+      return { rows: [...people.values()].map((p) => ({ ...p, last_signed_in_at: new Date(0), signed_in: Boolean(p.access_token_sealed) })) };
+    }
     return { rows: [] };
   },
 } as unknown as Db;
@@ -339,7 +347,8 @@ test("a whole sign-in with GitHub: state and PKCE, the tokens kept sealed, and a
 
   // The session is the person's: the screen's page opens, and the owner's Settings do not (G5).
   const me = await send("GET", "/api/me", { cookie: session.split(";")[0] });
-  assert.deepEqual(JSON.parse(me.text), { kind: "person", login: "octo-person" });
+  // Who is signed in (G9): the login, not trusted yet, and where to pick repositories on GitHub.
+  assert.deepEqual(JSON.parse(me.text), { kind: "person", login: "octo-person", trusted: false, installUrl: "https://github.com/apps/your-agentors-test/installations/new" });
   assert.match((await send("GET", "/", { cookie: session.split(";")[0] })).text, /<script src="\/app\.js">/);
   const closed = await send("GET", "/api/settings", { cookie: session.split(";")[0] });
   assert.equal(closed.status, 403);
@@ -348,7 +357,9 @@ test("a whole sign-in with GitHub: state and PKCE, the tokens kept sealed, and a
   // The password still signs the owner in, beside GitHub.
   const owner = await send("POST", "/api/sign-in", { body: { password } });
   assert.equal(owner.status, 200);
-  assert.deepEqual(JSON.parse((await send("GET", "/api/me", { cookie: cookieNamed(owner, "devcrew_session")!.split(";")[0] })).text), { kind: "owner" });
+  assert.deepEqual(JSON.parse((await send("GET", "/api/me", { cookie: cookieNamed(owner, "devcrew_session")!.split(";")[0] })).text), { kind: "owner", signIn: true, gitHubSignIn: true });
+  // The sign-in page asks, before anyone signs in, whether to show the GitHub button.
+  assert.deepEqual(JSON.parse((await send("GET", "/auth/github/available")).text), { on: true });
 
   // A second sign-in replaces both tokens; still one person.
   const again = await start();
@@ -539,6 +550,28 @@ test("Block ends a person's sessions, forgets their GitHub and refuses them unti
   const unblocked = await send("POST", `/api/people/${octo.id}/unblock`, { cookie: owner, body: {} });
   assert.deepEqual(JSON.parse(unblocked.text), { githubId: octo.id, blocked: false });
   assert.equal((await send("GET", "/api/me", { cookie: await octoSignsIn() })).status, 200, "back in after Unblock");
+});
+
+test("People on Settings: the owner sees everyone who signed in and ticks Trusted; a person sees neither (G9)", async () => {
+  const session = await octoSignsIn();
+  const owner = cookieNamed(await send("POST", "/api/sign-in", { body: { password } }), "devcrew_session")!.split(";")[0]!;
+  assert.equal((await send("GET", "/api/people", { cookie: session })).status, 403, "a person cannot see who else is here");
+  assert.equal((await send("POST", `/api/people/${octo.id}/trust`, { cookie: session, body: {} })).status, 403, "nor trust themselves");
+
+  const list = JSON.parse((await send("GET", "/api/people", { cookie: owner })).text);
+  assert.equal(list.on, true);
+  const octoRow = list.people.find((p: { login: string }) => p.login === "octo-person");
+  assert.deepEqual({ trusted: octoRow.trusted, blocked: octoRow.blocked, signedIn: octoRow.signedIn, spentUsd: octoRow.spentUsd }, { trusted: false, blocked: false, signedIn: true, spentUsd: 0 });
+  assert.equal(list.capUsd, 5);
+  assert.equal(list.peopleShareUsd, 10);
+  assert.ok(!JSON.stringify(list).includes("v1."), "no sealed token in the list");
+
+  // Trusted: their own page says so; untrusting takes it back.
+  assert.deepEqual(JSON.parse((await send("POST", `/api/people/${octo.id}/trust`, { cookie: owner, body: {} })).text), { githubId: octo.id, trusted: true });
+  assert.equal(JSON.parse((await send("GET", "/api/me", { cookie: session })).text).trusted, true);
+  assert.deepEqual(JSON.parse((await send("POST", `/api/people/${octo.id}/untrust`, { cookie: owner, body: {} })).text), { githubId: octo.id, trusted: false });
+  assert.equal(JSON.parse((await send("GET", "/api/me", { cookie: session })).text).trusted, false);
+  assert.equal((await send("POST", "/api/people/424242/trust", { cookie: owner, body: {} })).status, 404);
 });
 
 test("no token, code or secret ever leaves in an answer, a URL GitHub saw, or the log", async () => {

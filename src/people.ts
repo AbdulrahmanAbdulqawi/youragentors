@@ -195,6 +195,36 @@ export async function replaceTokens(db: Db, app: TokenLock, githubId: number, to
   return (rowCount ?? 0) > 0;
 }
 
+/** Sets or clears the owner's Trusted tick on a person (decision D19, G-D3): trusted people's projects get test boxes. */
+export async function setTrusted(db: Db, githubId: number, trusted: boolean): Promise<boolean> {
+  const { rowCount } = await db.query("UPDATE people SET trusted = $2 WHERE github_id = $1", [githubId, trusted]);
+  return (rowCount ?? 0) > 0;
+}
+
+/** A person's own marks, for their own page: trusted (their tests run here), and blocked. */
+export async function personMarks(db: Db, githubId: number): Promise<{ trusted: boolean; blocked: boolean }> {
+  const { rows } = await db.query("SELECT trusted, blocked FROM people WHERE github_id = $1", [githubId]);
+  const row = rows[0] as { trusted?: boolean; blocked?: boolean } | undefined;
+  return { trusted: row?.trusted === true, blocked: row?.blocked === true };
+}
+
+/** Everyone who has signed in with GitHub, for the owner's People on Settings: never a token, only who and the marks. */
+export async function listPeople(db: Db): Promise<{ githubId: number; login: string; name: string | null; lastSignedInAt: string; trusted: boolean; blocked: boolean; signedIn: boolean }[]> {
+  const { rows } = await db.query(
+    `SELECT github_id, login, name, last_signed_in_at, trusted, blocked, (access_token_sealed IS NOT NULL) AS signed_in
+       FROM people ORDER BY last_signed_in_at DESC`,
+  );
+  return (rows as { github_id: string | number; login: string; name: string | null; last_signed_in_at: Date | string; trusted: boolean; blocked: boolean; signed_in: boolean }[]).map((r) => ({
+    githubId: Number(r.github_id),
+    login: r.login,
+    name: r.name,
+    lastSignedInAt: new Date(r.last_signed_in_at).toISOString(),
+    trusted: r.trusted === true,
+    blocked: r.blocked === true,
+    signedIn: r.signed_in === true,
+  }));
+}
+
 /** Sets or clears the owner's Block on a person (decision D19). False when no such person has signed in. */
 export async function setBlocked(db: Db, githubId: number, blocked: boolean): Promise<boolean> {
   const { rowCount } = await db.query("UPDATE people SET blocked = $2 WHERE github_id = $1", [githubId, blocked]);

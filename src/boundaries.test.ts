@@ -159,7 +159,7 @@ test("only the listed files use the network", () => {
       "src/github-sign-in.ts":
         "sign in with GitHub (decision D19): swaps a sign-in code for that person's tokens at github.com/login/oauth/access_token, asks the configured API host who signed in (GET /user), and revokes a token there (DELETE /applications/{client_id}/token); tokens only in a header or the revoke body, never a URL or a log",
       "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
-      "web/sign-in.js": "the sign-in page: one POST of the typed password to its own server's /api/sign-in (src/web.ts), nothing else",
+      "web/sign-in.js": "the sign-in page, talking only to its own server (src/web.ts): one POST of the typed password to /api/sign-in, and one GET of /auth/github/available to show the GitHub button (decision D19)",
       "scripts/make-review-fixtures.mjs":
         "makes no network call of its own: `fetch(` is only sample code inside the planted injection case",
     },

@@ -426,7 +426,7 @@ test("a person whose GitHub is forgotten is asked to sign in again, and is never
   people.get(alpha.id)!.needs_sign_in = true;
   const from = seen.length;
   const list = await send("GET", "/api/projects/github", again);
-  assert.equal(list.status, 401);
+  assert.equal(list.status, 403, "said where they pressed: a 401 would make the page reload into the same view");
   assert.match(JSON.parse(list.text).error, /Sign in with GitHub again/);
   assert.deepEqual(since(from), [], "GitHub was not asked anything, with anyone's token");
 });

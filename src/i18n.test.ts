@@ -106,6 +106,7 @@ test("every Arabic text belongs to a text the screen or the server still has", (
   const sources = [
     "web/app.js", "web/sign-in.js", "web/index.html", "web/sign-in.html",
     "src/web.ts", "src/project-sources.ts", "src/config.ts", "src/job-store.ts", "src/progress.ts", "src/plain-answer.ts",
+    "src/person-money.ts", "src/github-sign-in.ts", "src/people.ts",
   ].map((file) => read(file).replace(/\\"/g, '"').replace(/&amp;/g, "&"));
   const unused = Object.keys(ar.AR).filter((key) => {
     // A text with values is found by its words between the values, in order.

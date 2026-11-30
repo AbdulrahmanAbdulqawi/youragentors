@@ -77,6 +77,8 @@ import {
   claimProject,
   forgetTokens,
   isBlocked,
+  listPeople,
+  personMarks,
   mayUseTestBoxes,
   OWNER,
   ownerKey,
@@ -85,6 +87,7 @@ import {
   projectOwners,
   saveTokens,
   setBlocked,
+  setTrusted,
   type Who,
 } from "./people.ts";
 
@@ -811,7 +814,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       try {
         token = await keeper.tokenFor(who.githubId);
       } catch (error) {
-        if (error instanceof SignInAgainError) throw new HttpError(401, error.message);
+        if (error instanceof SignInAgainError) throw new HttpError(403, error.message);
         throw error;
       }
     }
@@ -2197,6 +2200,38 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   // Block and Unblock a person who signed in with GitHub (decision D19, G4): the owner's, on Settings. Block ends their
   // sessions, takes the App's access away and forgets their GitHub at once; their next sign-in is refused until Unblock.
   routes.push({
+    // People on Settings (G9): everyone who has signed in with GitHub, their month and the owner's marks, and the
+    // people's share of the month. Never a token.
+    method: "GET",
+    pattern: /^\/api\/people$/,
+    whose: "owner-only",
+    run: async () => {
+      if (!gitHubSignIn) return { on: false, people: [] };
+      const spent = new Map((await spendByPerson(db)).map((p) => [p.owner, p.usd]));
+      const people = (await listPeople(db)).map((p) => ({ ...p, spentUsd: spent.get(`github:${p.githubId}`) ?? 0 }));
+      return {
+        on: true,
+        people,
+        capUsd: config.budget.maxUsdPerPersonMonth,
+        peopleSpentUsd: [...spent.values()].reduce((sum, usd) => sum + usd, 0),
+        peopleShareUsd: config.budget.maxUsdPerMonth * PEOPLE_SHARE,
+      };
+    },
+  });
+  // Trusted (G-D3, G9): a trusted person's projects get test boxes, at their next Refresh.
+  routes.push({
+    method: "POST",
+    pattern: /^\/api\/people\/(\d{1,15})\/(trust|untrust)$/,
+    whose: "owner-only",
+    run: async (match) => {
+      if (!gitHubSignIn) throw new HttpError(404, "Sign in with GitHub is not set up on this screen.");
+      const githubId = Number(match[1]);
+      const trusting = match[2] === "trust";
+      if (!(await setTrusted(db, githubId, trusting))) throw new HttpError(404, "Nobody with that GitHub id has signed in here.");
+      return { githubId, trusted: trusting };
+    },
+  });
+  routes.push({
     method: "POST",
     pattern: /^\/api\/people\/(\d{1,15})\/(block|unblock)$/,
     whose: "owner-only",
@@ -2272,6 +2307,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         await signIn(request, response, password);
         return;
       }
+      if (method === "GET" && url.pathname === "/auth/github/available") {
+        json(response, 200, { on: gitHubSignIn !== undefined });
+        return;
+      }
       if (method === "GET" && url.pathname.startsWith("/auth/github") && (await gitHubRoute(url, request, response))) return;
       const who = whoIs(request);
       const signedOut = who === undefined;
@@ -2285,7 +2324,18 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       }
       if (signedOut) throw new HttpError(401, "Sign in first: open the screen's address and type its password.");
       if (method === "GET" && url.pathname === "/api/me") {
-        json(response, 200, who.kind === "owner" ? { kind: "owner" } : { kind: "person", login: who.login });
+        json(
+          response,
+          200,
+          who.kind === "owner"
+            ? { kind: "owner", signIn: password !== undefined, gitHubSignIn: gitHubSignIn !== undefined }
+            : {
+                kind: "person",
+                login: who.login,
+                trusted: (await personMarks(db, who.githubId)).trusted,
+                ...(githubApp ? { installUrl: `https://github.com/apps/${githubApp.slug}/installations/new` } : {}),
+              },
+        );
         return;
       }
       // Sign out (G4): this browser's session ends, for the owner and a person alike. A person's GitHub tokens stay, so

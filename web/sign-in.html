@@ -16,6 +16,13 @@
 <main class="sign-in card big">
   <p class="sign-in-word">Your Agentors<span id="word-bot"></span></p>
   <h1>Sign in</h1>
+  <p class="notice bad" id="why" role="alert" hidden></p>
+  <!-- Sign in with GitHub (decision D19): shown by sign-in.js when the screen has it set up. -->
+  <div class="github-way" id="github-way" hidden>
+    <a class="btn primary big" id="github" href="/auth/github">Sign in with GitHub</a>
+    <p class="small muted">Work on your own GitHub repositories, within your own monthly limit. Copies of the repositories you pick are kept on the Your Agentors server.</p>
+    <p class="or-line"><span>Or, for the owner of this screen</span></p>
+  </div>
   <p class="muted">Welcome back! Type the team password to get in.</p>
   <form id="sign-in" novalidate>
     <div class="field">
