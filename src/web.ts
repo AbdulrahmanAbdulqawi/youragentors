@@ -426,6 +426,19 @@ const SECURITY_HEADERS = {
 };
 
 /** The request handler, and the jobs it runs. One job at a time: they share the budget and the CPU. */
+/**
+ * After a scan (decision D14), the test boxes of the suites it found: on the screen on a person's own computer they are
+ * built in the background (the only step with the internet on), and the Projects page shows how each one is doing. On
+ * the online screen, which has no Docker on purpose (docker-compose.coolify.yml), none is tried, so none fails there
+ * telling the person to start Docker Desktop (2026-11-30). Returns the sentence the scan's job ends with.
+ */
+export function boxesAfterScan(online: boolean, suites: number, build: () => void): string {
+  if (suites === 0) return "";
+  if (online) return ` Its tests were found (${suites}), but they are not run on the online screen: test boxes are built only by the screen on your computer.`;
+  build();
+  return ` Its test boxes are being built in the background (${suites}); the Projects page shows how each one is doing.`;
+}
+
 export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowedOrigins?: readonly string[]) {
   const { db } = deps;
   // Fixed at start: the Settings page cannot change the sign-in.
@@ -606,18 +619,16 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     if (m && meter) meter.count = { done: Number(m[1]), total: Number(m[2]), unit: "pieces" };
   };
 
-  /**
-   * Decision D14: after a scan, the test boxes of the suites it found are built in the
-   * background (the only step with the internet on); the Projects page shows how each one
-   * is doing. Returns the sentence the scan's job ends with.
-   */
+  /** Decision D14: after a scan, the test boxes of the suites it found (boxesAfterScan). Returns the job's last words. */
   function boxesInBackground(name: string, root: string, result: IndexResult): string {
-    if (!result.commit || result.tests.suites.length === 0) return "";
-    const build = deps.buildBoxes ?? buildBoxes;
-    void build({ db, timeoutS: config.sandbox.buildTimeoutS }, { name, root, commit: result.commit, suites: result.tests.suites }).catch((error: unknown) =>
-      console.error(`test boxes for ${name} stopped: ${error instanceof Error ? error.message : String(error)}`),
-    );
-    return ` Its test boxes are being built in the background (${result.tests.suites.length}); the Projects page shows how each one is doing.`;
+    const commit = result.commit;
+    if (!commit) return "";
+    return boxesAfterScan(config.web.publicUrl !== undefined, result.tests.suites.length, () => {
+      const build = deps.buildBoxes ?? buildBoxes;
+      void build({ db, timeoutS: config.sandbox.buildTimeoutS }, { name, root, commit, suites: result.tests.suites }).catch((error: unknown) =>
+        console.error(`test boxes for ${name} stopped: ${error instanceof Error ? error.message : String(error)}`),
+      );
+    });
   }
 
   async function project(name: string): Promise<{ name: string; root: string }> {

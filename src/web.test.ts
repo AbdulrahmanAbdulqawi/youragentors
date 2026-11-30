@@ -19,7 +19,7 @@ import { IMPLEMENTER_TOOL_CALLS } from "./implementer.ts";
 import { type PullRequestApi, runProgram, type Runner } from "./open-pr.ts";
 import type { ImplementArgs, ImplementRun } from "./lesson-run.ts";
 import { loadPracticeBugs, readFix } from "./practice.ts";
-import { createApp, passwordMatches, refusal, type ReviewRow, reviewView, sessionToken } from "./web.ts";
+import { boxesAfterScan, createApp, passwordMatches, refusal, type ReviewRow, reviewView, sessionToken } from "./web.ts";
 
 const hosts = ["127.0.0.1:4400", "localhost:4400"];
 
@@ -729,6 +729,20 @@ test("the Ask page asks about a known project only, and gets the cited lines and
   assert.equal(shop.headCommit, targetBase.slice(0, 7));
   assert.equal(shop.commit, null);
   assert.equal(shop.readBranch, null);
+});
+
+test("after a scan, test boxes are built by the screen on this computer and never tried on the online screen", () => {
+  let builds = 0;
+  const build = () => void builds++;
+  assert.match(boxesAfterScan(false, 2, build), /being built in the background \(2\)/);
+  assert.equal(builds, 1);
+  // Online there is no Docker on purpose: nothing is built, so no box fails asking to start Docker Desktop.
+  const online = boxesAfterScan(true, 2, build);
+  assert.match(online, /Its tests were found \(2\), but they are not run on the online screen/);
+  assert.doesNotMatch(online, /Docker Desktop/);
+  assert.equal(builds, 1, "nothing is built online");
+  assert.equal(boxesAfterScan(false, 0, build), "", "no suites, no boxes");
+  assert.equal(builds, 1);
 });
 
 test("projects come from a folder here, the folder window, GitHub or an upload, and removing one keeps a folder read in place", async () => {
