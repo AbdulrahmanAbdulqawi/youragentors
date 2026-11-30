@@ -169,6 +169,20 @@ test("a public address for the screen needs a password, and the address must be 
   assert.equal(parseConfig({ DEVCREW_WEB_PASSWORD: password }).web.password, password);
 });
 
+test("test boxes are on unless set off, except on the online screen, which has Docker only when it says so", () => {
+  const online = { DEVCREW_WEB_PUBLIC_URL: "https://devcrew.example.com", DEVCREW_WEB_PASSWORD: "correct horse battery" };
+  assert.equal(parseConfig({}).sandbox.boxes, true);
+  assert.equal(parseConfig({ DEVCREW_TEST_BOXES: "off" }).sandbox.boxes, false);
+  assert.equal(parseConfig(online).sandbox.boxes, false);
+  assert.equal(parseConfig({ ...online, DEVCREW_TEST_BOXES: "on" }).sandbox.boxes, true, "docker-compose.coolify.yml gives it its own Docker");
+  assert.equal(parseConfig({ ...online, DEVCREW_TEST_BOXES: "" }).sandbox.boxes, false, "empty is unset");
+  assert.throws(() => parseConfig({ DEVCREW_TEST_BOXES: "yes" }), /DEVCREW_TEST_BOXES must be "on" or "off"/);
+  // The memory all test runs share: what Docker reports unless set (the online screen's capped Docker sets it).
+  assert.equal(parseConfig({}).sandbox.totalMemoryMb, undefined);
+  assert.equal(parseConfig({ DEVCREW_SANDBOX_TOTAL_MEMORY_MB: "5120" }).sandbox.totalMemoryMb, 5120);
+  assert.throws(() => parseConfig({ DEVCREW_SANDBOX_TOTAL_MEMORY_MB: "512" }), /between 1024 and 262144/);
+});
+
 test("reports every problem at once", () => {
   assert.throws(
     () => parseConfig({ DEVCREW_MAX_USD_PER_RUN: "abc", DATABASE_URL: "mysql://x" }),

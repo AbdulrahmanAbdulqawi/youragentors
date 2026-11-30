@@ -731,17 +731,17 @@ test("the Ask page asks about a known project only, and gets the cited lines and
   assert.equal(shop.readBranch, null);
 });
 
-test("after a scan, test boxes are built by the screen on this computer and never tried on the online screen", () => {
+test("after a scan, test boxes are built where they are on, and never tried where they are off", () => {
   let builds = 0;
   const build = () => void builds++;
-  assert.match(boxesAfterScan(false, 2, build), /being built in the background \(2\)/);
+  assert.match(boxesAfterScan(true, 2, build), /being built in the background \(2\)/);
   assert.equal(builds, 1);
-  // Online there is no Docker on purpose: nothing is built, so no box fails asking to start Docker Desktop.
-  const online = boxesAfterScan(true, 2, build);
-  assert.match(online, /Its tests were found \(2\), but they are not run on the online screen/);
-  assert.doesNotMatch(online, /Docker Desktop/);
-  assert.equal(builds, 1, "nothing is built online");
-  assert.equal(boxesAfterScan(false, 0, build), "", "no suites, no boxes");
+  // Off (the online screen without its own Docker): nothing is built, so no box fails asking to start Docker Desktop.
+  const off = boxesAfterScan(false, 2, build);
+  assert.match(off, /Its tests were found \(2\), but they are not run: test boxes are turned off on this screen/);
+  assert.doesNotMatch(off, /Docker Desktop/);
+  assert.equal(builds, 1, "nothing is built where boxes are off");
+  assert.equal(boxesAfterScan(true, 0, build), "", "no suites, no boxes");
   assert.equal(builds, 1);
 });
 

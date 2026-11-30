@@ -149,8 +149,8 @@ test("the server's sentences are known by their words, and the values in them st
     "المشروع جاهز. صناديق اختباره تُبنى في الخلفية (2)؛ وصفحة المشاريع تعرض حال كل واحد منها.",
   );
   assert.equal(
-    plain(ar.trServer("The project is ready. Its tests were found (2), but they are not run on the online screen: test boxes are built only by the screen on your computer.")),
-    "المشروع جاهز. وُجدت اختباراته (2)، لكنها لا تعمل على الشاشة عبر الإنترنت: صناديق الاختبار تبنيها الشاشة التي على جهازك فقط.",
+    plain(ar.trServer("The project is ready. Its tests were found (2), but they are not run: test boxes are turned off on this screen.")),
+    "المشروع جاهز. وُجدت اختباراته (2)، لكنها لا تعمل: صناديق الاختبار مطفأة على هذه الشاشة.",
   );
   // A sentence it does not know stays English, even when a short text with values ("{0} of {1}") would fit it.
   assert.equal(ar.trServer("Part of the code"), "Part of the code");

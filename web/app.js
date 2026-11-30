@@ -1199,11 +1199,11 @@ function boxesProgress(found) {
  * A suite's test box as a parcel (the canvas design): its state in the icon and one word, bigger for more test files.
  * The whole line, with the box's state, on hover and for screen readers.
  */
-function parcel(s, building, online) {
+function parcel(s, building, off) {
   const docker = s.services?.includes("docker");
   const b = s.box;
   const [name, word, tone, live] = docker ? ["pkg-yours", "run yourself", "muted"]
-    : online ? ["pkg-yours", "not online", "muted"]
+    : off ? ["pkg-yours", "boxes off", "muted"]
     : !b ? ["pkg-rebuild", building ? "waiting" : "no box yet", "warn"]
       : b.state === "ready" && b.outdated ? ["pkg-rebuild", "rebuild", "warn"]
         : b.state === "ready" ? ["pkg-ready", "ready", "good"]
@@ -1211,7 +1211,7 @@ function parcel(s, building, online) {
             : b.state === "building" ? ["pkg-rebuild", "cut off", "warn"]
               : ["pkg-failed", "failed", "bad"];
   const detail = docker ? tr("Not run in the box: its tests start their own containers")
-    : online ? tr("Not run on the online screen: test boxes are built only by the screen on your computer") : boxState(b, building).textContent;
+    : off ? tr("Not run: test boxes are turned off on this screen") : boxState(b, building).textContent;
   const said = `${s.text}. ${detail}`;
   const size = Math.round(44 + Math.min(1, (s.testFiles ?? 0) / 300) * 32);
   const where = s.path && s.path !== "." ? s.path.split(/[\\/]/).filter(Boolean).slice(-1)[0] : "";
@@ -1224,23 +1224,23 @@ function parcel(s, building, online) {
 
 /**
  * A project's test setup: shown, set or cleared. The command is typed by the person, never read from the project.
- * On the online screen, which has no Docker (docker-compose.coolify.yml), no box is built or run: its suites are shown
- * as not run online, never as failed boxes asking to start Docker Desktop (2026-11-30).
+ * Where test boxes are off (DEVCREW_TEST_BOXES: the online screen without its own Docker), no box is built or run: its
+ * suites are shown as not run, never as failed boxes asking to start Docker Desktop (2026-11-30).
  */
-function testsRow(p, online) {
+function testsRow(p, off) {
   const box = h("div", { class: "tests" });
   // What the last scan found (v5): plain code read the project's files; nothing was run.
   // Boxes are built one after another: while one is building, the others are waiting their turn.
-  const building = !online && boxesBuilding(p);
+  const building = !off && boxesBuilding(p);
   // A setup the person typed wins; otherwise the suites found are used, each in its box (v5, E3).
   const auto = !p.tests && (p.found?.suites.length ?? 0) > 0;
   const found = () => !p.found
     ? h("p", { class: "small muted" }, "Not looked for yet: refresh the project to find its tests.")
     : h("div", { class: "found-box" },
       building && boxesProgress(p.found.suites),
-      p.found.suites.length > 0 && h("ul", { class: "parcels", "aria-label": "Test boxes, one per suite: every change is tested in each" }, p.found.suites.map((s) => parcel(s, building, online))),
-      online && p.found.suites.length > 0 && h("p", { class: "small muted" }, "The online screen does not run tests, so changes proposed here are not tested. The screen on your computer builds a test box for each suite."),
-      !online && p.found.suites.filter((s) => s.box?.state === "failed" && s.box.detail).map((s) =>
+      p.found.suites.length > 0 && h("ul", { class: "parcels", "aria-label": "Test boxes, one per suite: every change is tested in each" }, p.found.suites.map((s) => parcel(s, building, off))),
+      off && p.found.suites.length > 0 && h("p", { class: "small muted" }, "Test boxes are turned off on this screen, so changes proposed here are not tested. They need Docker: DEVCREW_TEST_BOXES=on turns them on where the screen has it."),
+      !off && p.found.suites.filter((s) => s.box?.state === "failed" && s.box.detail).map((s) =>
         h("details", {}, h("summary", { class: "linkbtn" }, t("Why the {0} box failed (the end of its log)", s.runner)), h("pre", { class: "code" }, s.box.detail))),
       p.found.notes.length > 0 && h("ul", { class: "found" }, p.found.notes.map((n) => h("li", { class: "note" }, t("Left out: {0}", n)))));
   const show = () => fill(box,
@@ -1250,8 +1250,8 @@ function testsRow(p, online) {
     h("div", { class: "row" },
       !p.tests && !auto && h("span", { class: "small muted" }, p.found ? "No tests found: proposals for this project are not tested." : ""),
       h("div", { class: "spacer" }),
-      // A setup of one's own runs in Docker too, so online it is only offered to change or clear one already there.
-      (!online || p.tests) && h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change my test setup" : auto ? "Use my own setup instead" : "Set up tests")));
+      // A setup of one's own runs in Docker too, so with boxes off it is only offered to change or clear one already there.
+      (!off || p.tests) && h("button", { class: "linkbtn", type: "button", onclick: edit }, p.tests ? "Change my test setup" : auto ? "Use my own setup instead" : "Set up tests")));
   function edit() {
     const id = `t-${p.name}`;
     const image = h("input", { id: `${id}-image`, type: "text", spellcheck: "false", class: "mono", value: p.tests?.image ?? "", placeholder: `devcrew-test/${p.name}` });
@@ -1574,7 +1574,7 @@ async function projectsView() {
           dots > 0 && h("span", { class: "dots", "aria-hidden": "true" }, Array.from({ length: dots }, () => h("i", {})))),
         h("div", {},
           h("span", { class: "stat" }, h("strong", {}, String(suites)), h("span", {}, suites === 1 ? "test box" : "test boxes")))),
-      testsRow(p, status.online),
+      testsRow(p, status.testBoxes === false),
       h("div", { class: "row project-actions" },
         h("button", { class: `btn${p.state === "stale" ? " primary" : ""}`, type: "button", disabled: Boolean(busy) || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) },
           icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Refresh"),
@@ -1585,7 +1585,7 @@ async function projectsView() {
 
   // While boxes are building, the page draws itself again every 15 seconds so their bars move; not while the person
   // is typing a folder in, which a redraw would wipe.
-  if (!status.online && projects.some(boxesBuilding)) {
+  if (status.testBoxes !== false && projects.some(boxesBuilding)) {
     setTimeout(() => {
       if (location.hash === "#/projects" && !document.querySelector(".add-sheet:not([hidden])")) route();
     }, 15000);

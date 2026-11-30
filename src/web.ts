@@ -427,14 +427,14 @@ const SECURITY_HEADERS = {
 
 /** The request handler, and the jobs it runs. One job at a time: they share the budget and the CPU. */
 /**
- * After a scan (decision D14), the test boxes of the suites it found: on the screen on a person's own computer they are
- * built in the background (the only step with the internet on), and the Projects page shows how each one is doing. On
- * the online screen, which has no Docker on purpose (docker-compose.coolify.yml), none is tried, so none fails there
- * telling the person to start Docker Desktop (2026-11-30). Returns the sentence the scan's job ends with.
+ * After a scan (decision D14), the test boxes of the suites it found: built in the background (the only step with the
+ * internet on), and the Projects page shows how each one is doing. Where test boxes are off (DEVCREW_TEST_BOXES: the
+ * online screen without its own Docker), none is tried, so none fails telling the person to start Docker Desktop
+ * (2026-11-30). Returns the sentence the scan's job ends with.
  */
-export function boxesAfterScan(online: boolean, suites: number, build: () => void): string {
+export function boxesAfterScan(boxes: boolean, suites: number, build: () => void): string {
   if (suites === 0) return "";
-  if (online) return ` Its tests were found (${suites}), but they are not run on the online screen: test boxes are built only by the screen on your computer.`;
+  if (!boxes) return ` Its tests were found (${suites}), but they are not run: test boxes are turned off on this screen.`;
   build();
   return ` Its test boxes are being built in the background (${suites}); the Projects page shows how each one is doing.`;
 }
@@ -623,7 +623,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   function boxesInBackground(name: string, root: string, result: IndexResult): string {
     const commit = result.commit;
     if (!commit) return "";
-    return boxesAfterScan(config.web.publicUrl !== undefined, result.tests.suites.length, () => {
+    return boxesAfterScan(config.sandbox.boxes, result.tests.suites.length, () => {
       const build = deps.buildBoxes ?? buildBoxes;
       void build({ db, timeoutS: config.sandbox.buildTimeoutS }, { name, root, commit, suites: result.tests.suites }).catch((error: unknown) =>
         console.error(`test boxes for ${name} stopped: ${error instanceof Error ? error.message : String(error)}`),
@@ -950,6 +950,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         job: running() ?? null,
         // The online screen (behind a public address) uploads folders; the one on this computer reads them in place.
         online: config.web.publicUrl !== undefined,
+        // Whether this screen builds and runs test boxes (DEVCREW_TEST_BOXES); they need Docker.
+        testBoxes: config.sandbox.boxes,
         pickFolder: pickFolderHere(),
         projectsRoot: config.projects.root,
         reposDir: config.projects.reposDir,

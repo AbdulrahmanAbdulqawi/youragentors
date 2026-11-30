@@ -97,6 +97,18 @@ const schema = z.object({
     .min(256, "DEVCREW_SANDBOX_MEMORY_MB must be between 256 and 32768")
     .max(32768, "DEVCREW_SANDBOX_MEMORY_MB must be between 256 and 32768")
     .default(2048),
+  // The memory all test runs may use at once (2026-11-30). Unset: Docker's total less 3 GB. Set it where Docker reports
+  // more than it may use: the online screen's own Docker has a memory cap but reports the whole server's memory.
+  DEVCREW_SANDBOX_TOTAL_MEMORY_MB: z.coerce
+    .number({ error: "DEVCREW_SANDBOX_TOTAL_MEMORY_MB must be a number" })
+    .int("DEVCREW_SANDBOX_TOTAL_MEMORY_MB must be a whole number")
+    .min(1024, "DEVCREW_SANDBOX_TOTAL_MEMORY_MB must be between 1024 and 262144")
+    .max(262144, "DEVCREW_SANDBOX_TOTAL_MEMORY_MB must be between 1024 and 262144")
+    .optional(),
+  // Whether this screen builds and runs test boxes (2026-11-30). They need Docker: unset, they are on, except on the
+  // online screen (DEVCREW_WEB_PUBLIC_URL set), which has Docker only when its compose file gives it its own
+  // (docker-compose.coolify.yml, the docker service) and says so here.
+  DEVCREW_TEST_BOXES: z.enum(["on", "off"], { error: 'DEVCREW_TEST_BOXES must be "on" or "off"' }).optional(),
   // v5 (decision D14): the most one test box build may take (downloading its packages included).
   DEVCREW_BOX_BUILD_TIMEOUT_S: z.coerce
     .number({ error: "DEVCREW_BOX_BUILD_TIMEOUT_S must be a number" })
@@ -198,6 +210,10 @@ export interface Config {
     readonly memoryMb: number;
     /** The most one test box build may take (v5, decision D14). */
     readonly buildTimeoutS: number;
+    /** Whether this screen builds and runs test boxes: they need Docker (DEVCREW_TEST_BOXES). */
+    readonly boxes: boolean;
+    /** The memory all test runs may use at once; undefined: Docker's total less the headroom. */
+    readonly totalMemoryMb?: number;
   };
   /** Where the local screen (the serve command) listens. */
   readonly web: {
@@ -338,6 +354,8 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       cpus: e.DEVCREW_SANDBOX_CPUS,
       memoryMb: e.DEVCREW_SANDBOX_MEMORY_MB,
       buildTimeoutS: e.DEVCREW_BOX_BUILD_TIMEOUT_S,
+      boxes: (e.DEVCREW_TEST_BOXES ?? (e.DEVCREW_WEB_PUBLIC_URL === undefined ? "on" : "off")) === "on",
+      ...(e.DEVCREW_SANDBOX_TOTAL_MEMORY_MB === undefined ? {} : { totalMemoryMb: e.DEVCREW_SANDBOX_TOTAL_MEMORY_MB }),
     }),
     web: Object.freeze({
       host: e.DEVCREW_WEB_HOST,
