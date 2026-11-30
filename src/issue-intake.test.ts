@@ -38,6 +38,8 @@ test("labels are plain text only; anything else is refused before GitHub is aske
   const calls: string[] = [];
   const github: GitHubReader = {
     repositories: async () => [],
+    installedRepositories: async () => ({ installations: 0, repositories: [] }),
+    repositorySizeKb: async () => 0,
     issuesWithLabel: async (o, r, l) => (calls.push(`${o}/${r}?${l}`), [issue(), issue({ number: 13, title: "Second" })]),
     failedRuns: async () => [],
     pullRequestComments: async () => [],

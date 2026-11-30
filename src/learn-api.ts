@@ -34,6 +34,7 @@ import { lessonProposalFiles } from "./lesson-proposal.ts";
 import { branchesOf, filesAt, listProjects, projectSource, projectsIn, SourceError } from "./lesson-source.ts";
 import { copyPractice, loadPracticeBugs, PRACTICE_COPIES, type PracticeBug, removeOldCopies } from "./practice.ts";
 import { fetchPrBranch, type PrBranchOptions } from "./pr-branch.ts";
+import { ownerKey, type Who } from "./people.ts";
 import { saveProposal } from "./proposals.ts";
 import { learnerSkills, levelFrom, recordSkills, skillsFromLesson } from "./skills.ts";
 import { allowsFile, SpecError } from "./spec.ts";
@@ -45,25 +46,42 @@ export const LESSONS_DIR = path.join(".cache", "lessons");
 /** A lesson as the job store keeps it. */
 interface StoredLesson extends StoredJob {
   record: LessonRecord;
+  /** Whose lesson it is (G5): ownerKey of who started it. Lessons from before sign-in with GitHub have none: the owner's. */
+  owner?: string;
+}
+
+/**
+ * The learner a lesson and its skills are kept under (G5): a person who signed in with GitHub is their GitHub id, never
+ * a typed name, so nobody can take their skills by typing it; the owner types a name, as before (decision L1), which
+ * may not look like a person's.
+ */
+function learnerFor(who: Who, typed: unknown): string {
+  if (who.kind === "person") return ownerKey(who);
+  if (typeof typed !== "string") throw new LearnError(400, "Type your name to start a lesson.");
+  if (/^\s*github:/i.test(typed)) throw new LearnError(400, "A learner's name cannot start with github:.");
+  return typed;
 }
 
 export interface LearnDeps {
   db: Db;
   /** The settings as they are now: the Settings page may change a limit. */
   config: () => Config;
-  callModel: CallModel;
+  /** The CallModel for work done for an owner key (src/person-money.ts): a lesson spends its owner's money (D19, G6). */
+  callModelFor: (owner: string) => CallModel;
   /** Reads JSON from a request body (the screen's own reader). The request is the screen's, passed through untouched: this file uses no network itself. */
   readJson: (request: unknown) => Promise<Record<string, unknown>>;
   lessonsDir?: string;
   practiceCopies?: string;
   /** Where the Implement page keeps its proposals: a finished lesson on a project can be sent there. Defaults to proposals/. */
   proposalsDir?: string;
-  /** Where DevCrew keeps its copies of its pull requests' branches, for a lesson that starts from one; tests give their own. */
-  prBranches?: PrBranchOptions;
+  /** Where DevCrew keeps its copies of its pull requests' branches, with who's own GitHub access to fetch one (G7). */
+  prBranchesFor?: (who: Who) => Promise<PrBranchOptions | undefined>;
   /** How a lesson's implement run is made; the real pipeline unless a test gives a fake. */
   implement?: (args: ImplementArgs) => Promise<ImplementRun>;
   /** How a project lesson's plan is drafted; the real spec writer unless a test gives a fake. */
   writePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
+  /** Whether a project is who's (G5): a lesson starts only on one's own project. */
+  isMine: (who: Who, project: string) => Promise<boolean>;
 }
 
 /** The parts of a unified patch, one per file it changes, as the code panel shows them. */
@@ -108,10 +126,12 @@ export class LearnError extends Error {
   }
 }
 
+/** A lesson route (G5): like the screen's, it says whose it is, and gets who asks. */
 export interface LearnRoute {
   method: "GET" | "POST";
   pattern: RegExp;
-  run: (match: RegExpMatchArray, request: unknown, url: URL) => Promise<unknown>;
+  whose: "owner-only" | "theirs";
+  run: (match: RegExpMatchArray, request: unknown, url: URL, who: Who) => Promise<unknown>;
 }
 
 /** What the page gets for a lesson: what the learner may see, the money, and the bug's title. */
@@ -154,16 +174,18 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
 
   async function runDeps(stored: StoredLesson): Promise<LessonRunDeps> {
     const config = deps.config();
+    // Whose money the lesson's teacher, plan and crew spend: its owner's (G6).
+    const callModel = deps.callModelFor(stored.owner ?? "owner");
     return {
-      teach: { db: deps.db, config, callModel: deps.callModel },
+      teach: { db: deps.db, config, callModel },
       bugs: await practiceBugs(),
       copy: (id) => copyPractice(id, copies),
       readBase: async (root, baseCommit, file) => {
         const found = await baseFileReader(root, baseCommit)(file);
         return "text" in found ? found.text : undefined;
       },
-      implement: deps.implement ?? implementWithPipeline({ db: deps.db, config, callModel: deps.callModel }),
-      writePlan: deps.writePlan ?? specWriterForLessons({ db: deps.db, config, callModel: deps.callModel }),
+      implement: deps.implement ?? implementWithPipeline({ db: deps.db, config, callModel }),
+      writePlan: deps.writePlan ?? specWriterForLessons({ db: deps.db, config, callModel }),
       // The record the runner saves is the lesson's: kept on the stored lesson first, as the very first save of a new
       // lesson comes before startLesson has returned it.
       save: (record) => {
@@ -227,10 +249,14 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
   /** A learner's lessons, by the name they typed (decision L1). */
   const lessonsOf = (learner: string) => [...lessons.values()].map((s) => s.record.lesson).filter((l) => l.learner === learner);
 
-  async function lesson(id: string): Promise<StoredLesson> {
+  /** Whether a lesson is who's (G5). */
+  const lessonIsMine = (stored: StoredLesson, who: Who) => (stored.owner ?? "owner") === ownerKey(who);
+
+  /** One of who's lessons; another person's answers as if it did not exist (G5). */
+  async function lesson(id: string, who: Who): Promise<StoredLesson> {
     await ready;
     const stored = lessons.get(id);
-    if (!stored) throw new LearnError(404, "There is no such lesson.");
+    if (!stored || !lessonIsMine(stored, who)) throw new LearnError(404, "There is no such lesson.");
     return stored;
   }
 
@@ -252,15 +278,19 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       // The projects on the Projects page and their branches: what a lesson on your own project can start from.
       method: "GET",
       pattern: /^\/api\/learn\/projects$/,
-      run: async () => ({
-        projects: await Promise.all((await listProjects(deps.db)).map(async (p) => ({ name: p.name, branches: await branchesOf(p.root) }))),
+      whose: "theirs",
+      run: async (_match, _request, _url, who) => ({
+        projects: await Promise.all(
+          (await listProjects(deps.db)).filter((p) => p.name).map(async (p) => ((await deps.isMine(who, p.name)) ? { name: p.name, branches: await branchesOf(p.root) } : undefined)),
+        ).then((all) => all.filter((p) => p !== undefined)),
         capUsd: deps.config().budget.maxUsdPerProjectLesson,
       }),
     },
     {
       method: "GET",
       pattern: /^\/api\/learn\/bugs$/,
-      run: async () => ({
+      whose: "theirs",
+      run: async (_match, _request, _url, who) => ({
         bugs: (await practiceBugs()).map((b) => ({ id: b.id, difficulty: b.difficulty, title: b.title })),
         capUsd: deps.config().budget.maxUsdPerLesson,
       }),
@@ -269,11 +299,12 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       // A learner's lessons, newest first: what the learning page lists. The name is the one they typed (L1).
       method: "GET",
       pattern: /^\/api\/learn\/lessons$/,
-      run: async (_match, _request, url) => {
+      whose: "theirs",
+      run: async (_match, _request, url, who) => {
         await ready;
-        const learner = (url.searchParams.get("learner") ?? "").replace(/\s+/g, " ").trim();
+        const learner = who.kind === "person" ? ownerKey(who) : (url.searchParams.get("learner") ?? "").replace(/\s+/g, " ").trim();
         const list = [...lessons.values()]
-          .filter((s) => learner === "" || s.record.lesson.learner === learner)
+          .filter((s) => lessonIsMine(s, who) && (learner === "" || s.record.lesson.learner === learner))
           .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
         return { lessons: await Promise.all(list.map(async (s) => ({ id: s.id, learner: s.record.lesson.learner, state: s.record.lesson.state, startedAt: s.startedAt, bug: (await view(s)).bug }))) };
       },
@@ -281,24 +312,28 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
     {
       method: "POST",
       pattern: /^\/api\/learn\/lessons$/,
-      run: async (_match, request) => {
+      whose: "theirs",
+      run: async (_match, request, _url, who) => {
         await ready;
         const body = await deps.readJson(request);
-        const { learner, level, bugId } = body;
-        if (typeof learner !== "string") throw new LearnError(400, "Type your name to start a lesson.");
+        const { level, bugId } = body;
+        const learner = learnerFor(who, body.learner);
         if (typeof level !== "string" || !LEVELS.includes(level as Level)) throw new LearnError(400, "Pick a level: beginner or junior.");
         const id = randomBytes(6).toString("hex");
         const now = new Date().toISOString();
-        const stored = { id, state: "running", message: "draft", startedAt: now } as StoredLesson;
+        const stored = { id, state: "running", message: "draft", startedAt: now, owner: ownerKey(who) } as StoredLesson;
 
         // A lesson on the learner's own project (Mentor v2): a project on the Projects page, a branch and a task. The
         // crew drafts the plan in the background; nothing else runs before the learner's OK.
         if (body.project !== undefined) {
+          if (typeof body.project !== "string" || !(await deps.isMine(who, body.project))) {
+            throw new LearnError(404, `There is no project called "${String(body.project).slice(0, 100)}".`);
+          }
           let source;
           try {
             // A devcrew/* branch is one of DevCrew's pull requests, read from DevCrew's own copy (2026-11-28).
             source = await projectSource(projectsIn(deps.db), { project: body.project, branch: body.branch, ticket: body.ticket }, (root, branch) =>
-              fetchPrBranch(root, branch, deps.prBranches),
+              deps.prBranchesFor ? deps.prBranchesFor(who).then((options) => fetchPrBranch(root, branch, options)) : fetchPrBranch(root, branch),
             );
           } catch (error) {
             refusal(error);
@@ -334,14 +369,16 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
     {
       method: "GET",
       pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})$/,
-      run: async (match) => view(await lesson(match[1]!)),
+      whose: "theirs",
+      run: async (match, _request, _url, who) => view(await lesson(match[1]!, who)),
     },
     {
       // The learner's answers and the approval. The lesson's state decides what is allowed: a refusal is a 409.
       method: "POST",
       pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/(guess|exercise|understand|approve)$/,
-      run: async (match, request) => {
-        const stored = await lesson(match[1]!);
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const stored = await lesson(match[1]!, who);
         const body = await deps.readJson(request);
         const kind = match[2] as "guess" | "exercise" | "understand" | "approve";
         try {
@@ -359,8 +396,9 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       // The learner pressed OK on the plan, with one answer per open question: only now does the crew start.
       method: "POST",
       pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/plan-ok$/,
-      run: async (match, request) => {
-        const stored = await lesson(match[1]!);
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const stored = await lesson(match[1]!, who);
         const body = await deps.readJson(request);
         const answers = body.answers ?? [];
         if (!Array.isArray(answers) || !answers.every((a) => typeof a === "string")) throw new LearnError(400, "Send the plan's answers as a list of texts.");
@@ -377,8 +415,9 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       // The learner wants to change the task: back to draft with the task kept, or a new plan from a new task.
       method: "POST",
       pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/change-task$/,
-      run: async (match, request) => {
-        const stored = await lesson(match[1]!);
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const stored = await lesson(match[1]!, who);
         const body = await deps.readJson(request);
         if (body.ticket !== undefined && typeof body.ticket !== "string") throw new LearnError(400, "Send the new task as text.");
         try {
@@ -396,8 +435,9 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       // and nothing is pushed. A draft pull request comes only from that proposal's page, after a typed yes (open-pr).
       method: "POST",
       pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/send$/,
-      run: async (match) => {
-        const stored = await lesson(match[1]!);
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
+        const stored = await lesson(match[1]!, who);
         if (sending.has(stored.id)) throw new LearnError(409, "This lesson is being sent to the Implement page already.");
         sending.add(stored.id);
         try {
@@ -422,8 +462,9 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       // the plan allows; after it, the change by file, and (with ?file=) one changed file before and after.
       method: "GET",
       pattern: /^\/api\/learn\/lessons\/([0-9a-f]{12})\/code$/,
-      run: async (match, _request, url) => {
-        const stored = await lesson(match[1]!);
+      whose: "theirs",
+      run: async (match, _request, url, who) => {
+        const stored = await lesson(match[1]!, who);
         const { record } = stored;
         const guessed = record.lesson.guessAnswer !== undefined;
         const root = record.root ?? record.project?.source.root;
@@ -454,10 +495,12 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
       // A learner's level and kept skills, each with the lesson that proved it.
       method: "GET",
       pattern: /^\/api\/learn\/progress$/,
-      run: async (_match, _request, url) => {
+      whose: "theirs",
+      run: async (_match, _request, url, who) => {
         await ready;
-        const learner = (url.searchParams.get("learner") ?? "").replace(/\s+/g, " ").trim();
+        const learner = who.kind === "person" ? ownerKey(who) : (url.searchParams.get("learner") ?? "").replace(/\s+/g, " ").trim();
         if (learner === "") throw new LearnError(400, "Say whose progress: ?learner=<name>.");
+        if (who.kind === "owner" && /^github:/i.test(learner)) throw new LearnError(404, "There is no such learner.");
         return { learner, ...levelFrom(lessonsOf(learner)), skills: await learnerSkills(deps.db, learner) };
       },
     },

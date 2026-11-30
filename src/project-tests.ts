@@ -5,6 +5,7 @@
 
 import type { Db } from "./db.ts";
 import { type FoundSuite, suiteName } from "./detect-tests.ts";
+import { mayUseTestBoxes } from "./people.ts";
 import { BOX_RUN_SCRIPT, checkRequest, type DatabaseRequest, type PackagesMount, SandboxError } from "./sandbox.ts";
 import { currentRecipes, databaseImage, packagesVolume, suiteKey } from "./test-boxes.ts";
 import type { BaseRunCache, TestRunSummary } from "./test-run.ts";
@@ -121,6 +122,9 @@ export function suiteFolder(suite: Pick<FoundSuite, "kind" | "path">): string {
  * Empty: the project has neither, and its tests are not run.
  */
 export async function getTestSuites(db: Db, project: string): Promise<TestSuiteSetup[]> {
+  // A person's project runs no tests here unless the owner trusts them (decision D19, G-D3): none, as for a project
+  // without tests, so nothing of theirs ever reaches the test boxes.
+  if (!(await mayUseTestBoxes(db, project))) return [];
   const manual = await getProjectTests(db, project);
   if (manual) return [{ name: "your test setup", ...manual }];
   const found = await db.query("SELECT root, detected_tests FROM repos WHERE name = $1", [project]);

@@ -7,7 +7,13 @@
 .sign-in-home a { color: inherit; }
 .sign-in { width: 100%; max-width: 420px; }
 .sign-in h1 { font-size: 30px; font-weight: 600; letter-spacing: -0.02em; text-align: center; }
-.sign-in h1 + .muted { text-align: center; }
+.sign-in > .muted { text-align: center; }
 .sign-in form { display: flex; flex-direction: column; gap: 16px; }
 .sign-in .field { flex: none; }
 .sign-in .btn { width: 100%; }
+/* Sign in with GitHub (decision D19): its button first, then a line that leads to the owner's password. */
+.github-way { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.github-way .small { text-align: center; }
+.or-line { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+.or-line::before, .or-line::after { content: ""; flex: 1; border-top: 1px dashed currentColor; opacity: 0.5; }
+.sign-in .notice { margin: 8px 0 0; }

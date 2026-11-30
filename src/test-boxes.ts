@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Db, logRun } from "./db.ts";
 import { type FoundSuite, safePath } from "./detect-tests.ts";
+import { mayUseTestBoxes } from "./people.ts";
 import { gitRead } from "./repo.ts";
 import { type Spawner, spawnProgram } from "./sandbox.ts";
 
@@ -450,6 +451,11 @@ export async function buildBoxes(
 ): Promise<BoxResult[]> {
   const spawner = deps.spawner ?? spawnProgram;
   const log = deps.log ?? (() => {});
+  // Decision D19 (G-D3): a box is built only for the owner's projects and those of trusted people, whoever asks.
+  if (!(await mayUseTestBoxes(deps.db, project.name))) {
+    log(`test boxes: ${project.name} is not the owner's or a trusted person's, so no box is built`);
+    return [];
+  }
   if (building.has(project.name)) {
     log(`test boxes: ${project.name} is already building`);
     return [];

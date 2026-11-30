@@ -1713,3 +1713,31 @@ textarea:not([spellcheck="false"]) { unicode-bidi: plaintext; }
 @media (max-width: 720px) {
   [dir="rtl"] .drawer { transform: translateX(100%); box-shadow: -16px 0 40px rgba(0, 0, 0, 0.45); }
 }
+
+/* ---------------------------------------------------------------- who is signed in (decision D19) */
+/* In the bar, beside light and dark: Sign out for the owner, or a person's login that opens their account box. */
+.top .account { order: 6; position: relative; }
+.account-btn {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border: 1px solid var(--line-3); border-radius: 10px;
+  background: var(--raised); color: var(--text); font: 600 14px var(--sans); cursor: pointer;
+}
+.account-menu > summary { list-style: none; }
+.account-menu > summary::-webkit-details-marker { display: none; }
+/* Pinned to the window's top corner, so it is whole on screen wherever the button sits in a wrapping bar. */
+.account-box {
+  position: fixed; top: 72px; inset-inline-end: 16px; z-index: 40; width: min(300px, calc(100vw - 32px)); box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.account-box .btn { width: 100%; justify-content: center; }
+.account-login { font-size: 16px; font-weight: 600; margin: 0; }
+.account-box p { margin: 0; }
+@media (max-width: 720px) {
+  .top .drawer .account { order: 0; }
+  .drawer .account-btn { width: 100%; justify-content: center; }
+  .drawer .account-box { position: static; width: auto; margin-top: 8px; }
+}
+/* People on Settings: one row each, wrapping on a narrow screen. */
+.people-list { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 10px; }
+.person-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 0; border-top: 1px dashed var(--line-3); }
+.person-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; flex: 1 1 220px; }
+.people-parts { margin-top: 8px; }

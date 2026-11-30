@@ -127,6 +127,49 @@ export async function migrate(db: Db): Promise<void> {
       PRIMARY KEY (run_id, file, line)
     );
 
+    -- People who sign in with GitHub (decision D19, src/people.ts): known by their numeric GitHub id, never by their
+    -- login, which can change hands. Their two GitHub tokens are sealed (AES-256-GCM, the key in Coolify's
+    -- environment, never here), both kept or both gone; only src/people.ts reads or writes them. blocked and trusted
+    -- are the owner's marks on Settings: blocked cannot sign in, trusted gets test boxes.
+    CREATE TABLE IF NOT EXISTS people (
+      github_id            bigint PRIMARY KEY CHECK (github_id > 0),
+      login                text NOT NULL,
+      name                 text,
+      access_token_sealed  text,
+      access_expires_at    timestamptz,
+      refresh_token_sealed text,
+      refresh_expires_at   timestamptz,
+      needs_sign_in        boolean NOT NULL DEFAULT false,
+      blocked              boolean NOT NULL DEFAULT false,
+      trusted              boolean NOT NULL DEFAULT false,
+      first_signed_in_at   timestamptz NOT NULL DEFAULT now(),
+      last_signed_in_at    timestamptz NOT NULL DEFAULT now(),
+      CHECK ((access_token_sealed IS NULL) = (refresh_token_sealed IS NULL)),
+      CHECK (access_token_sealed IS NULL OR access_token_sealed LIKE 'v1.%'),
+      CHECK (refresh_token_sealed IS NULL OR refresh_token_sealed LIKE 'v1.%')
+    );
+
+    -- Whose each project name is (decision D19, G5): "owner" or "github:<id>". Kept after a project is removed, so a
+    -- later project of the same name never sees the earlier one's questions, reviews or proposals. Every name used
+    -- before is the owner's.
+    CREATE TABLE IF NOT EXISTS project_owners (
+      name  text PRIMARY KEY,
+      owner text NOT NULL CHECK (owner = 'owner' OR owner ~ '^github:[1-9][0-9]*$')
+    );
+    INSERT INTO project_owners (name, owner) SELECT name, 'owner' FROM repos ON CONFLICT (name) DO NOTHING;
+    INSERT INTO project_owners (name, owner) SELECT DISTINCT repo, 'owner' FROM runs WHERE repo IS NOT NULL ON CONFLICT (name) DO NOTHING;
+
+    -- What each model call made for a person who signed in with GitHub cost (decision D19, G6, src/person-money.ts):
+    -- their own monthly cap and the people's share of the screen's month are counted from it. The run log still has
+    -- every call too, so the screen's monthly cap counts everyone.
+    CREATE TABLE IF NOT EXISTS person_spend (
+      id       bigserial PRIMARY KEY,
+      owner    text NOT NULL CHECK (owner ~ '^github:[1-9][0-9]*$'),
+      at       timestamptz NOT NULL DEFAULT now(),
+      cost_usd numeric(12, 6) NOT NULL CHECK (cost_usd > 0)
+    );
+    CREATE INDEX IF NOT EXISTS person_spend_at ON person_spend (at);
+
     -- The learning section's skills (Mentor v1, item M9): one row per skill a learner proved in a lesson, with its
     -- proof. A skill without proof cannot be kept: the proof is required, and src/skills.ts adds none without one.
     CREATE TABLE IF NOT EXISTS learner_skills (

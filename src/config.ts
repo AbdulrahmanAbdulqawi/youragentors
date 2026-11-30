@@ -128,6 +128,18 @@ const schema = z.object({
   DEVCREW_WEB_PUBLIC_URL: optional,
   // The screen's sign-in. Required with DEVCREW_WEB_PUBLIC_URL. Never logged.
   DEVCREW_WEB_PASSWORD: optional,
+  // Sign in with GitHub (decision D19, 2026-11-30): the GitHub App other people sign in through. All four or none.
+  // The client ID is public (it goes in the address of GitHub's sign-in page); the secret and the key are never logged.
+  DEVCREW_GITHUB_APP_CLIENT_ID: optional,
+  DEVCREW_GITHUB_APP_CLIENT_SECRET: optional,
+  // The App's name in its public address, https://github.com/apps/<slug>: where a person installs it.
+  DEVCREW_GITHUB_APP_SLUG: optional,
+  // The key that locks people's GitHub tokens in Postgres: 32 random bytes in base64. Losing it only means everyone
+  // signs in with GitHub once more.
+  DEVCREW_TOKEN_KEY: optional,
+  // D19: what one person who signed in with GitHub may spend in a month. Everyone but the owner together stays under
+  // half of DEVCREW_MAX_USD_PER_MONTH (src/budget.ts).
+  DEVCREW_MAX_USD_PER_PERSON_MONTH: usd("DEVCREW_MAX_USD_PER_PERSON_MONTH", 5),
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
@@ -171,6 +183,8 @@ export interface Config {
     readonly maxUsdPerLesson: number;
     /** What one lesson on the learner's own project may spend: its plan, implement run and teacher together (N-D3). */
     readonly maxUsdPerProjectLesson: number;
+    /** What one person who signed in with GitHub may spend in a calendar month (decision D19). */
+    readonly maxUsdPerPersonMonth: number;
   };
   readonly databaseUrl: string;
   readonly embedding: {
@@ -224,6 +238,19 @@ export interface Config {
     readonly publicUrl?: string;
     /** Asked for on every request when set. Always set when publicUrl is. */
     readonly password?: string;
+  };
+  /**
+   * Sign in with GitHub (decision D19): the GitHub App other people sign in through; undefined when it is off. When on,
+   * the password is set too (the owner's way in) and the screen has an https address or is on the loopback address.
+   */
+  readonly githubApp?: {
+    /** Public: it is part of the address of GitHub's sign-in page. */
+    readonly clientId: string;
+    readonly clientSecret: string;
+    /** The App's name in https://github.com/apps/<slug>. */
+    readonly slug: string;
+    /** 32 bytes in base64: the key that locks people's tokens in Postgres. */
+    readonly tokenKey: string;
   };
   /** Undefined when tracing is not configured. */
   readonly langfuse?: {
@@ -311,6 +338,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     if (e.DEVCREW_WEB_PASSWORD !== undefined && e.DEVCREW_WEB_PASSWORD.length < 12) {
       problems.push("DEVCREW_WEB_PASSWORD must be at least 12 characters long");
     }
+    problems.push(...githubAppProblems(e));
   }
   if (!e || problems.length > 0) throw new ConfigError(problems);
 
@@ -328,6 +356,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerPlan: e.DEVCREW_MAX_USD_PER_PLAN,
       maxUsdPerLesson: e.DEVCREW_MAX_USD_PER_LESSON,
       maxUsdPerProjectLesson: e.DEVCREW_MAX_USD_PER_PROJECT_LESSON,
+      maxUsdPerPersonMonth: e.DEVCREW_MAX_USD_PER_PERSON_MONTH,
     }),
     databaseUrl: e.DATABASE_URL,
     embedding: Object.freeze({
@@ -361,6 +390,16 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       publicUrl: e.DEVCREW_WEB_PUBLIC_URL === undefined ? undefined : publicOrigin(e.DEVCREW_WEB_PUBLIC_URL),
       password: e.DEVCREW_WEB_PASSWORD,
     }),
+    ...(e.DEVCREW_GITHUB_APP_CLIENT_ID && e.DEVCREW_GITHUB_APP_CLIENT_SECRET && e.DEVCREW_GITHUB_APP_SLUG && e.DEVCREW_TOKEN_KEY
+      ? {
+          githubApp: Object.freeze({
+            clientId: e.DEVCREW_GITHUB_APP_CLIENT_ID,
+            clientSecret: e.DEVCREW_GITHUB_APP_CLIENT_SECRET,
+            slug: e.DEVCREW_GITHUB_APP_SLUG,
+            tokenKey: e.DEVCREW_TOKEN_KEY,
+          }),
+        }
+      : {}),
     langfuse:
       e.LANGFUSE_HOST && e.LANGFUSE_PUBLIC_KEY && e.LANGFUSE_SECRET_KEY
         ? Object.freeze({
@@ -375,6 +414,57 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       root: path.resolve(e.DEVCREW_PROJECTS_ROOT ?? path.dirname(process.cwd())),
     }),
   });
+}
+
+/** The names a screen listening only on this computer has. */
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
+/** The App's four values, by name: all four set, or none. */
+const GITHUB_APP_KEYS = ["DEVCREW_GITHUB_APP_CLIENT_ID", "DEVCREW_GITHUB_APP_CLIENT_SECRET", "DEVCREW_GITHUB_APP_SLUG", "DEVCREW_TOKEN_KEY"] as const;
+
+/** Whether a value is exactly 32 bytes in standard base64, as `randomBytes(32).toString("base64")` writes them. */
+function isTokenKey(value: string): boolean {
+  return /^[A-Za-z0-9+/]{43}=$/.test(value) && Buffer.from(value, "base64").toString("base64") === value;
+}
+
+/**
+ * What is wrong with the GitHub App's settings (decision D19), each in plain words; none when sign-in with GitHub is
+ * off or set up right. Never repeats a value: the secret and the key are not logged.
+ */
+function githubAppProblems(e: z.infer<typeof schema>): string[] {
+  const missing = GITHUB_APP_KEYS.filter((key) => e[key] === undefined);
+  if (missing.length === GITHUB_APP_KEYS.length) return [];
+  if (missing.length > 0) {
+    return [`Sign in with GitHub needs all of ${GITHUB_APP_KEYS.join(", ")}, or none of them. Missing: ${missing.join(", ")}`];
+  }
+  const problems: string[] = [];
+  if (e.DEVCREW_WEB_PASSWORD === undefined) {
+    problems.push("Sign in with GitHub is set up, so DEVCREW_WEB_PASSWORD must be set too: it is the owner's way in, and the only way to Settings");
+  }
+  const publicUrl = e.DEVCREW_WEB_PUBLIC_URL === undefined ? undefined : publicOrigin(e.DEVCREW_WEB_PUBLIC_URL);
+  const reachable = e.DEVCREW_WEB_PUBLIC_URL === undefined ? LOOPBACK_HOSTS.has(e.DEVCREW_WEB_HOST) : publicUrl?.startsWith("https:") === true;
+  if (!reachable) {
+    problems.push(
+      "Sign in with GitHub needs DEVCREW_WEB_PUBLIC_URL to be an https address, or, to try it on this computer, the screen on the loopback address (DEVCREW_WEB_HOST=127.0.0.1)",
+    );
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(e.DEVCREW_GITHUB_APP_CLIENT_ID!)) {
+    problems.push("DEVCREW_GITHUB_APP_CLIENT_ID must be the Client ID from the App's page on GitHub, with nothing around it");
+  }
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(e.DEVCREW_GITHUB_APP_SLUG!)) {
+    problems.push("DEVCREW_GITHUB_APP_SLUG must be the App's name as in https://github.com/apps/<slug>: lowercase letters, digits and dashes");
+  }
+  if (!isTokenKey(e.DEVCREW_TOKEN_KEY!)) {
+    problems.push(
+      `DEVCREW_TOKEN_KEY must be 32 random bytes in base64 (44 characters), made once with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`,
+    );
+  }
+  if (e.DEVCREW_MAX_USD_PER_PERSON_MONTH > e.DEVCREW_MAX_USD_PER_MONTH / 2) {
+    problems.push(
+      "DEVCREW_MAX_USD_PER_PERSON_MONTH cannot be larger than half of DEVCREW_MAX_USD_PER_MONTH: everyone but the owner shares that half (decision D19)",
+    );
+  }
+  return problems;
 }
 
 /** The origin of an http(s) address with nothing after its name (a trailing "/" is fine), or undefined. */
@@ -753,6 +843,9 @@ export function redactConfig(config: Config): unknown {
           },
     databaseUrl: config.databaseUrl.replace(/\/\/([^:/@]+):[^@]*@/, "//$1:****@"),
     web: { ...config.web, password: config.web.password ? "set (never shown)" : "not set (no sign-in)" },
+    githubApp: config.githubApp
+      ? { ...config.githubApp, clientSecret: mask(config.githubApp.clientSecret), tokenKey: "set (never shown)" }
+      : "not set up (no sign-in with GitHub)",
     langfuse: config.langfuse
       ? { ...config.langfuse, secretKey: mask(config.langfuse.secretKey) }
       : "not configured",

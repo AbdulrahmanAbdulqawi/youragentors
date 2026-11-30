@@ -156,8 +156,10 @@ test("only the listed files use the network", () => {
         "reads GitHub's REST API (decision D5): GET requests only, to the configured API host, with the GitHub token from config (decision D18); never writes to GitHub: the one write is src/open-pr.ts's",
       "src/open-pr.ts":
         "decisions D13 and D18: GitHub's REST API with DEVCREW_GITHUB_TOKEN from config, to the configured API host only: one GET of the repository to check the token before anything is pushed, and, after a person types yes and the branch is pushed, one POST that opens it as a draft pull request; and, only when the person also ticked it, joins that draft to the GitHub stack of the DevCrew pull request it is built on (decided by Abdulrahman, 2026-11-23): one GET of that one's stack and one POST that makes the stack or adds the draft on top",
+      "src/github-sign-in.ts":
+        "sign in with GitHub (decision D19): swaps a sign-in code for that person's tokens at github.com/login/oauth/access_token, asks the configured API host who signed in (GET /user), and revokes a token there (DELETE /applications/{client_id}/token); tokens only in a header or the revoke body, never a URL or a log",
       "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
-      "web/sign-in.js": "the sign-in page: one POST of the typed password to its own server's /api/sign-in (src/web.ts), nothing else",
+      "web/sign-in.js": "the sign-in page, talking only to its own server (src/web.ts): one POST of the typed password to /api/sign-in, and one GET of /auth/github/available to show the GitHub button (decision D19)",
       "scripts/make-review-fixtures.mjs":
         "makes no network call of its own: `fetch(` is only sample code inside the planted injection case",
     },
@@ -251,13 +253,79 @@ test("one GitHub token for everything, and it reaches git only as a header from 
   const calls = files.flatMap((f) => [...f.source.matchAll(/gitHubPullRequests\(\{([^}]*)\}/g)].map((m) => ({ path: f.path, args: m[1]! })));
   assert.ok(calls.length >= 2, "the screen and the command line both open pull requests through gitHubPullRequests");
   for (const call of calls) {
-    assert.match(call.args, /\btoken:\s*config\.github\.token\b/, `${call.path} must give gitHubPullRequests config.github.token`);
+    // The screen gives the token gitHubFor chose (D19, G7): the owner's DEVCREW_GITHUB_TOKEN, or a person's own.
+    if (call.path === "src/web.ts") assert.match(call.args, /\btoken\s*\}?$/, "src/web.ts gives gitHubPullRequests the token gitHubFor chose");
+    else assert.match(call.args, /\btoken:\s*config\.github\.token\b/, `${call.path} must give gitHubPullRequests config.github.token`);
   }
+  // On the screen (decision D19, G7): DEVCREW_GITHUB_TOKEN is read in one place, gitHubFor, for the owner's work only,
+  // and every GitHub client and branch fetch is made there, so a person's work can never be handed the owner's token.
+  const web = files.find((f) => f.path === "src/web.ts")!.source;
+  assert.equal([...web.matchAll(/config\.github\.token\b/g)].length, 1, "src/web.ts reads config.github.token only in gitHubFor");
+  assert.match(web, /if \(who\.kind === "owner"\) \{\s*token = config\.github\.token;/, "and only for the owner's work");
+  for (const [made, what] of [
+    [/createGitHubReader\(/g, "createGitHubReader"],
+    [/gitHubPullRequests\(/g, "gitHubPullRequests"],
+    [/deps\.github\b/g, "deps.github"],
+    [/deps\.pullRequests\b/g, "deps.pullRequests"],
+  ] as const) {
+    assert.equal([...web.matchAll(made)].length, 1, `src/web.ts uses ${what} only in gitHubFor`);
+  }
+  const fetches = [...web.matchAll(/fetchPrBranch\(([^)]*)\)/g)].map((m) => m[1]!.trim());
+  assert.ok(fetches.length >= 1, "the screen fetches DevCrew's pull request branches");
+  for (const args of fetches) assert.match(args, /,\s*gh\.prBranches$/, `src/web.ts fetches a branch only with gitHubFor's options: fetchPrBranch(${args})`);
   for (const f of files) assert.doesNotMatch(f.source, /prToken|DEVCREW_GITHUB_PR_TOKEN/, `${f.path}: there is no second GitHub token any more`);
   // The token goes to git as a header for one command, built in one place: never in a URL or a repository's settings.
   const headers = files.filter((f) => /extraheader/i.test(f.source)).map((f) => f.path);
   assert.deepEqual(headers, ["src/github.ts"], "only gitTokenOptions in src/github.ts builds git's token header");
   for (const f of files) assert.doesNotMatch(f.source, /https:\/\/[^"'`\s]*\$\{[^}]*token[^}]*\}@/i, `${f.path}: a token in a URL`);
+});
+
+test("only src/people.ts opens people's GitHub tokens, with a key no other file handles (decision D19)", () => {
+  const files = nonTestFiles();
+  checkRule(files, {
+    what: "read or write people's sealed GitHub tokens",
+    patterns: [/_token_sealed\b/],
+    allowed: {
+      "src/people.ts": "seals and opens people's GitHub tokens: the one place they are read or written",
+      "src/db.ts": "creates the people table's columns; it never reads them",
+    },
+    instead: "Use saveTokens, readTokens or forgetTokens in src/people.ts.",
+  });
+  checkRule(files, {
+    what: "handle the key that seals people's GitHub tokens",
+    patterns: [/\btokenKey\b/, /DEVCREW_TOKEN_KEY/],
+    allowed: {
+      "src/config.ts": "reads DEVCREW_TOKEN_KEY from the environment, checks it and never prints it",
+      "src/people.ts": "seals and opens people's tokens with it",
+    },
+    instead: "Pass config.githubApp to src/people.ts as it is; never read, copy or log the key anywhere else.",
+  });
+  checkRule(files, {
+    what: "decrypt anything",
+    patterns: [/createDecipher/],
+    allowed: { "src/people.ts": "opens people's sealed GitHub tokens, for the person and column each was sealed for" },
+    instead: "Open people's tokens only through readTokens in src/people.ts.",
+  });
+});
+
+test("every model call the screen makes for someone spends their money: the CallModel it was given is used in one place (decision D19, G6)", () => {
+  const web = codeFiles().find((f) => f.path === "src/web.ts")!.source;
+  const raw = [...web.matchAll(/deps\.callModel(?!For)\b/g)].length;
+  assert.equal(raw, 1, "src/web.ts uses deps.callModel only to make the money keeper (createPersonMoney); every model call asks money.callModelFor");
+  assert.match(web, /createPersonMoney\(\{ db, config: \(\) => config, callModel: deps\.callModel \}\)/);
+  const learn = codeFiles().find((f) => f.path === "src/learn-api.ts")!.source;
+  assert.doesNotMatch(learn, /deps\.callModel(?!For)\b/, "src/learn-api.ts takes callModelFor, by the lesson's owner");
+  assert.match(learn, /deps\.callModelFor\(stored\.owner \?\? "owner"\)/);
+});
+
+test("every route of the screen says whose it is, right after its address (decision D19, G5)", () => {
+  for (const file of ["src/web.ts", "src/learn-api.ts"]) {
+    const source = codeFiles().find((f) => f.path === file)!.source;
+    const routes = [...source.matchAll(/^\s+pattern: \/\^\\\/api\\\//gm)].length;
+    const said = [...source.matchAll(/^\s+pattern: \/\^\\\/api\\\/.*\/,\r?\n\s+whose: "(?:owner-only|theirs)",/gm)].length;
+    assert.ok(routes >= 10, `${file}: the routes were found`);
+    assert.equal(said, routes, `${file}: ${routes - said} route(s) do not say whose they are: add whose: "owner-only" or "theirs" after the pattern`);
+  }
 });
 
 test("only src/pr-branch.ts fetches commits from a remote, and only into DevCrew's own copy", () => {

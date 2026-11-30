@@ -1297,7 +1297,8 @@ async function fileBase64(file) {
  * The sheet for adding a project: on this computer a folder (typed, picked in Windows' own window, or chosen from the
  * projects folder); on the online screen a folder uploaded from the browser; and from GitHub either way.
  */
-function addProjectSheet(status, projects, run, error) {
+function addProjectSheet(status, projects, run, error, me) {
+  const person = me?.kind === "person";
   const added = new Map(projects.map((p) => [p.root.toLowerCase(), p.name]));
   const panel = h("div", { class: "add-panel" });
   const tabs = h("div", { class: "add-tabs", role: "tablist", "aria-label": "Where the project is" });
@@ -1306,7 +1307,9 @@ function addProjectSheet(status, projects, run, error) {
     fill(error);
     fill(panel, which === "github" ? githubPanel() : status.online ? uploadPanel() : localPanel());
   };
-  for (const [key, word] of [["here", status.online ? "From your computer" : "From this computer"], ["github", "From GitHub"]]) {
+  // A person adds projects from their GitHub only (decision G-D5): folders on the server and uploads are the owner's.
+  const ways = person ? [["github", "From GitHub"]] : [["here", status.online ? "From your computer" : "From this computer"], ["github", "From GitHub"]];
+  for (const [key, word] of ways) {
     tabs.append(h("button", { class: "add-tab", type: "button", role: "tab", "data-tab": key, onclick: () => show(key) }, word));
   }
 
@@ -1454,9 +1457,14 @@ function addProjectSheet(status, projects, run, error) {
     const branch = h("input", { id: "gh-branch", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "Its main branch" });
     const name = nameField("gh-name", "");
     const list = h("div", {}, h("p", { class: "small muted" }, "Reading GitHub…"));
-    api("/api/projects/github").then(({ repositories }) => {
+    // Where a person changes the repositories they gave the App; hidden while they have not installed it at all.
+    const pickLink = person && me.installUrl && h("a", { class: "small", href: me.installUrl, target: "_blank", rel: "noopener noreferrer" }, "Pick repositories on GitHub");
+    api("/api/projects/github").then(({ repositories, install }) => {
       const takenRoots = new Set(projects.map((p) => p.name));
-      fill(list, repositories.length === 0 ? h("p", { class: "small muted" }, "Your token can’t see any repository.") : h("ul", { class: "folders" }, repositories.map((r) => {
+      // A person who has not installed the App yet: where to install it and pick repositories (G7).
+      if (install && pickLink) pickLink.hidden = true;
+      if (install) return fill(list, h("p", { class: "small" }, "Install Your Agentors on your GitHub account, pick the repositories it may use, then come back here."), h("a", { class: "btn gold", href: install, target: "_blank", rel: "noopener noreferrer" }, "Install Your Agentors on GitHub"));
+      fill(list, repositories.length === 0 ? h("p", { class: "small muted" }, person ? "You have not given Your Agentors any repository yet." : "Your token can’t see any repository.") : h("ul", { class: "folders" }, repositories.map((r) => {
         const short = projectName(r.fullName.split("/")[1]);
         return h("li", {},
           h("span", { class: "folder-open mono" }, r.fullName),
@@ -1473,17 +1481,20 @@ function addProjectSheet(status, projects, run, error) {
       event.preventDefault();
       run(() => api("/api/projects/github", { repository: repository.value, ...(branch.value.trim() ? { branch: branch.value.trim() } : {}), ...(name.value.trim() ? { name: name.value.trim() } : {}) }));
     } },
-      h("div", { class: "field" }, h("span", { class: "label" }, "Repositories your GitHub token can read"), list),
+      h("div", { class: "field" }, h("span", { class: "label" }, person ? "Repositories you gave Your Agentors on GitHub" : "Repositories your GitHub token can read"), list,
+        pickLink),
       h("div", { class: "field" }, h("label", { for: "gh-repo" }, "Or paste a link to any repository"), repository),
       h("div", { class: "row add-go" },
         h("div", { class: "field narrow" }, h("label", { for: "gh-branch" }, "Branch"), branch),
         h("div", { class: "field narrow" }, h("label", { for: "gh-name" }, "Name on the screen"), name),
         h("button", { class: "btn primary", type: "submit" }, "Copy and read it")),
-      h("p", { class: "small muted" }, h("strong", {}, "Where it goes: "), t("the screen’s own copy in {0}. Refresh on Projects brings in new commits. Nothing is ever pushed back from this copy. Private repositories are copied with the GitHub token from Settings.", status.reposDir)));
+      person
+        ? h("p", { class: "small muted" }, h("strong", {}, "Where it goes: "), "a copy kept on the Your Agentors server, made with your own GitHub access. Refresh on Projects brings in new commits. Nothing is ever pushed back from this copy. You can have 3 projects here, each up to 300 MB.")
+        : h("p", { class: "small muted" }, h("strong", {}, "Where it goes: "), t("the screen’s own copy in {0}. Refresh on Projects brings in new commits. Nothing is ever pushed back from this copy. Private repositories are copied with the GitHub token from Settings.", status.reposDir)));
   }
 
   const sheet = h("section", { class: "sheet add-sheet", "aria-label": "Add a project" }, h("h2", { class: "title" }, "Add a project"), tabs, panel);
-  show("here");
+  show(person ? "github" : "here");
   return sheet;
 }
 
@@ -1530,9 +1541,13 @@ function removeProjectDialog(p, status) {
 }
 
 async function projectsView() {
-  const [projects, status] = await Promise.all([api("/api/projects"), api("/api/status")]);
+  const [projects, status, me] = await Promise.all([api("/api/projects"), api("/api/status"), whoAmI()]);
   const error = h("div", {});
   const busy = status.job;
+  // Someone else's job (G8): the screen is busy, without saying whose.
+  const othersBusy = !busy && status.busy === true;
+  // A person's tests run here only when the owner trusts them (decision G-D3).
+  const noTests = status.testBoxes === false || (me.kind === "person" && !me.trusted);
 
   const run = async (call) => {
     try {
@@ -1545,9 +1560,9 @@ async function projectsView() {
 
   // Adding a project (2026-11-29, the canvas "Ask, Add project, Arabic"): a sheet with two tabs, opened from beside the
   // title; open from the start when there are no projects yet.
-  const sheet = addProjectSheet(status, projects, run, error);
+  const sheet = addProjectSheet(status, projects, run, error, me);
   sheet.hidden = projects.length > 0;
-  const add = h("button", { class: "btn primary", type: "button", disabled: Boolean(busy), "aria-expanded": String(!sheet.hidden),
+  const add = h("button", { class: "btn primary", type: "button", disabled: Boolean(busy) || othersBusy, "aria-expanded": String(!sheet.hidden),
     onclick: (event) => { sheet.hidden = !sheet.hidden; event.currentTarget.setAttribute("aria-expanded", String(!sheet.hidden)); } },
     icon("ui-add", { size: 14, tone: "current", stamp: false }), "Add a project");
 
@@ -1574,9 +1589,9 @@ async function projectsView() {
           dots > 0 && h("span", { class: "dots", "aria-hidden": "true" }, Array.from({ length: dots }, () => h("i", {})))),
         h("div", {},
           h("span", { class: "stat" }, h("strong", {}, String(suites)), h("span", {}, suites === 1 ? "test box" : "test boxes")))),
-      testsRow(p, status.testBoxes === false),
+      testsRow(p, noTests),
       h("div", { class: "row project-actions" },
-        h("button", { class: `btn${p.state === "stale" ? " primary" : ""}`, type: "button", disabled: Boolean(busy) || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) },
+        h("button", { class: `btn${p.state === "stale" ? " primary" : ""}`, type: "button", disabled: Boolean(busy) || othersBusy || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) },
           icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Refresh"),
         h("a", { class: "btn dashed", href: "#/review" }, icon("station-review", { size: 14, tone: "current", stamp: false }), "Review a change"),
         h("button", { class: "btn danger-quiet", type: "button", disabled: Boolean(busy), onclick: () => removeProjectDialog(p, status) }, "Remove…")),
@@ -1585,7 +1600,7 @@ async function projectsView() {
 
   // While boxes are building, the page draws itself again every 15 seconds so their bars move; not while the person
   // is typing a folder in, which a redraw would wipe.
-  if (status.testBoxes !== false && projects.some(boxesBuilding)) {
+  if (!noTests && projects.some(boxesBuilding)) {
     setTimeout(() => {
       if (location.hash === "#/projects" && !document.querySelector(".add-sheet:not([hidden])")) route();
     }, 15000);
@@ -1597,6 +1612,8 @@ async function projectsView() {
       ["pkg-rebuild", "Refresh is free", "Refresh after big changes: a refresh only re-reads the files that changed. It costs nothing."],
     ]),
     busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, t("DevCrew is busy with {0}. See progress.", busy.project))),
+    othersBusy && h("div", { class: "notice" }, "Another job is running on this screen. Try again when it has finished."),
+    me.kind === "person" && !me.trusted && h("p", { class: "notice info" }, "Your projects’ tests are not run here: the owner of this screen has not turned test boxes on for you."),
     error,
     sheet,
     chart,
@@ -1875,6 +1892,8 @@ async function historyView() {
   // only that project's runs, measured against the same limit, with the month's whole total beside it.
   const now = new Date();
   const TONE = { reviews: "ready", changes: "pr", questions: "questions", "plans and specs": "plans", "DevCrew's own tests": "not-ready" };
+  // A person (decision D19): their own month, against their own limit; the charts by kind are the owner's.
+  if (spend.person) return personHistory(spend, reviews, now);
   const parts = spend.byKind.filter((k) => k.usd > 0);
   const whole = Math.max(status.capUsd, status.spentUsd, 0.01);
   const sep = LANG === "ar" ? "، " : ", ";
@@ -1891,7 +1910,10 @@ async function historyView() {
     stack,
     h("div", { class: "legend", "aria-hidden": "true" },
       parts.length === 0 ? h("span", {}, "nothing spent yet this month") : parts.map((k) => h("span", {}, h("i", { class: `tone-${TONE[k.kind] ?? "not-ready"}` }), `${tr(k.kind)} ${money(k.usd)}`))),
-    only && h("p", { class: "small muted" }, t("{0} spent this month across every project.", money(status.spentUsd))));
+    only && h("p", { class: "small muted" }, t("{0} spent this month across every project.", money(status.spentUsd))),
+    // Each person's part (decision D19), and the owner's: they add up to the month's total.
+    !only && spend.people?.length > 0 && h("p", { class: "small people-parts" },
+      t("You: {0}", money(spend.ownerUsd)), spend.people.map((p) => [" · ", h("bdi", { dir: "ltr" }, asIs(p.login ?? "?")), ": ", money(p.usd)])));
 
   // Spend per day over the last seven days, every kind of run, on the desk.
   const dayName = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString(LOCALE ?? "en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
@@ -1939,6 +1961,29 @@ async function historyView() {
             h("span", { class: "row-cost" }, h("span", {}, money(r.costUsd)), h("span", { class: "cost-bar", "aria-hidden": "true" }, bar)),
             ledgerStamp(tone, word, said)));
         }))))];
+}
+
+/** A person's History (decision D19): their own month against their own limit, and their reviews. */
+function personHistory(spend, reviews, now) {
+  const used = h("i", {});
+  used.style.width = `${spend.capUsd > 0 ? Math.min(100, (spend.spentUsd / spend.capUsd) * 100) : 0}%`;
+  return [h("section", { class: "page" },
+    h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "History")),
+    h("section", { class: "sheet", "aria-label": "This month" },
+      h("div", { class: "row between" },
+        h("h2", { class: "sheet-k" }, now.toLocaleString(LOCALE ?? "en-GB", { month: "long" })),
+        h("span", { class: "month-total" }, h("strong", {}, money(spend.spentUsd)), ` / ${money(spend.capUsd)}`)),
+      h("span", { class: "meter", "aria-hidden": "true" }, used),
+      h("p", { class: "small muted" }, t("Your own monthly limit. It starts again on {0}.", spend.startsAgain))),
+    reviews.length === 0
+      ? h("div", { class: "sheet" }, h("p", { class: "body" }, "No reviews yet."))
+      : h("section", { class: "sheet", "aria-label": "Reviews, newest first" },
+        h("h2", { class: "sheet-k" }, "Reviews"),
+        h("ol", { class: "latest history-list" }, reviews.map((r) => h("li", {}, h("a", { href: `#/review/${r.id}` },
+          h("span", { class: "latest-when" }, when(r.startedAt)),
+          h("span", { class: "chip" }, r.project),
+          h("span", { class: "latest-name" }, reviewName(r)),
+          h("span", { class: "row-cost" }, money(r.costUsd))))))))];
 }
 
 // ---------------------------------------------------------------- settings
@@ -2047,7 +2092,50 @@ async function settingsView() {
     status,
     h("section", { class: "sheet", "aria-label": "Limits" }, h("h2", { class: "sheet-k" }, "Limits"), list),
     house,
+    (await whoAmI()).gitHubSignIn && h("section", { class: "sheet", "aria-label": "People" }, await peopleSection()),
     h("section", { class: "sheet" }, await keysSection()))];
+}
+
+/**
+ * People who signed in with GitHub (decision D19), for the owner: when each last signed in, their month, Trusted (their
+ * projects' tests run here) and Block, which works at once. And what all of them have spent of their half of the month.
+ */
+async function peopleSection() {
+  const status = h("div", { role: "status" });
+  const body = h("div", {});
+  async function draw() {
+    const data = await api("/api/people");
+    if (data.people.length === 0) return fill(body, h("p", { class: "body muted" }, "Nobody has signed in with GitHub yet."));
+    fill(body,
+      h("p", { class: "small" }, t("People together: {0} of their {1} this month.", money(data.peopleSpentUsd), money(data.peopleShareUsd))),
+      h("ul", { class: "people-list" }, data.people.map((p) => {
+        const act = (what, done) => async () => {
+          try {
+            await api(`/api/people/${p.githubId}/${what}`, {});
+            fill(status, h("div", { class: "notice good-notice" }, done));
+            await draw();
+          } catch (error) {
+            fill(status, failure(error));
+          }
+        };
+        const trusted = h("input", { id: `trust-${p.githubId}`, type: "checkbox", checked: p.trusted, disabled: p.blocked,
+          onchange: (event) => act(event.target.checked ? "trust" : "untrust", event.target.checked ? t("{0} is trusted: their tests run here.", p.login) : t("{0} is no longer trusted.", p.login))() });
+        return h("li", { class: "person-row" },
+          h("div", { class: "person-who" },
+            h("strong", { class: "mono", dir: "ltr" }, asIs(p.login)), p.name && h("span", { class: "small muted" }, asIs(p.name)),
+            p.blocked ? h("span", { class: "tag bad-text" }, "Blocked") : !p.signedIn && h("span", { class: "tag" }, "Signed out")),
+          h("span", { class: "small muted" }, t("Last signed in {0}", when(p.lastSignedInAt))),
+          h("span", { class: "small" }, t("{0} of {1} this month", money(p.spentUsd), money(data.capUsd))),
+          h("label", { class: "small check-label", for: `trust-${p.githubId}` }, trusted, " ", "Trusted: tests run here"),
+          p.blocked
+            ? h("button", { class: "btn", type: "button", onclick: act("unblock", t("{0} can sign in again.", p.login)) }, "Unblock")
+            : h("button", { class: "btn danger-quiet", type: "button", onclick: () => confirm(t("Block {0}? They are signed out at once and cannot sign in until you unblock them.", p.login)) && act("block", t("{0} is blocked.", p.login))() }, "Block"));
+      })));
+  }
+  await draw();
+  return [h("h2", { class: "sheet-k" }, "People"),
+    h("p", { class: "small muted" }, "Anyone with a GitHub account can sign in. Each works on their own repositories, within their own monthly limit."),
+    status, body];
 }
 
 /**
@@ -3286,6 +3374,54 @@ async function showToDecide() {
 }
 let dutyTimer;
 
+// ---------------------------------------------------------------- who is signed in (decision D19)
+
+/** Who is signed in: asked once per page load (signing in or out reloads the page). */
+let meAsked;
+const whoAmI = () => (meAsked ??= api("/api/me").catch(() => ({ kind: "owner", signIn: false })));
+
+/** Signs this browser out; or, for a person, every browser and their GitHub here too. The page then shows the sign-in page. */
+async function signOut(everywhere) {
+  if (everywhere && !confirm(tr("Sign out everywhere and forget your GitHub here? Your projects and work stay. You can sign in with GitHub again later."))) return;
+  try {
+    await api(everywhere ? "/api/forget-github" : "/api/sign-out", {});
+  } finally {
+    location.reload();
+  }
+}
+
+/** A person's month in their account box, filled by refreshSpend. */
+let accountMonth;
+
+/**
+ * Who is signed in, in the header: Sign out for the owner (when the screen has a sign-in); for a person, their GitHub
+ * login, which opens their account box: their month, where to pick repositories on GitHub, Sign out, and Sign out
+ * everywhere. Settings is the owner's alone, so it is not in a person's menu.
+ */
+async function showAccount() {
+  const place = document.getElementById("account");
+  if (!place || place.dataset.drawn) return;
+  place.dataset.drawn = "1";
+  const me = await whoAmI();
+  if (me.kind === "person") for (const el of document.querySelectorAll('[data-nav="settings"], .route-sep')) el.hidden = true;
+  if (me.kind === "owner" && !me.signIn) return;
+  if (me.kind === "owner") {
+    fill(place, h("button", { class: "account-btn", type: "button", onclick: () => signOut(false) }, "Sign out"));
+  } else {
+    accountMonth = h("p", { class: "small account-month" });
+    fill(place, h("details", { class: "account-menu" },
+      h("summary", { class: "account-btn", "aria-label": t("Signed in with GitHub as {0}", me.login) }, h("bdi", { class: "mono", dir: "ltr" }, asIs(`@${me.login}`))),
+      h("div", { class: "sheet account-box" },
+        h("p", { class: "small muted" }, "Signed in with GitHub as"),
+        h("p", { class: "account-login mono", dir: "ltr" }, asIs(me.login)),
+        accountMonth,
+        me.installUrl && h("a", { class: "btn", href: me.installUrl, target: "_blank", rel: "noopener noreferrer" }, "Pick repositories on GitHub"),
+        h("button", { class: "btn", type: "button", onclick: () => signOut(false) }, "Sign out"),
+        h("button", { class: "btn danger-quiet", type: "button", onclick: () => signOut(true) }, "Sign out everywhere and forget my GitHub"))));
+  }
+  place.hidden = false;
+}
+
 async function refreshSpend() {
   const box = document.getElementById("spend-box");
   try {
@@ -3301,6 +3437,7 @@ async function refreshSpend() {
     // Set through the style object, not a style attribute: the page's policy blocks inline styles.
     document.getElementById("spend-fill").style.width = `${used}%`;
     box.hidden = false;
+    if (accountMonth) fill(accountMonth, t("This month: {0} of your {1}.", money(status.spentUsd), money(status.capUsd)));
   } catch {
     document.getElementById("spend").textContent = "";
     box.hidden = true;
@@ -3683,7 +3820,9 @@ async function learnStartView() {
   let bugId = bugs[0]?.id;
   let source = fromReview ? "project" : "practice";
   const status = h("div", { role: "status" });
-  const name = h("input", { id: "learn-name", autocomplete: "name", maxlength: "60", value: learnerName.get(), placeholder: "مثلًا: سالم" });
+  // Someone signed in with GitHub learns under their GitHub account (decision D19): their name is not typed.
+  const me = await whoAmI();
+  const name = h("input", { id: "learn-name", autocomplete: "name", maxlength: "60", value: me.kind === "person" ? me.login : learnerName.get(), placeholder: "مثلًا: سالم", disabled: me.kind === "person" });
   const sources = h("div", { class: "learn-options two" });
   const levels = h("div", { class: "learn-options" });
   const lessons = h("div", { class: "learn-options" });
@@ -4044,7 +4183,7 @@ async function route() {
   }
   if (location.hash !== here) return; // the person moved on while this loaded
   fill(view, ...ledgerLayout(content));
-  refreshSpend();
+  showAccount().then(refreshSpend);
 }
 
 // The header is written in HTML: its words in the page's language once, and the switch to the other language.
