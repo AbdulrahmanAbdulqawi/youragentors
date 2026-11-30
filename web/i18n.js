@@ -52,7 +52,7 @@ function tr(text) {
  * A value inside an Arabic sentence, kept whole: a branch, a path, an amount or an English question keeps its own
  * direction, so its "?" or "$" does not jump to the other end (Unicode's first-strong isolate, invisible).
  */
-const isolated = (value) => (LANG === "ar" ? `⁨${value}⁩` : value);
+const isolated = (value) => (LANG === "ar" ? `\u2068${value}\u2069` : value);
 
 /** A screen text with {0}, {1}… filled in. A value that is itself a screen text ("Review") is shown in Arabic too. */
 function t(text, ...values) {
@@ -490,7 +490,7 @@ arabic({
   "From this computer": "من هذا الجهاز",
   "From GitHub": "من GitHub",
   "Already added as “{0}”.": "مضاف من قبل باسم «{0}».",
-  "Not a git project: pick the folder that holds .git.": "ليس مشروع git: اختر المجلد الذي فيه ‎.git.",
+  "Not a git project: pick the folder that holds .git.": "ليس مشروع git: اختر المجلد الذي فيه \u200e.git.",
   "A git project · not added yet": "مشروع git · لم يُضف بعد",
   "Up one folder": "مجلد واحد للأعلى",
   "↑ Up": "↑ للأعلى",
@@ -596,7 +596,7 @@ arabic({
   "The folder is now on {0}.": "المجلد الآن على {0}.",
   "Refresh it on Projects": "حدّثه في المشاريع",
   "to ask about that.": "لتسأل عن ذلك.",
-  "Usually $0.05 to $0.15 · at most {0}, your limit per question · nothing in the project changes": "عادةً من $0.05 إلى $0.15 · بحد أقصى {0}، حدّك لكل سؤال · لا يتغيّر شيء في المشروع",
+  "Usually $0.05 to $0.15 · at most {0}, your limit per question · nothing in the project changes": "عادةً من \u2068$0.05\u2069 إلى \u2068$0.15\u2069 · بحد أقصى {0}، حدّك لكل سؤال · لا يتغيّر شيء في المشروع",
   "No questions yet.": "لا أسئلة بعد.",
   "Write a question first.": "اكتب سؤالًا أولًا.",
   "Looking through the project and asking…": "نبحث في المشروع ونسأل…",
@@ -641,7 +641,7 @@ arabic({
   "{0} · {1} of {2} decided": "{0} · قُرّر في {1} من {2}",
   "The last commit of {0}": "آخر commit في {0}",
   "The last {0} commits of {1}": "آخر {0} commits في {1}",
-  "Commit {0}": "commit ‏{0}",
+  "Commit {0}": "commit \u200f{0}",
   "{0}, compared with {1}": "{0}، مقارنةً بـ {1}",
   "A change": "تغيير",
 });
@@ -649,7 +649,7 @@ arabic({
 // ---------------------------------------------------------------- settings: limits, house rules, keys and tokens
 arabic({
   "Set outside DevCrew (shell or Docker), so it is locked here.": "مضبوط خارج Your Agentors (في الطرفية أو Docker)، لذا هو مقفل هنا.",
-  "Written in .env, with the same value as the default.": "مكتوب في ‎.env، بنفس القيمة الافتراضية.",
+  "Written in .env, with the same value as the default.": "مكتوب في \u200e.env، بنفس القيمة الافتراضية.",
   "Changed. The default is {0}.": "مُعدَّل. القيمة الافتراضية {0}.",
   "The default.": "القيمة الافتراضية.",
   "Reset to default": "أعِده للافتراضي",
@@ -676,20 +676,20 @@ arabic({
   "Checked first": "يُفحص أولًا",
   "The limits stop DevCrew before it spends: a review that could cost more than its limit is refused before anything is spent. Raise the limits to test more; reset them when you are done.": "الحدود توقف الفريق قبل أن يصرف: المراجعة التي قد تكلّف أكثر من حدّها تُرفض قبل صرف أي شيء. ارفع الحدود لتختبر أكثر؛ وأعِدها عندما تنتهي.",
   "On this computer": "على هذا الجهاز",
-  "The limits, keys and tokens are saved in DevCrew's .env file. The command line uses them too.": "الحدود والمفاتيح والـ tokens محفوظة في ملف ‎.env الخاص بـ Your Agentors. سطر الأوامر يستخدمها أيضًا.",
+  "The limits, keys and tokens are saved in DevCrew's .env file. The command line uses them too.": "الحدود والمفاتيح والـ tokens محفوظة في ملف \u200e.env الخاص بـ Your Agentors. سطر الأوامر يستخدمها أيضًا.",
   Limits: "الحدود",
-  "DevCrew pays for Claude with your own Claude plan now (DEVCREW_AUTH=subscription), so the Claude plan token is the one used, if set.": "الفريق يدفع لـ Claude الآن من اشتراكك في Claude ‏(DEVCREW_AUTH=subscription)، لذا يُستخدم token اشتراك Claude إن كان مضبوطًا.",
-  "DevCrew pays for Claude per token now (DEVCREW_AUTH=api_key), so the Anthropic API key is the one used.": "الفريق يدفع لـ Claude الآن حسب الاستهلاك ‏(DEVCREW_AUTH=api_key)، لذا يُستخدم مفتاح Anthropic API.",
+  "DevCrew pays for Claude with your own Claude plan now (DEVCREW_AUTH=subscription), so the Claude plan token is the one used, if set.": "الفريق يدفع لـ Claude الآن من اشتراكك في Claude \u200f(DEVCREW_AUTH=subscription)، لذا يُستخدم token اشتراك Claude إن كان مضبوطًا.",
+  "DevCrew pays for Claude per token now (DEVCREW_AUTH=api_key), so the Anthropic API key is the one used.": "الفريق يدفع لـ Claude الآن حسب الاستهلاك \u200f(DEVCREW_AUTH=api_key)، لذا يُستخدم مفتاح Anthropic API.",
   "Paste a new one to replace it": "الصق واحدًا جديدًا ليحل محله",
   "Paste it here": "الصقه هنا",
   "{0} saved. It is not shown again.": "حُفظ {0}. لن يُعرض مرة أخرى.",
   "Not set.": "غير مضبوط.",
   "Set, ending in {0}.": "مضبوط، ينتهي بـ {0}.",
   "Set: {0}": "مضبوط: {0}",
-  "{0} removed from .env.": "حُذف {0} من ‎.env.",
+  "{0} removed from .env.": "حُذف {0} من \u200e.env.",
   Remove: "احذف",
   "Keys and tokens": "المفاتيح والـ tokens",
-  "Saved in DevCrew's .env file on this computer, which git ignores; the command line uses them too. Once saved, a key is never shown again, only its last four characters. This screen has no sign-in, so it only listens on this computer.": "محفوظة في ملف ‎.env الخاص بـ Your Agentors على هذا الجهاز، وgit يتجاهله؛ وسطر الأوامر يستخدمها أيضًا. بعد الحفظ لا يُعرض المفتاح مرة أخرى، فقط آخر أربعة أحرف منه. هذه الشاشة بلا تسجيل دخول، لذا تستمع على هذا الجهاز فقط.",
+  "Saved in DevCrew's .env file on this computer, which git ignores; the command line uses them too. Once saved, a key is never shown again, only its last four characters. This screen has no sign-in, so it only listens on this computer.": "محفوظة في ملف \u200e.env الخاص بـ Your Agentors على هذا الجهاز، وgit يتجاهله؛ وسطر الأوامر يستخدمها أيضًا. بعد الحفظ لا يُعرض المفتاح مرة أخرى، فقط آخر أربعة أحرف منه. هذه الشاشة بلا تسجيل دخول، لذا تستمع على هذا الجهاز فقط.",
   // The limits and keys as the server describes them (src/config.ts).
   "Monthly limit": "الحد الشهري",
   "DevCrew stops starting reviews and questions once this month's spending reaches it.": "يتوقف الفريق عن بدء المراجعات والأسئلة عندما يبلغه مصروف هذا الشهر.",
@@ -706,9 +706,9 @@ arabic({
   "Leave out findings below": "استبعد الملاحظات تحت",
   "Findings a reviewer is less sure of than this are shown separately, as \"the reviewer was not sure\". Lower shows more, higher shows less.": "الملاحظات التي يكون المراجع أقل تأكدًا منها من هذا تُعرض منفصلة، بعنوان «المراجع لم يكن متأكدًا». الأقل يعرض أكثر، والأعلى يعرض أقل.",
   "Anthropic API key": "مفتاح Anthropic API",
-  "From console.anthropic.com, billed per token. Used when DevCrew pays per token (DEVCREW_AUTH=api_key).": "من console.anthropic.com، ويُحاسَب حسب الاستهلاك. يُستخدم عندما يدفع الفريق حسب الاستهلاك ‏(DEVCREW_AUTH=api_key).",
+  "From console.anthropic.com, billed per token. Used when DevCrew pays per token (DEVCREW_AUTH=api_key).": "من console.anthropic.com، ويُحاسَب حسب الاستهلاك. يُستخدم عندما يدفع الفريق حسب الاستهلاك \u200f(DEVCREW_AUTH=api_key).",
   "Claude plan token": "token اشتراك Claude",
-  "From `claude setup-token`. Used when DevCrew runs on your own Claude plan (DEVCREW_AUTH=subscription). Without it, this computer's Claude Code login is used.": "من الأمر claude setup-token. يُستخدم عندما يعمل الفريق على اشتراكك في Claude ‏(DEVCREW_AUTH=subscription). وبدونه يُستخدم تسجيل دخول Claude Code على هذا الجهاز.",
+  "From `claude setup-token`. Used when DevCrew runs on your own Claude plan (DEVCREW_AUTH=subscription). Without it, this computer's Claude Code login is used.": "من الأمر claude setup-token. يُستخدم عندما يعمل الفريق على اشتراكك في Claude \u200f(DEVCREW_AUTH=subscription). وبدونه يُستخدم تسجيل دخول Claude Code على هذا الجهاز.",
   "GitHub token (read-only)": "token لـ GitHub (قراءة فقط)",
   "A fine-grained token with read-only access to the repositories DevCrew reads (Issues, Pull requests and Actions: read). Needed for private repositories. DevCrew never writes to GitHub with it.": "token دقيق الصلاحيات بقراءة فقط للمستودعات التي يقرؤها الفريق (Issues وPull requests وActions: قراءة). لازم للمستودعات الخاصة. الفريق لا يكتب به على GitHub أبدًا.",
   "GitHub token for pull requests": "token لـ GitHub لفتح pull requests",
@@ -718,7 +718,7 @@ arabic({
   "Langfuse public key": "مفتاح Langfuse العام",
   "Langfuse secret key": "مفتاح Langfuse السري",
   "From your Langfuse project's settings.": "من إعدادات مشروعك في Langfuse.",
-  "DEVCREW_ANTHROPIC_API_KEY is also set in .env or the shell, and DevCrew uses it instead of this one.": "DEVCREW_ANTHROPIC_API_KEY مضبوط أيضًا في ‎.env أو الطرفية، والفريق يستخدمه بدلًا من هذا.",
+  "DEVCREW_ANTHROPIC_API_KEY is also set in .env or the shell, and DevCrew uses it instead of this one.": "DEVCREW_ANTHROPIC_API_KEY مضبوط أيضًا في \u200e.env أو الطرفية، والفريق يستخدمه بدلًا من هذا.",
   "This is the same token as the one for pull requests, so it can write to GitHub too. Make a second token with read-only access and save it here.": "هذا نفس token فتح pull requests، لذا يستطيع الكتابة على GitHub أيضًا. أنشئ token ثانيًا بقراءة فقط واحفظه هنا.",
 });
 
@@ -751,7 +751,7 @@ arabic({
   "The ticket": "التذكرة",
   "Or take a GitHub issue with the label": "أو خذ issue من GitHub عليه الوسم",
   "Or fix one of DevCrew's pull requests: its number": "أو أصلح أحد pull requests الخاصة بالفريق: رقمه",
-  "Drafting a spec is one model call that reads the project (usually $0.10 to $0.50), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project.": "كتابة مسودة المواصفة استدعاء واحد لنموذج يقرأ المشروع (عادةً من $0.10 إلى $0.50)، ضمن حدّك لكل تشغيل. وللطلب الأكبر، «قسّمه إلى خطة» يكتب حتى ست مواصفات، كل واحدة تغيير مستقل. لا يُكتب شيء في مشروعك.",
+  "Drafting a spec is one model call that reads the project (usually $0.10 to $0.50), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project.": "كتابة مسودة المواصفة استدعاء واحد لنموذج يقرأ المشروع (عادةً من \u2068$0.10\u2069 إلى \u2068$0.50\u2069)، ضمن حدّك لكل تشغيل. وللطلب الأكبر، «قسّمه إلى خطة» يكتب حتى ست مواصفات، كل واحدة تغيير مستقل. لا يُكتب شيء في مشروعك.",
   "This draft is no longer here. Draft the spec again from Implement.": "هذه المسودة لم تعد هنا. اكتب المواصفة مرة أخرى من التنفيذ.",
   "Reject a blank team member name": "ارفض اسم عضو فريق فارغًا",
   "must match": "يجب أن يطابق",

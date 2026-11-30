@@ -35,7 +35,7 @@ function load(lang: "ar" | "en"): I18n {
 
 const ar = load("ar");
 /** A text without the invisible marks that keep a value whole inside an Arabic line. */
-const plain = (text: string) => text.replace(/[⁦-⁩]/g, "");
+const plain = (text: string) => text.replace(/[\u2066-\u2069]/g, "");
 const en = load("en");
 
 // The screen's code, without the Learn pages (written in Arabic, never looked up) and without its comments.
@@ -132,7 +132,7 @@ test("an Arabic text keeps every value of its English text, and nothing else", (
 
 test("a sentence with values reads the same in English and comes out in Arabic", () => {
   assert.equal(en.t("Problem {0} of {1}", 2, 5), "Problem 2 of 5");
-  assert.equal(ar.t("Problem {0} of {1}", 2, 5), "المشكلة ⁨2⁩ من ⁨5⁩");
+  assert.equal(ar.t("Problem {0} of {1}", 2, 5), "المشكلة \u20682\u2069 من \u20685\u2069");
   // A value that is itself one of the screen's words is shown in Arabic too; a name stays as it is.
   assert.equal(plain(ar.t("{0} · {1} · started {2}", "shop", "review", "today 10:00")), "shop · مراجعة · بدأ today 10:00");
   assert.equal(ar.tr("  Review "), "  المراجعة ");
