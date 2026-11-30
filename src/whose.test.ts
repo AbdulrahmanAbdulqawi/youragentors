@@ -117,7 +117,7 @@ const db = {
       return { rowCount: found ? 1 : 0, rows: found ? [found] : [] };
     }
     if (sql.includes("WHERE a.kind = 'ask' AND a.repo = $1")) return { rows: [{ started_at: new Date(0), cost_usd: "0.01", question: `About ${params[0]}?`, outcome: "answered", answer: "Yes.", plain: null, plain_cost: null }] };
-    if (sql.includes("SUM(cost_usd)") || sql.includes("sum(cost_usd)")) return { rows: [{ spent: "0" }] };
+    if (sql.includes("AS spent FROM runs")) return { rows: [{ spent: "0" }] };
     return { rowCount: 0, rows: [] };
   },
 } as unknown as Db;
@@ -269,11 +269,22 @@ test("each list holds only one's own, and everything from before is the owner's"
     assert.equal((await send("GET", pathname, owner)).status, 200, `the owner's ${pathname}`);
   }
 
-  // The header: the screen's spend and its folders are the owner's.
+  // The header: a person sees their own month (G6); the screen's folders are the owner's.
   const status = await list("/api/status", a);
-  assert.equal(status.spentUsd, null);
+  assert.equal(status.spentUsd, 0);
+  assert.equal(status.capUsd, 5);
   assert.equal(status.projectsRoot, null);
   assert.ok((await list("/api/status", owner)).projectsRoot);
+  assert.equal((await list("/api/status", owner)).capUsd, 20, "the owner sees the screen's month");
+
+  // History's spending: a person their own month; the owner each person's part and their own, adding up to the month.
+  const mine = await list("/api/spend", a);
+  assert.deepEqual({ person: mine.person, spentUsd: mine.spentUsd, capUsd: mine.capUsd }, { person: true, spentUsd: 0, capUsd: 5 });
+  assert.match(mine.startsAgain, /^1 [A-Z][a-z]+$/);
+  const all = await list("/api/spend", owner);
+  assert.deepEqual(all.people, []);
+  assert.equal(all.ownerUsd + all.people.reduce((s: number, p: { usd: number }) => s + p.usd, 0), all.totalUsd);
+  assert.equal(all.peopleShareUsd, 10);
 });
 
 test("another person's project, job, proposal, review, question or lesson answers 404, and so do the owner's to a person", async () => {
@@ -329,7 +340,6 @@ test("the owner's own routes answer 403 to a person, and GitHub work waits for t
   const ownerOnly: [string, string, unknown?][] = [
     ["GET", "/api/settings"],
     ["POST", "/api/settings", { changes: {} }],
-    ["GET", "/api/spend"],
     ["GET", "/api/keys"],
     ["POST", "/api/keys", { key: "DEVCREW_GITHUB_TOKEN", value: null }],
     ["POST", "/api/projects", { path: repo, name: "mine" }],

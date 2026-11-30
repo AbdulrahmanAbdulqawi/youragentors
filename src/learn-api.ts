@@ -66,7 +66,8 @@ export interface LearnDeps {
   db: Db;
   /** The settings as they are now: the Settings page may change a limit. */
   config: () => Config;
-  callModel: CallModel;
+  /** The CallModel for work done for an owner key (src/person-money.ts): a lesson spends its owner's money (D19, G6). */
+  callModelFor: (owner: string) => CallModel;
   /** Reads JSON from a request body (the screen's own reader). The request is the screen's, passed through untouched: this file uses no network itself. */
   readJson: (request: unknown) => Promise<Record<string, unknown>>;
   lessonsDir?: string;
@@ -173,16 +174,18 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
 
   async function runDeps(stored: StoredLesson): Promise<LessonRunDeps> {
     const config = deps.config();
+    // Whose money the lesson's teacher, plan and crew spend: its owner's (G6).
+    const callModel = deps.callModelFor(stored.owner ?? "owner");
     return {
-      teach: { db: deps.db, config, callModel: deps.callModel },
+      teach: { db: deps.db, config, callModel },
       bugs: await practiceBugs(),
       copy: (id) => copyPractice(id, copies),
       readBase: async (root, baseCommit, file) => {
         const found = await baseFileReader(root, baseCommit)(file);
         return "text" in found ? found.text : undefined;
       },
-      implement: deps.implement ?? implementWithPipeline({ db: deps.db, config, callModel: deps.callModel }),
-      writePlan: deps.writePlan ?? specWriterForLessons({ db: deps.db, config, callModel: deps.callModel }),
+      implement: deps.implement ?? implementWithPipeline({ db: deps.db, config, callModel }),
+      writePlan: deps.writePlan ?? specWriterForLessons({ db: deps.db, config, callModel }),
       // The record the runner saves is the lesson's: kept on the stored lesson first, as the very first save of a new
       // lesson comes before startLesson has returned it.
       save: (record) => {

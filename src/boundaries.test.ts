@@ -290,6 +290,16 @@ test("only src/people.ts opens people's GitHub tokens, with a key no other file 
   });
 });
 
+test("every model call the screen makes for someone spends their money: the CallModel it was given is used in one place (decision D19, G6)", () => {
+  const web = codeFiles().find((f) => f.path === "src/web.ts")!.source;
+  const raw = [...web.matchAll(/deps\.callModel(?!For)\b/g)].length;
+  assert.equal(raw, 1, "src/web.ts uses deps.callModel only to make the money keeper (createPersonMoney); every model call asks money.callModelFor");
+  assert.match(web, /createPersonMoney\(\{ db, config: \(\) => config, callModel: deps\.callModel \}\)/);
+  const learn = codeFiles().find((f) => f.path === "src/learn-api.ts")!.source;
+  assert.doesNotMatch(learn, /deps\.callModel(?!For)\b/, "src/learn-api.ts takes callModelFor, by the lesson's owner");
+  assert.match(learn, /deps\.callModelFor\(stored\.owner \?\? "owner"\)/);
+});
+
 test("every route of the screen says whose it is, right after its address (decision D19, G5)", () => {
   for (const file of ["src/web.ts", "src/learn-api.ts"]) {
     const source = codeFiles().find((f) => f.path === file)!.source;

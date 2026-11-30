@@ -72,6 +72,7 @@ import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { createGitHubSignIn, createTokenKeeper, SignInError } from "./github-sign-in.ts";
+import { createPersonMoney, PEOPLE_SHARE, spendByPerson, startsAgain } from "./person-money.ts";
 import {
   claimProject,
   forgetTokens,
@@ -641,6 +642,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   // Replaced when the Settings page changes a limit; a job already running
   // keeps the limits it started with.
   let config = deps.config;
+  // Whose money each model call spends (decision D19, G6): the owner's as it is; a person's checked, reserved and kept
+  // around every call. This is the one place the CallModel the screen was given is used: everything below asks
+  // money.callModelFor (src/boundaries.test.ts).
+  const money = createPersonMoney({ db, config: () => config, callModel: deps.callModel });
   const jobs = new Map<string, Job>();
   // Jobs are kept on disk (src/job-store.ts), so a restart loses no draft, plan or approval. Those of earlier runs
   // come back as soon as they are read; every request that reads a job waits for that.
@@ -999,7 +1004,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         {
           db,
           config,
-          callModel: deps.callModel,
+          callModel: money.callModelFor(ownerKey(who)),
           index: { repo: name, embed: await embed() },
           tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
           repoPath: root,
@@ -1057,7 +1062,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         {
           db,
           config,
-          callModel: deps.callModel,
+          callModel: money.callModelFor(ownerKey(who)),
           index: { repo: name, embed: await embed() },
           tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
           ...watching(job),
@@ -1146,7 +1151,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         {
           db,
           config,
-          callModel: deps.callModel,
+          callModel: money.callModelFor(ownerKey(who)),
           index: { repo: view.project, embed: await embed() },
           tests: testSuites.length > 0 ? { suites: testSuites, baseCache: baseRunCache(db), run: deps.sandboxRun ?? ((request) => runInSandbox({ ...request, limits: config.sandbox })) } : undefined,
           ...watching(job),
@@ -1173,9 +1178,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       pattern: /^\/api\/status$/,
       whose: "theirs",
       run: async (_match, _request, _url, who) => ({
-        // The screen's month (G6 gives a person their own).
-        spentUsd: who.kind === "owner" ? await spentThisMonth(db) : null,
-        capUsd: who.kind === "owner" ? config.budget.maxUsdPerMonth : null,
+        // The screen's month for the owner; a person's own month for a person (G6).
+        ...(who.kind === "owner"
+          ? { spentUsd: await spentThisMonth(db), capUsd: config.budget.maxUsdPerMonth }
+          : await money.monthOf(ownerKey(who))),
         reviewCapUsd: config.budget.maxUsdPerReview,
         auth: config.auth.mode,
         model: config.model,
@@ -1203,11 +1209,28 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // This month's spending per kind and per day, from the run log, for every project or one (History's charts).
       method: "GET",
       pattern: /^\/api\/spend$/,
-      whose: "owner-only",
+      whose: "theirs",
       run: async (_match, _request, url, who) => {
+        // A person: their own month and their cap, and when it starts again (G6).
+        if (who.kind === "person") return { person: true, ...(await money.monthOf(ownerKey(who))), startsAgain: startsAgain(new Date()) };
         const project = url.searchParams.get("project") || undefined;
         if (project !== undefined && !/^[\w.-]{1,100}$/.test(project)) throw new HttpError(400, "That is not a project name.");
-        return { ...(await spendThisMonth(db, project)), project: project ?? null, capUsd: config.budget.maxUsdPerMonth };
+        // Each person's part of the month (D19): theirs and the owner's add up to the month's total.
+        const people = await spendByPerson(db);
+        const month = await spendThisMonth(db, project);
+        return {
+          ...month,
+          project: project ?? null,
+          capUsd: config.budget.maxUsdPerMonth,
+          ...(project === undefined
+            ? {
+                people: people.map((p) => ({ login: p.login, usd: p.usd })),
+                // The owner's own part: the month's total less the people's, so the parts add up to it.
+                ownerUsd: Math.max(0, month.totalUsd - people.reduce((sum, p) => sum + p.usd, 0)),
+                peopleShareUsd: config.budget.maxUsdPerMonth * PEOPLE_SHARE,
+              }
+            : {}),
+        };
       },
     },
     {
@@ -1406,13 +1429,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const known = await db.query("SELECT name FROM repos WHERE name = $1", [project]);
         if (known.rowCount === 0 || !(await isMine(who, project))) throw new HttpError(404, `There is no project called "${project}". Add it on Projects first.`);
         const lang = body.lang === "ar" ? "ar" : "en";
-        const result = await (deps.ask ?? ask)({ db, embed: await embed(), config, callModel: deps.callModel }, project, question);
+        const result = await (deps.ask ?? ask)({ db, embed: await embed(), config, callModel: money.callModelFor(ownerKey(who)) }, project, question);
         const view = askAnswerView(result);
         if (result.outcome !== "answered") return view;
         // The same answer in plain words, in the screen's language (2026-11-30), for someone who does not read code.
         // When it cannot be made, the page says why and shows the answer as it is.
         try {
-          const plain = await (deps.plain ?? plainAnswer)({ db, config, callModel: deps.callModel }, { repo: project, question, answer: result.answer, lang });
+          const plain = await (deps.plain ?? plainAnswer)({ db, config, callModel: money.callModelFor(ownerKey(who)) }, { repo: project, question, answer: result.answer, lang });
           return { ...view, plainCostUsd: plain.costUsd, ...(plain.ok ? { plain: plain.plain } : { plainWhy: plain.why }) };
         } catch (error) {
           if (error instanceof BudgetError || error instanceof ModelError) return { ...view, plainWhy: error.message };
@@ -1737,7 +1760,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         prepareReview(config, change, await spentThisMonth(db));
         return start(who, "review", name, "The three reviewers are reading the change.", async (job) => {
           await runReview(
-            { db, config, callModel: deps.callModel, tracer: deps.tracer, index: { repo: name, embed: await embed() } },
+            { db, config, callModel: money.callModelFor(ownerKey(who)), tracer: deps.tracer, index: { repo: name, embed: await embed() } },
             change,
           );
           const logged = await db.query(
@@ -1897,7 +1920,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const offer = await fixOffer(view);
         if (!offer.can) throw new HttpError(409, `This proposal cannot be fixed: ${offer.why}`);
         const prepared = await prepareFixAdvisor({ db, config }, adviceInput(view));
-        return adviseFix({ db, config, callModel: deps.callModel }, prepared, { project: view.project, proposalId: view.id });
+        return adviseFix({ db, config, callModel: money.callModelFor(ownerKey(who)) }, prepared, { project: view.project, proposalId: view.id });
       },
     },
     {
@@ -1950,7 +1973,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             prepared.boundary,
             indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
           );
-          const draft = await writeSpecDraft({ db, config, callModel: deps.callModel, tools, ...watching(job) }, ticket, prepared, { repoRoot: root, base, baseCommit, project: name });
+          const draft = await writeSpecDraft({ db, config, callModel: money.callModelFor(ownerKey(who)), tools, ...watching(job) }, ticket, prepared, { repoRoot: root, base, baseCommit, project: name });
           job.draft = { project: name, base, spec: draft.spec, notes: draft.notes, removed: draft.removed };
           job.message = "The draft is ready for you to read and edit.";
         });
@@ -1977,7 +2000,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             prepared.boundary,
             indexSearchTool(db, { repo: name, embed: await embed() }, prepared.boundary, IMPLEMENTER_TOOL_BYTES),
           );
-          const draft = await writePlanDraft({ db, config, callModel: deps.callModel, tools, ...watching(job) }, ask, prepared, { repoRoot: root, base, baseCommit, project: name });
+          const draft = await writePlanDraft({ db, config, callModel: money.callModelFor(ownerKey(who)), tools, ...watching(job) }, ask, prepared, { repoRoot: root, base, baseCommit, project: name });
           job.plan = {
             project: name,
             base,
@@ -2144,7 +2167,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     ...createLearnApi({
       db,
       config: () => config,
-      callModel: deps.callModel,
+      callModelFor: money.callModelFor,
       readJson: (request) => readJson(request as IncomingMessage),
       // A lesson starts only on one's own project (G5).
       isMine,

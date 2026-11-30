@@ -159,6 +159,17 @@ export async function migrate(db: Db): Promise<void> {
     INSERT INTO project_owners (name, owner) SELECT name, 'owner' FROM repos ON CONFLICT (name) DO NOTHING;
     INSERT INTO project_owners (name, owner) SELECT DISTINCT repo, 'owner' FROM runs WHERE repo IS NOT NULL ON CONFLICT (name) DO NOTHING;
 
+    -- What each model call made for a person who signed in with GitHub cost (decision D19, G6, src/person-money.ts):
+    -- their own monthly cap and the people's share of the screen's month are counted from it. The run log still has
+    -- every call too, so the screen's monthly cap counts everyone.
+    CREATE TABLE IF NOT EXISTS person_spend (
+      id       bigserial PRIMARY KEY,
+      owner    text NOT NULL CHECK (owner ~ '^github:[1-9][0-9]*$'),
+      at       timestamptz NOT NULL DEFAULT now(),
+      cost_usd numeric(12, 6) NOT NULL CHECK (cost_usd > 0)
+    );
+    CREATE INDEX IF NOT EXISTS person_spend_at ON person_spend (at);
+
     -- The learning section's skills (Mentor v1, item M9): one row per skill a learner proved in a lesson, with its
     -- proof. A skill without proof cannot be kept: the proof is required, and src/skills.ts adds none without one.
     CREATE TABLE IF NOT EXISTS learner_skills (

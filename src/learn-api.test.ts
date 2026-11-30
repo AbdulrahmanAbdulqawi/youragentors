@@ -49,7 +49,7 @@ test("a lesson cut off in its run by a restart carries on when the screen starts
   const api = createLearnApi({
     db,
     config: () => config,
-    callModel: teacher,
+    callModelFor: () => teacher,
     readJson: async () => ({}),
     isMine: async () => true,
     lessonsDir,
@@ -73,7 +73,7 @@ test("a lesson cut off in its run by a restart carries on when the screen starts
 });
 
 test("an unknown lesson is a 404, and lessons are listed by learner", async () => {
-  const api = createLearnApi({ db, config: () => config, callModel: teacher, readJson: async () => ({}),
+  const api = createLearnApi({ db, config: () => config, callModelFor: () => teacher, readJson: async () => ({}),
     isMine: async () => true, lessonsDir: path.join(dir, "none"), practiceCopies: path.join(dir, "p2") });
   await api.ready;
   const getLesson = api.routes.find((r) => r.method === "GET" && r.pattern.test("/api/learn/lessons/000000000000"))!;
@@ -165,7 +165,7 @@ function shopApi(options: { implement?: (args: ImplementArgs) => Promise<Impleme
   const api = createLearnApi({
     db: shopDb,
     config: () => config,
-    callModel: wholeTeacher,
+    callModelFor: () => wholeTeacher,
     readJson: async (request) => request as Record<string, unknown>,
     isMine: async () => true,
     lessonsDir: path.join(dir, `shop-lessons-${++apis}`),
