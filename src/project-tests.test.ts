@@ -49,13 +49,19 @@ test("a setup is stored with the project, read back, and cleared; an unknown pro
 });
 
 test("the suites a change is tested with (v5, E3): a person's setup wins; else every suite found, in its box when ready", async () => {
-  const state: { manual: { test_image: string; test_command: string[] } | null; found: unknown; boxes: { suite: string; image: string; state: string }[] } = {
+  const state: {
+    manual: { test_image: string; test_command: string[] } | null;
+    found: unknown;
+    boxes: { suite: string; image: string; state: string }[];
+    owner?: { owner: string; trusted: boolean | null; blocked: boolean | null };
+  } = {
     manual: null,
     found: null,
     boxes: [],
   };
   const db = {
     query: async (sql: string) => {
+      if (sql.includes("FROM project_owners")) return { rowCount: state.owner ? 1 : 0, rows: state.owner ? [state.owner] : [] };
       if (sql.startsWith("SELECT test_image")) return { rowCount: 1, rows: [state.manual ?? { test_image: null, test_command: null }] };
       if (sql.startsWith("SELECT root, detected_tests")) return { rowCount: 1, rows: [{ root: "/not/read", detected_tests: state.found }] };
       if (sql.includes("FROM test_boxes")) return { rowCount: state.boxes.length, rows: state.boxes };
@@ -94,6 +100,19 @@ test("the suites a change is tested with (v5, E3): a person's setup wins; else e
 
   state.manual = { test_image: "devcrew-test/shop", test_command: ["node", "--test"] };
   assert.deepEqual(await getTestSuites(db, "shop"), [{ name: "your test setup", image: "devcrew-test/shop", command: ["node", "--test"] }], "a person's setup wins");
+
+  // Decision D19 (G-D3): a project of someone who signed in with GitHub runs no tests here unless the owner trusts them.
+  const setup = [{ name: "your test setup", image: "devcrew-test/shop", command: ["node", "--test"] }];
+  state.owner = { owner: "owner", trusted: null, blocked: null };
+  assert.deepEqual(await getTestSuites(db, "shop"), setup, "claimed by the owner");
+  state.owner = { owner: "github:5001", trusted: false, blocked: false };
+  assert.deepEqual(await getTestSuites(db, "shop"), [], "a person not trusted: no tests");
+  state.owner = { owner: "github:5001", trusted: null, blocked: null };
+  assert.deepEqual(await getTestSuites(db, "shop"), [], "a person who is not in people: no tests");
+  state.owner = { owner: "github:5001", trusted: true, blocked: false };
+  assert.deepEqual(await getTestSuites(db, "shop"), setup, "a trusted person");
+  state.owner = { owner: "github:5001", trusted: true, blocked: true };
+  assert.deepEqual(await getTestSuites(db, "shop"), [], "trusted but blocked: no tests");
 });
 
 test("a ready box built from an older DevCrew recipe is not used: the change is not called tested by an out-of-date box", async () => {
@@ -120,6 +139,7 @@ test("a ready box built from an older DevCrew recipe is not used: the change is 
     ];
     const db = {
       query: async (sql: string) => {
+        if (sql.includes("FROM project_owners")) return { rowCount: 0, rows: [] };
         if (sql.startsWith("SELECT test_image")) return { rowCount: 1, rows: [{ test_image: null, test_command: null }] };
         if (sql.startsWith("SELECT root, detected_tests")) return { rowCount: 1, rows: [{ root, detected_tests: { suites } }] };
         if (sql.includes("FROM test_boxes")) return { rowCount: boxes.length, rows: boxes };
@@ -141,6 +161,7 @@ test("a suite whose tests start their own containers is listed as unable to run,
   ];
   const db = {
     query: async (sql: string) => {
+      if (sql.includes("FROM project_owners")) return { rowCount: 0, rows: [] };
       if (sql.startsWith("SELECT test_image")) return { rowCount: 1, rows: [{ test_image: null, test_command: null }] };
       if (sql.startsWith("SELECT root, detected_tests")) return { rowCount: 1, rows: [{ root: "/not/read", detected_tests: { suites } }] };
       if (sql.includes("FROM test_boxes")) return { rowCount: 1, rows: [{ suite: "dotnet-api.tests", image: "devcrew-test/x:1", state: "ready", commit_sha: null, recipe_hash: null }] };

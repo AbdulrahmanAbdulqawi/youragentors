@@ -72,7 +72,34 @@ import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { createGitHubSignIn, createTokenKeeper, SignInError } from "./github-sign-in.ts";
-import { forgetTokens, isBlocked, saveTokens, setBlocked } from "./people.ts";
+import {
+  claimProject,
+  forgetTokens,
+  isBlocked,
+  mayUseTestBoxes,
+  OWNER,
+  ownerKey,
+  ownerOfProject,
+  ProjectTaken,
+  projectOwners,
+  saveTokens,
+  setBlocked,
+  type Who,
+} from "./people.ts";
+
+/**
+ * A route of the screen's API (G5): whose it is, said on every route. "owner-only": the owner's alone (Settings, keys,
+ * limits, folders on the server, uploads, People); a person gets 403. "theirs": anyone signed in, on their own things
+ * only; another person's thing answers 404. `gitHub`: it does GitHub work with DEVCREW_GITHUB_TOKEN, so it stays closed
+ * to people until their own token is wired in (G7).
+ */
+export interface Route {
+  method: "GET" | "POST";
+  pattern: RegExp;
+  whose: "owner-only" | "theirs";
+  gitHub?: true;
+  run: (match: RegExpMatchArray, request: IncomingMessage, url: URL, who: Who) => Promise<unknown>;
+}
 import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
 import { fetchPrBranch, PrBranchError, type PrBranchOptions, repoForBase, sameTree, stackProposals } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
@@ -199,12 +226,8 @@ export function sessionToken(cookieHeader: string | undefined): string | undefin
   return cookieValue(cookieHeader, SESSION_COOKIE);
 }
 
-/**
- * Who a session belongs to (decision D19): the owner, who signed in with the password (or the local screen, which has
- * none), or a person, who signed in with GitHub and is known by their numeric GitHub id.
- */
-export type Who = { readonly kind: "owner" } | { readonly kind: "person"; readonly githubId: number; readonly login: string };
-const OWNER: Who = Object.freeze({ kind: "owner" });
+/** For a person, GitHub work that would use DEVCREW_GITHUB_TOKEN: closed until their own token is wired in (G7). */
+const NOT_YET_GITHUB = "This needs your own GitHub access, which is not ready on this screen yet.";
 
 /**
  * The cookie that holds a started sign-in with GitHub's `state` for its 10 minutes (decision D19). SameSite=Lax, not
@@ -300,6 +323,8 @@ interface Job {
   id: string;
   kind: "review" | "refresh" | "pr" | "spec" | "implement" | "plan" | "plan-run";
   project: string;
+  /** Whose job it is (G5): ownerKey of who started it. Jobs from before sign-in with GitHub have none: the owner's. */
+  owner?: string;
   state: "running" | "done" | "failed";
   /** One line for the person: what is happening, or what went wrong. */
   message: string;
@@ -623,6 +648,17 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   const loaded = loadJobs<Job>(jobsDir).then((list) => {
     for (const job of list) if (!jobs.has(job.id)) jobs.set(job.id, job);
   });
+  // The project names of proposals and jobs from before sign-in with GitHub are the owner's (G5): claimed for the owner
+  // once, so no person can take one and see what was made under it. A failure is said in the log.
+  const oldNamesClaimed = loaded
+    .then(async () => {
+      const names = new Set([...jobs.values()].filter((job) => job.owner === undefined).map((job) => job.project));
+      for (const p of await listProposals(proposalsDir).catch(() => [])) names.add(p.project);
+      if (names.size > 0) {
+        await db.query("INSERT INTO project_owners (name, owner) SELECT unnest($1::text[]), 'owner' ON CONFLICT (name) DO NOTHING", [[...names]]);
+      }
+    })
+    .catch((error: unknown) => console.error(`[web] Could not keep the older project names as the owner's: ${(error as Error).message}`));
   /** Writes a job's state to disk. A failure is said in the server's log; the job itself goes on. */
   const persist = (job: Job) =>
     saveJob(jobsDir, job).catch((error: unknown) => console.error(`Could not keep job ${job.id} on disk: ${(error as Error).message}`));
@@ -682,21 +718,34 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   /** Windows' folder window opens on the computer the screen runs on: only for the local screen on Windows, or a test's fake. */
   const pickFolderHere = (): boolean => config.web.publicUrl === undefined && (deps.pickFolder !== undefined || process.platform === "win32");
 
+  /** Whether a job is `who`'s (G5). */
+  const jobIsMine = (job: Job, who: Who) => (job.owner ?? "owner") === ownerKey(who);
+
+  /**
+   * Refuses while another job runs: one at a time on the screen (decision G-D4). Someone else's job is never named
+   * (G5, G8): its kind and project are said only to the one whose it is.
+   */
+  function refuseWhileBusy(who: Who): void {
+    const busy = running();
+    if (!busy) return;
+    if (jobIsMine(busy, who)) throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
+    throw new HttpError(409, "Another job is running on this screen. Try again when it has finished.");
+  }
+
   function start(
+    who: Who,
     kind: Job["kind"],
     project: string,
     message: string,
     work: (job: Job) => Promise<void>,
     options: { tests?: boolean; request?: Job["request"]; carriedFrom?: string } = {},
   ): Job {
-    const busy = running();
-    if (busy) {
-      throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
-    }
+    refuseWhileBusy(who);
     const job: Job = {
       id: randomBytes(6).toString("hex"),
       kind,
       project,
+      owner: ownerKey(who),
       state: "running",
       message,
       startedAt: new Date().toISOString(),
@@ -751,11 +800,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     if (m && meter) meter.count = { done: Number(m[1]), total: Number(m[2]), unit: "pieces" };
   };
 
-  /** Decision D14: after a scan, the test boxes of the suites it found (boxesAfterScan). Returns the job's last words. */
-  function boxesInBackground(name: string, root: string, result: IndexResult): string {
+  /**
+   * Decision D14: after a scan, the test boxes of the suites it found (boxesAfterScan), only where this screen has test
+   * boxes and the project may use them (D19, G-D3: the owner's, and trusted people's). Returns the job's last words.
+   */
+  async function boxesInBackground(name: string, root: string, result: IndexResult): Promise<string> {
     const commit = result.commit;
     if (!commit) return "";
-    return boxesAfterScan(config.sandbox.boxes, result.tests.suites.length, () => {
+    return boxesAfterScan(config.sandbox.boxes && (await mayUseTestBoxes(db, name)), result.tests.suites.length, () => {
       const build = deps.buildBoxes ?? buildBoxes;
       void build({ db, timeoutS: config.sandbox.buildTimeoutS }, { name, root, commit, suites: result.tests.suites }).catch((error: unknown) =>
         console.error(`test boxes for ${name} stopped: ${error instanceof Error ? error.message : String(error)}`),
@@ -763,23 +815,71 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     });
   }
 
-  async function project(name: string): Promise<{ name: string; root: string }> {
+  /** Whether a project name is `who`'s (G5): another person's project, or a name they never had, is not. */
+  async function isMine(who: Who, name: string): Promise<boolean> {
+    return ownerOfProject(await projectOwners(db), name) === ownerKey(who);
+  }
+
+  /** One of `who`'s projects; another person's answers as if it did not exist (G5). */
+  async function project(name: string, who: Who): Promise<{ name: string; root: string }> {
     const found = await db.query("SELECT name, root FROM repos WHERE name = $1", [name]);
-    if (found.rowCount === 0) throw new HttpError(404, `There is no project called "${name}".`);
+    if (found.rowCount === 0 || !(await isMine(who, name))) throw new HttpError(404, `There is no project called "${name}".`);
     return found.rows[0];
   }
 
-  /** The repository to read at `base`: the project's folder, or DevCrew's copy when the base is a devcrew/* branch (item 4.3). */
-  const readAt = (root: string, base: string): Promise<string> => repoForBase(root, base, prBranches);
+  /**
+   * The repository to read at `base`: the project's folder, or DevCrew's copy when the base is a devcrew/* branch (item
+   * 4.3). Fetching such a branch uses DEVCREW_GITHUB_TOKEN, so for a person it waits for their own token (G7).
+   */
+  const readAt = (root: string, base: string, who: Who): Promise<string> => {
+    if (who.kind === "person" && base.startsWith("devcrew/")) throw new HttpError(403, NOT_YET_GITHUB);
+    return repoForBase(root, base, prBranches);
+  };
 
-  async function reviewRow(id: string): Promise<ReviewRow> {
+  /** A review of one of `who`'s projects; another person's answers as if it did not exist (G5). */
+  async function reviewRow(id: string, who: Who): Promise<ReviewRow> {
     if (!/^\d{1,15}$/.test(id)) throw new HttpError(404, "There is no such review.");
     const found = await db.query(
       "SELECT id, repo, started_at, duration_ms, cost_usd, ok, detail FROM runs WHERE id = $1 AND kind = 'review'",
       [id],
     );
-    if (found.rowCount === 0) throw new HttpError(404, "There is no such review.");
+    if (found.rowCount === 0 || !(await isMine(who, String(found.rows[0].repo ?? "")))) throw new HttpError(404, "There is no such review.");
     return found.rows[0];
+  }
+
+  /** A proposal of one of `who`'s projects; another person's answers as if it did not exist (G5). */
+  async function ownProposal(id: string, who: Who): Promise<ProposalView> {
+    const view = await readProposal(proposalsDir, id);
+    if (!(await isMine(who, view.project))) throw new ProposalNotFound(id);
+    return view;
+  }
+
+  /** The proposals of `who`'s projects (G5). */
+  async function ownProposals(who: Who): ReturnType<typeof listProposals> {
+    const owners = await projectOwners(db);
+    return (await listProposals(proposalsDir)).filter((p) => ownerOfProject(owners, p.project) === ownerKey(who));
+  }
+
+  /** One of `who`'s jobs; another person's answers as if it did not exist (G5). */
+  async function ownJob(id: string, who: Who): Promise<Job> {
+    await loaded;
+    const job = jobs.get(id);
+    if (!job || !jobIsMine(job, who)) throw new HttpError(404, "There is no such job.");
+    return job;
+  }
+
+  /**
+   * Claims a new project's name for `who` (G5): refused when the name is someone else's. The names in proposals and
+   * jobs from before sign-in with GitHub are claimed for the owner first.
+   */
+  async function claim(name: string, who: Who): Promise<void> {
+    await oldNamesClaimed;
+    try {
+      await claimProject(db, name, who);
+    } catch (error) {
+      if (error instanceof ProjectTaken) throw new HttpError(409, error.message);
+      throw error;
+    }
   }
 
   async function decisionsFor(ids: number[]): Promise<Map<number, Record<string, Choice>>> {
@@ -802,10 +902,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
    * Runs the specs the person approved, two at a time under DEVCREW_MAX_USD_PER_PLAN; each writes its own proposal.
    * `from`: a cut-off plan run to carry on (2026-11-22).
    */
-  async function startPlanRun(body: Record<string, unknown>, from?: Job): Promise<Job> {
-    const { name, root: projectRoot } = await project(text(body, "project"));
+  async function startPlanRun(who: Who, body: Record<string, unknown>, from?: Job): Promise<Job> {
+    const { name, root: projectRoot } = await project(text(body, "project"), who);
     const base = ref(body, "base");
-    const root = await readAt(projectRoot, base);
+    const root = await readAt(projectRoot, base, who);
     const baseCommit = await resolveCommit(root, base);
     if (!Array.isArray(body.specs) || body.specs.length === 0 || body.specs.length > MAX_PLAN_SPECS) {
       throw new HttpError(400, `Send between 1 and ${MAX_PLAN_SPECS} approved specs.`);
@@ -825,7 +925,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     const earlier = new Map<string, EarlierProposal>();
     const earlierMissing = new Map<string, string>();
     await loaded;
-    const planJob = typeof body.plan === "string" && /^[0-9a-f]{12}$/.test(body.plan) ? jobs.get(body.plan) : undefined;
+    const planFound = typeof body.plan === "string" && /^[0-9a-f]{12}$/.test(body.plan) ? jobs.get(body.plan) : undefined;
+    // Only one's own plan is built on (G5).
+    const planJob = planFound && jobIsMine(planFound, who) ? planFound : undefined;
     if (planJob?.kind === "plan" && planJob.plan) {
       const plan = planJob.plan;
       const inRun = new Set(items.map((item) => item.name));
@@ -885,7 +987,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     }
     const left = items.filter((item) => !done.some((d) => d.name === item.name));
     const request = { route: "plans/run" as const, body };
-    return start("plan-run", name, left.length === 1 ? "Implementing 1 approved spec, two at a time." : `Implementing ${left.length} approved specs, two at a time.`, async (job) => {
+    return start(who, "plan-run", name, left.length === 1 ? "Implementing 1 approved spec, two at a time." : `Implementing ${left.length} approved specs, two at a time.`, async (job) => {
       job.results = [...done];
       // Done specs stay done for a run that carries this one on.
       for (const d of done) await writeCheckpoint(db, savedKey(job.id, d.name), { proposalId: d.proposalId, status: d.status, headline: d.headline, costUsd: d.costUsd });
@@ -947,10 +1049,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   }
 
   /** Runs the implementer on the approved spec; the proposal is written to proposals/, never applied. `from` as above. */
-  async function startImplement(body: Record<string, unknown>, from?: Job): Promise<Job> {
-    const { spec, name, planned } = await implementPlan(body);
+  async function startImplement(who: Who, body: Record<string, unknown>, from?: Job): Promise<Job> {
+    const { spec, name, planned } = await implementPlan(who, body);
     const testSuites = await getTestSuites(db, name);
-    return start("implement", name, "The implementer is writing the change; then the checks and the reviewers run.", async (job) => {
+    return start(who, "implement", name, "The implementer is writing the change; then the checks and the reviewers run.", async (job) => {
       const outcome = await runImplement(
         {
           db,
@@ -1022,12 +1124,12 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
    * and the person's note, under the usual caps; the result is a new proposal that says which one it fixes. `from` as
    * above, for a fix run that was cut off.
    */
-  async function startFix(body: Record<string, unknown>, from?: Job): Promise<Job> {
+  async function startFix(who: Who, body: Record<string, unknown>, from?: Job): Promise<Job> {
     const id = text(body, "proposal");
     if (body.note !== undefined && typeof body.note !== "string") throw new HttpError(400, "The note must be text.");
     const note = typeof body.note === "string" ? body.note.trim() : "";
     if (note.length > FIX_NOTE_CHARS) throw new HttpError(400, `Keep the note under ${FIX_NOTE_CHARS} characters.`);
-    const view = await readProposal(proposalsDir, id);
+    const view = await ownProposal(id, who);
     const offer = await fixOffer(view);
     if (!offer.can) throw new HttpError(409, `This proposal cannot be fixed: ${offer.why}`);
     // Set when the fix first starts, so a cut-off fix carried on stops where the first meant to.
@@ -1038,7 +1140,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     const more = lastRound - offer.round;
     // A cut-off fix run carries on from its own steps when it saved any; else it starts from the finished run's.
     const fresh = !from || (await checkpointInfo(db, checkpointKey(from.id))) === undefined;
-    return start("implement", view.project, more === 1 ? `Fixing ${view.title || "the proposal"} from its saved work: up to 1 more round.` : `Fixing ${view.title || "the proposal"} from its saved work: up to ${more} more rounds.`, async (job) => {
+    return start(who, "implement", view.project, more === 1 ? `Fixing ${view.title || "the proposal"} from its saved work: up to 1 more round.` : `Fixing ${view.title || "the proposal"} from its saved work: up to ${more} more rounds.`, async (job) => {
       job.fixes = id;
       const outcome = await runImplement(
         {
@@ -1065,28 +1167,28 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     }, { tests: testSuites.length > 0, request: { route: "fix", body: { proposal: id, note, lastRound } }, ...(from ? { carriedFrom: from.id } : {}) });
   }
 
-  const routes: Array<{
-    method: "GET" | "POST";
-    pattern: RegExp;
-    run: (match: RegExpMatchArray, request: IncomingMessage, url: URL) => Promise<unknown>;
-  }> = [
+  const routes: Route[] = [
     {
       method: "GET",
       pattern: /^\/api\/status$/,
-      run: async () => ({
-        spentUsd: await spentThisMonth(db),
-        capUsd: config.budget.maxUsdPerMonth,
+      whose: "theirs",
+      run: async (_match, _request, _url, who) => ({
+        // The screen's month (G6 gives a person their own).
+        spentUsd: who.kind === "owner" ? await spentThisMonth(db) : null,
+        capUsd: who.kind === "owner" ? config.budget.maxUsdPerMonth : null,
         reviewCapUsd: config.budget.maxUsdPerReview,
         auth: config.auth.mode,
         model: config.model,
-        job: running() ?? null,
+        // Only one's own running job (G5): another person's is not named.
+        job: ((job) => (job && jobIsMine(job, who) ? job : null))(running()),
         // The online screen (behind a public address) uploads folders; the one on this computer reads them in place.
         online: config.web.publicUrl !== undefined,
         // Whether this screen builds and runs test boxes (DEVCREW_TEST_BOXES); they need Docker.
         testBoxes: config.sandbox.boxes,
         pickFolder: pickFolderHere(),
-        projectsRoot: config.projects.root,
-        reposDir: config.projects.reposDir,
+        // The server's folders: the owner's to pick from.
+        projectsRoot: who.kind === "owner" ? config.projects.root : null,
+        reposDir: who.kind === "owner" ? config.projects.reposDir : null,
         uploadMaxBytes: UPLOAD_MAX_BYTES,
         uploadFileMaxBytes: UPLOAD_FILE_MAX_BYTES,
       }),
@@ -1094,13 +1196,15 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/settings$/,
-      run: async () => ({ settings: adjustableSettings(envFile), spentUsd: await spentThisMonth(db) }),
+      whose: "owner-only",
+      run: async (_match, _request, _url, who) => ({ settings: adjustableSettings(envFile), spentUsd: await spentThisMonth(db) }),
     },
     {
       // This month's spending per kind and per day, from the run log, for every project or one (History's charts).
       method: "GET",
       pattern: /^\/api\/spend$/,
-      run: async (_match, _request, url) => {
+      whose: "owner-only",
+      run: async (_match, _request, url, who) => {
         const project = url.searchParams.get("project") || undefined;
         if (project !== undefined && !/^[\w.-]{1,100}$/.test(project)) throw new HttpError(400, "That is not a project name.");
         return { ...(await spendThisMonth(db, project)), project: project ?? null, capUsd: config.budget.maxUsdPerMonth };
@@ -1109,7 +1213,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "POST",
       pattern: /^\/api\/settings$/,
-      run: async (_match, request) => {
+      whose: "owner-only",
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
         if (running()) throw new HttpError(409, "Wait until the current job has finished before changing limits.");
         const changes = body.changes;
@@ -1125,13 +1230,15 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Which keys and tokens are set, and where from: never a value, only a secret's last four characters.
       method: "GET",
       pattern: /^\/api\/keys$/,
-      run: async () => keySettings(envFile),
+      whose: "owner-only",
+      run: async (_match, _request, _url, who) => keySettings(envFile),
     },
     {
       // Sets or removes one key in .env, only from this page. Write-only: the answer never holds the value.
       method: "POST",
       pattern: /^\/api\/keys$/,
-      run: async (_match, request) => {
+      whose: "owner-only",
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
         if (running()) throw new HttpError(409, "Wait until the current job has finished before changing keys.");
         const keys = updateKey(envFile, body.key, body.value);
@@ -1142,22 +1249,24 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/jobs\/([0-9a-f]{12})$/,
-      run: async (match) => {
-        await loaded;
-        const job = jobs.get(match[1]!);
-        if (!job) throw new HttpError(404, "There is no such job.");
-        return jobView(job);
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
+        return jobView(await ownJob(match[1]!, who));
       },
     },
     {
       method: "GET",
       pattern: /^\/api\/projects$/,
-      run: async () => {
-        const found = await db.query(
+      whose: "theirs",
+      run: async (_match, _request, _url, who) => {
+        const owners = await projectOwners(db);
+        const all = await db.query(
           `SELECT r.name, r.root, r.commit_sha, r.file_count, r.indexed_at, r.test_image, r.test_command, r.detected_tests,
                   (SELECT count(*) FROM runs WHERE kind = 'review' AND repo = r.name) AS reviews
              FROM repos r ORDER BY r.name`,
         );
+        // Only one's own projects (G5).
+        const found = { rows: all.rows.filter((row: { name: string }) => ownerOfProject(owners, row.name) === ownerKey(who)) };
         // Each suite's test box (decision D14), by project and suite key.
         const boxRows = await db.query("SELECT repo, suite, image, state, detail, duration_ms, updated_at, commit_sha, recipe_hash FROM test_boxes");
         // What a box build usually takes, from the builds in the run log (reused boxes, which take no time, left out):
@@ -1261,7 +1370,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "POST",
       pattern: /^\/api\/projects$/,
-      run: async (_match, request) => {
+      whose: "owner-only",
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
         const root = path.resolve(text(body, "path"));
         const name = (typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : path.basename(root)).toLowerCase();
@@ -1273,7 +1383,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         } catch {
           throw new HttpError(400, `${root} is not a git repository on this computer.`);
         }
-        return start("refresh", name, "Reading the project for the first time. This can take several minutes.", async (job) => {
+        await claim(name, who);
+        return start(who, "refresh", name, "Reading the project for the first time. This can take several minutes.", async (job) => {
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
           job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
         });
@@ -1285,14 +1396,15 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // finds nothing that matches, "I don't know" with no model call. Logged as a run of kind "ask".
       method: "POST",
       pattern: /^\/api\/ask$/,
-      run: async (_match, request) => {
+      whose: "theirs",
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
         const project = text(body, "project");
         const question = typeof body.question === "string" ? body.question.trim() : "";
         if (question === "") throw new HttpError(400, "Write a question first.");
         if (question.length > ASK_QUESTION_MAX) throw new HttpError(400, `A question can be at most ${ASK_QUESTION_MAX} characters.`);
         const known = await db.query("SELECT name FROM repos WHERE name = $1", [project]);
-        if (known.rowCount === 0) throw new HttpError(404, `There is no project called "${project}". Add it on Projects first.`);
+        if (known.rowCount === 0 || !(await isMine(who, project))) throw new HttpError(404, `There is no project called "${project}". Add it on Projects first.`);
         const lang = body.lang === "ar" ? "ar" : "en";
         const result = await (deps.ask ?? ask)({ db, embed: await embed(), config, callModel: deps.callModel }, project, question);
         const view = askAnswerView(result);
@@ -1312,9 +1424,11 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // A project's last ten questions on the Ask page, from the run log, and the most one question may cost.
       method: "GET",
       pattern: /^\/api\/ask$/,
-      run: async (_match, _request, url) => {
+      whose: "theirs",
+      run: async (_match, _request, url, who) => {
         const project = url.searchParams.get("project") ?? "";
         if (!/^[\w.-]{1,100}$/.test(project)) throw new HttpError(400, "That is not a project name.");
+        if (!(await isMine(who, project))) throw new HttpError(404, `There is no project called "${project}".`);
         // Each question with its plain version, when one was made: the first that passed after it, for the same question.
         const found = await db.query(
           `SELECT a.started_at, a.cost_usd, a.detail->>'question' AS question, a.detail->>'outcome' AS outcome, a.detail->>'answer' AS answer,
@@ -1344,9 +1458,11 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "POST",
       pattern: /^\/api\/projects\/([^/]+)\/refresh$/,
-      run: async (match) => {
-        const { name, root } = await project(decodeURIComponent(match[1]!));
-        return start("refresh", name, "Looking for files that changed.", async (job) => {
+      whose: "theirs",
+      gitHub: true,
+      run: async (match, _request, _url, who) => {
+        const { name, root } = await project(decodeURIComponent(match[1]!), who);
+        return start(who, "refresh", name, "Looking for files that changed.", async (job) => {
           // A copy made from GitHub first takes in its branch's new commits (with the GitHub token); a folder read in place
           // and an uploaded copy are read as they are.
           if (isCopy(config.projects.reposDir, root)) {
@@ -1362,13 +1478,15 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Where a project can come from (2026-11-29): on this computer, the folders inside the projects folder.
       method: "GET",
       pattern: /^\/api\/projects\/folders$/,
-      run: async (_match, _request, url) => listFolders(config.projects.root, url.searchParams.get("dir") || config.projects.root),
+      whose: "owner-only",
+      run: async (_match, _request, url, who) => listFolders(config.projects.root, url.searchParams.get("dir") || config.projects.root),
     },
     {
       // Windows' own folder window, on the computer the screen runs on; never on the online screen.
       method: "POST",
       pattern: /^\/api\/projects\/pick-folder$/,
-      run: async () => {
+      whose: "owner-only",
+      run: async (_match, _request, _url, who) => {
         if (!pickFolderHere()) throw new HttpError(409, "Picking a folder needs the screen running on your own Windows computer. Online, upload the folder instead.");
         return { path: await (deps.pickFolder ?? pickFolderOnWindows)(config.projects.root) };
       },
@@ -1377,7 +1495,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // The repositories the GitHub token can see.
       method: "GET",
       pattern: /^\/api\/projects\/github$/,
-      run: async () => {
+      whose: "theirs",
+      gitHub: true,
+      run: async (_match, _request, _url, who) => {
         try {
           return { repositories: await (deps.github ?? createGitHubReader(config.github)).repositories() };
         } catch (error) {
@@ -1390,14 +1510,17 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Copies a GitHub repository into DevCrew's own repos folder, then reads it like any project.
       method: "POST",
       pattern: /^\/api\/projects\/github$/,
-      run: async (_match, request) => {
+      whose: "theirs",
+      gitHub: true,
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
         const { owner, repo } = parseGitHubRepo(text(body, "repository"));
         const name = (typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : repo).toLowerCase();
         if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
         if ((await db.query("SELECT name FROM repos WHERE name = $1", [name])).rowCount) throw new HttpError(409, `There is already a project called "${name}".`);
         const branch = typeof body.branch === "string" && body.branch.trim() !== "" ? body.branch.trim() : undefined;
-        return start("refresh", name, `Copying ${owner}/${repo} from GitHub.`, async (job) => {
+        await claim(name, who);
+        return start(who, "refresh", name, `Copying ${owner}/${repo} from GitHub.`, async (job) => {
           const root = await (deps.copyFromGitHub ?? copyFromGitHub)({ reposDir: config.projects.reposDir, owner, repo, name, ...(branch ? { branch } : {}), token: config.github.token });
           job.message = "Reading the project for the first time. This can take several minutes.";
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
@@ -1409,12 +1532,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // The online screen's upload (2026-11-29): a new upload, then its files in batches, then "done".
       method: "POST",
       pattern: /^\/api\/uploads$/,
-      run: async () => ({ id: await startUpload(config.projects.reposDir), maxBytes: UPLOAD_MAX_BYTES, maxFiles: UPLOAD_MAX_FILES, fileMaxBytes: UPLOAD_FILE_MAX_BYTES }),
+      whose: "owner-only",
+      run: async (_match, _request, _url, who) => ({ id: await startUpload(config.projects.reposDir), maxBytes: UPLOAD_MAX_BYTES, maxFiles: UPLOAD_MAX_FILES, fileMaxBytes: UPLOAD_FILE_MAX_BYTES }),
     },
     {
       method: "POST",
       pattern: /^\/api\/uploads\/([0-9a-f]{16})$/,
-      run: async (match, request) => {
+      whose: "owner-only",
+      run: async (match, request, _url, who) => {
         const body = await readJson(request, UPLOAD_BATCH_BYTES);
         if (!Array.isArray(body.files)) throw new HttpError(400, "No files were sent.");
         const files = body.files.map((f) => ({ path: String((f as { path?: unknown })?.path ?? ""), data: String((f as { data?: unknown })?.data ?? "") }));
@@ -1424,7 +1549,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "POST",
       pattern: /^\/api\/uploads\/([0-9a-f]{16})\/done$/,
-      run: async (match, request) => {
+      whose: "owner-only",
+      run: async (match, request, _url, who) => {
         const body = await readJson(request);
         const name = text(body, "name").toLowerCase();
         if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
@@ -1433,7 +1559,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         if (knownRoot !== undefined && path.resolve(knownRoot) !== path.resolve(config.projects.reposDir, name)) {
           throw new HttpError(409, `There is already a project called "${name}" that was not uploaded. Pick another name.`);
         }
-        return start("refresh", name, "Saving the uploaded folder.", async (job) => {
+        await claim(name, who);
+        return start(who, "refresh", name, "Saving the uploaded folder.", async (job) => {
           const root = await finishUpload(config.projects.reposDir, match[1]!, name);
           job.message = "Reading the project. This can take several minutes.";
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
@@ -1446,12 +1573,12 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // one of DevCrew's own copies, that copy. A folder read in place, the run log and proposals stay.
       method: "POST",
       pattern: /^\/api\/projects\/([^/]+)\/remove$/,
-      run: async (match, request) => {
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
         const body = await readJson(request);
-        const { name, root } = await project(decodeURIComponent(match[1]!));
+        const { name, root } = await project(decodeURIComponent(match[1]!), who);
         if (body.confirm !== name) throw new HttpError(400, `Type ${name} to remove it.`);
-        const busy = running();
-        if (busy) throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
+        refuseWhileBusy(who);
         await db.query("DELETE FROM repos WHERE name = $1", [name]);
         const copy = isCopy(config.projects.reposDir, root);
         if (copy) await removeCopy(config.projects.reposDir, root);
@@ -1462,8 +1589,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // The project's test setup for the sandbox, set by the person; never read from the repository.
       method: "POST",
       pattern: /^\/api\/projects\/([^/]+)\/tests$/,
-      run: async (match, request) => {
-        const { name } = await project(decodeURIComponent(match[1]!));
+      whose: "owner-only",
+      run: async (match, request, _url, who) => {
+        const { name } = await project(decodeURIComponent(match[1]!), who);
         const body = await readJson(request);
         if (body.clear === true) {
           await setProjectTests(db, name, null);
@@ -1478,8 +1606,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // The project's open GitHub issues with a label, each as ticket text for a draft spec. Reads GitHub; writes nothing.
       method: "GET",
       pattern: /^\/api\/projects\/([^/]+)\/issues$/,
-      run: async (match, _request, url) => {
-        const { root } = await project(decodeURIComponent(match[1]!));
+      whose: "theirs",
+      gitHub: true,
+      run: async (match, _request, url, who) => {
+        const { root } = await project(decodeURIComponent(match[1]!), who);
         const label = url.searchParams.get("label") ?? "devcrew";
         try {
           checkLabel(label);
@@ -1507,8 +1637,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // this page can make DevCrew fetch.
       method: "POST",
       pattern: /^\/api\/projects\/([^/]+)\/pull-requests$/,
-      run: async (match, request) => {
-        const { root } = await project(decodeURIComponent(match[1]!));
+      whose: "theirs",
+      gitHub: true,
+      run: async (match, request, _url, who) => {
+        const { root } = await project(decodeURIComponent(match[1]!), who);
         const body = await readJson(request);
         const number = body.number;
         if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) {
@@ -1537,8 +1669,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/projects\/([^/]+)\/branches$/,
-      run: async (match) => {
-        const { root } = await project(decodeURIComponent(match[1]!));
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
+        const { root } = await project(decodeURIComponent(match[1]!), who);
         let list: string;
         let current: string;
         try {
@@ -1569,9 +1702,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "POST",
       pattern: /^\/api\/plan$/,
-      run: async (_match, request) => {
+      whose: "theirs",
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
-        const { root } = await project(text(body, "project"));
+        const { root } = await project(text(body, "project"), who);
         const change = await readChange(root, ref(body, "base"), ref(body, "head"));
         if (change.files.length === 0) return { empty: true, skipped: change.skipped.length };
         const prepared = prepareReview(config, change, await spentThisMonth(db));
@@ -1590,9 +1724,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "POST",
       pattern: /^\/api\/reviews$/,
-      run: async (_match, request) => {
+      whose: "theirs",
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
-        const { name, root } = await project(text(body, "project"));
+        const { name, root } = await project(text(body, "project"), who);
         const base = ref(body, "base");
         const head = ref(body, "head");
         // Read and size the change before the job starts, so a change that is
@@ -1600,7 +1735,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const change = await readChange(root, base, head);
         if (change.files.length === 0) throw new HttpError(400, "That change has nothing to review.");
         prepareReview(config, change, await spentThisMonth(db));
-        return start("review", name, "The three reviewers are reading the change.", async (job) => {
+        return start(who, "review", name, "The three reviewers are reading the change.", async (job) => {
           await runReview(
             { db, config, callModel: deps.callModel, tracer: deps.tracer, index: { repo: name, embed: await embed() } },
             change,
@@ -1617,11 +1752,23 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/reviews$/,
-      run: async () => {
-        const found = await db.query(
-          `SELECT id, repo, started_at, duration_ms, cost_usd, ok, detail
-             FROM runs WHERE kind = 'review' ORDER BY id DESC LIMIT 50`,
-        );
+      whose: "theirs",
+      run: async (_match, _request, _url, who) => {
+        // One's own projects' reviews (G5): a person's names, or for the owner every name that is not a person's.
+        const owners = await projectOwners(db);
+        const people = [...owners].filter(([, owner]) => owner !== "owner");
+        const found =
+          who.kind === "owner"
+            ? await db.query(
+                `SELECT id, repo, started_at, duration_ms, cost_usd, ok, detail
+                   FROM runs WHERE kind = 'review' AND (repo IS NULL OR NOT (repo = ANY($1))) ORDER BY id DESC LIMIT 50`,
+                [people.map(([name]) => name)],
+              )
+            : await db.query(
+                `SELECT id, repo, started_at, duration_ms, cost_usd, ok, detail
+                   FROM runs WHERE kind = 'review' AND repo = ANY($1) ORDER BY id DESC LIMIT 50`,
+                [people.filter(([, owner]) => owner === ownerKey(who)).map(([name]) => name)],
+              );
         const rows: ReviewRow[] = found.rows;
         const decided = await decisionsFor(rows.map((row) => Number(row.id)));
         return rows.map((row) => {
@@ -1635,8 +1782,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/reviews\/(\d+)$/,
-      run: async (match) => {
-        const row = await reviewRow(match[1]!);
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
+        const row = await reviewRow(match[1]!, who);
         const decided = await decisionsFor([Number(row.id)]);
         return reviewView(row, config.review.minConfidence, decided.get(Number(row.id)));
       },
@@ -1644,8 +1792,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "POST",
       pattern: /^\/api\/reviews\/(\d+)\/decisions$/,
-      run: async (match, request) => {
-        const row = await reviewRow(match[1]!);
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const row = await reviewRow(match[1]!, who);
         const body = await readJson(request);
         const file = text(body, "file");
         const line = body.line;
@@ -1665,8 +1814,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/reviews\/(\d+)\/code$/,
-      run: async (match, _request, url) => {
-        const row = await reviewRow(match[1]!);
+      whose: "theirs",
+      run: async (match, _request, url, who) => {
+        const row = await reviewRow(match[1]!, who);
         const file = url.searchParams.get("file") ?? "";
         const line = Number(url.searchParams.get("line"));
         const { repoRoot, headCommit } = row.detail;
@@ -1690,8 +1840,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/reviews\/(\d+)\/markdown$/,
-      run: async (match) => {
-        const row = await reviewRow(match[1]!);
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
+        const row = await reviewRow(match[1]!, who);
         const { detail } = row;
         const reviewers = (detail.reviewers ?? []) as unknown as ReviewerResult[];
         const markdown = renderReview(
@@ -1715,17 +1866,19 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     {
       method: "GET",
       pattern: /^\/api\/proposals$/,
-      run: async () => listProposals(proposalsDir),
+      whose: "theirs",
+      run: async (_match, _request, _url, who) => ownProposals(who),
     },
     {
       method: "GET",
       pattern: /^\/api\/proposals\/([^/]+)$/,
-      run: async (match) => {
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
         const id = decodeURIComponent(match[1]!);
-        const view = await readProposal(proposalsDir, id);
+        const view = await ownProposal(id, who);
         // Whether "Fix it" can run, and the proposals made by fixing this one (2026-11-23).
         const offer = await fixOffer(view);
-        const fixedBy = (await listProposals(proposalsDir)).filter((p) => p.fixes === id).map((p) => ({ id: p.id, status: p.status, startedAt: p.startedAt }));
+        const fixedBy = (await ownProposals(who)).filter((p) => p.fixes === id).map((p) => ({ id: p.id, status: p.status, startedAt: p.startedAt }));
         return {
           ...view,
           fix: offer.can ? { can: true, rounds: EXTRA_ROUNDS, limitUsd: config.budget.maxUsdPerImplement, noteChars: FIX_NOTE_CHARS, adviceUsd: Math.min(config.budget.maxUsdPerRun, FIX_ADVICE_MAX_USD) } : { can: false, why: offer.why },
@@ -1738,8 +1891,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // caps; it changes nothing, the person reads and edits it before "Fix it".
       method: "POST",
       pattern: /^\/api\/proposals\/([^/]+)\/fix-advice$/,
-      run: async (match) => {
-        const view = await readProposal(proposalsDir, decodeURIComponent(match[1]!));
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
+        const view = await ownProposal(decodeURIComponent(match[1]!), who);
         const offer = await fixOffer(view);
         if (!offer.can) throw new HttpError(409, `This proposal cannot be fixed: ${offer.why}`);
         const prepared = await prepareFixAdvisor({ db, config }, adviceInput(view));
@@ -1750,19 +1904,22 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Fixes a not-ready proposal from its saved work, with the person's note (2026-11-23). Writes a new proposal.
       method: "POST",
       pattern: /^\/api\/proposals\/([^/]+)\/fix$/,
-      run: async (match, request) => {
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
         const body = await readJson(request);
-        return startFix({ proposal: decodeURIComponent(match[1]!), ...(body.note !== undefined ? { note: body.note } : {}) });
+        return startFix(who, { proposal: decodeURIComponent(match[1]!), ...(body.note !== undefined ? { note: body.note } : {}) });
       },
     },
     {
       // A person accepts the files a proposal changed outside its spec (decision D10). Writes only in proposals/.
       method: "POST",
       pattern: /^\/api\/proposals\/([^/]+)\/outside$/,
-      run: async (match, request) => {
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
         const id = decodeURIComponent(match[1]!);
         const body = await readJson(request);
         if (body.accept !== true) throw new HttpError(400, "Send accept: true to accept the files outside the spec.");
+        await ownProposal(id, who);
         try {
           await acceptOutsideFiles(proposalsDir, id);
         } catch (error) {
@@ -1776,16 +1933,17 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Drafts a spec from a ticket: one model call, read-only tools. The draft stays in the job for the person to edit.
       method: "POST",
       pattern: /^\/api\/specs$/,
-      run: async (_match, request) => {
+      whose: "theirs",
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
         const ticket = longText(body, "ticket", 4000);
-        const { name, root: projectRoot } = await project(text(body, "project"));
+        const { name, root: projectRoot } = await project(text(body, "project"), who);
         const base = ref(body, "base");
-        const root = await readAt(projectRoot, base);
+        const root = await readAt(projectRoot, base, who);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a ticket over the budget is refused with nothing spent.
         const prepared = await prepareSpecWriter({ db, config, toolNames: readingToolNames(true) }, ticket, root, baseCommit);
-        return start("spec", name, "The spec writer is reading the ticket and the project.", async (job) => {
+        return start(who, "spec", name, "The spec writer is reading the ticket and the project.", async (job) => {
           const tools = readingTools(
             root,
             baseCommit,
@@ -1802,16 +1960,17 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Splits a larger request into draft specs: one model call, read-only tools. The plan stays in the job.
       method: "POST",
       pattern: /^\/api\/plans$/,
-      run: async (_match, request) => {
+      whose: "theirs",
+      run: async (_match, request, _url, who) => {
         const body = await readJson(request);
         const ask = longText(body, "request", 8000);
-        const { name, root: projectRoot } = await project(text(body, "project"));
+        const { name, root: projectRoot } = await project(text(body, "project"), who);
         const base = ref(body, "base");
-        const root = await readAt(projectRoot, base);
+        const root = await readAt(projectRoot, base, who);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a request over the budget is refused with nothing spent.
         const prepared = await preparePlanner({ db, config, toolNames: readingToolNames(true) }, ask, root, baseCommit);
-        return start("plan", name, "The planner is reading the request and the project.", async (job) => {
+        return start(who, "plan", name, "The planner is reading the request and the project.", async (job) => {
           const tools = readingTools(
             root,
             baseCommit,
@@ -1837,9 +1996,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // restart loses none of it. Spends nothing; a spec is still checked in full when the plan runs.
       method: "POST",
       pattern: /^\/api\/plans\/([0-9a-f]{12})\/state$/,
-      run: async (match, request) => {
-        await loaded;
-        const job = jobs.get(match[1]!);
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const job = await ownJob(match[1]!, who).catch(() => undefined);
         if (!job || job.kind !== "plan" || !job.plan) throw new HttpError(404, "There is no such plan.");
         const body = await readJson(request);
         const numbers = new Set(job.plan.specs.map((s) => s.number));
@@ -1863,24 +2022,24 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Runs the specs the person approved, two at a time under DEVCREW_MAX_USD_PER_PLAN; each writes its own proposal.
       method: "POST",
       pattern: /^\/api\/plans\/run$/,
-      run: async (_match, request) => startPlanRun(await readJson(request)),
+      whose: "theirs",
+      run: async (_match, request, _url, who) => startPlanRun(who, await readJson(request)),
     },
     {
       // Carries on a run DevCrew stopped part-way (2026-11-22): the same request, from its saved steps. What is already
       // written, checked, reviewed or tested is not done again, and is not paid for again.
       method: "POST",
       pattern: /^\/api\/jobs\/([0-9a-f]{12})\/carry-on$/,
-      run: async (match) => {
-        await loaded;
-        const from = jobs.get(match[1]!);
-        if (!from) throw new HttpError(404, "There is no such job.");
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
+        const from = await ownJob(match[1]!, who);
         if (!from.cutOff || !from.request) throw new HttpError(409, "Only an implement or plan run that DevCrew stopped part-way can carry on.");
         if (from.carriedOnBy) throw new HttpError(409, "This run was already carried on.");
         const job = from.request.route === "plans/run"
-          ? await startPlanRun(from.request.body, from)
+          ? await startPlanRun(who, from.request.body, from)
           : from.request.route === "fix"
-            ? await startFix(from.request.body, from)
-            : await startImplement(from.request.body, from);
+            ? await startFix(who, from.request.body, from)
+            : await startImplement(who, from.request.body, from);
         from.carriedOnBy = job.id;
         void persist(from);
         return job;
@@ -1890,8 +2049,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // What an implement run would cost and do, from the approved spec. Spends nothing.
       method: "POST",
       pattern: /^\/api\/implement\/plan$/,
-      run: async (_match, request) => {
-        const { planned } = await implementPlan(await readJson(request));
+      whose: "theirs",
+      run: async (_match, request, _url, who) => {
+        const { planned } = await implementPlan(who, await readJson(request));
         return {
           allowanceUsd: planned.allowanceUsd,
           implementerUsd: planned.prepared.plan.allowanceUsd,
@@ -1905,14 +2065,17 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // Runs the implementer on the approved spec; the proposal is written to proposals/, never applied.
       method: "POST",
       pattern: /^\/api\/implement$/,
-      run: async (_match, request) => startImplement(await readJson(request)),
+      whose: "theirs",
+      run: async (_match, request, _url, who) => startImplement(who, await readJson(request)),
     },
     {
       // What open-pr would do, for the person to read. Reads GitHub; pushes nothing.
       method: "GET",
       pattern: /^\/api\/proposals\/([^/]+)\/pr$/,
-      run: async (match) => {
-        const plan = await prPlan(decodeURIComponent(match[1]!));
+      whose: "theirs",
+      gitHub: true,
+      run: async (match, _request, _url, who) => {
+        const plan = await prPlan(decodeURIComponent(match[1]!), who);
         return {
           repository: `${plan.github.owner}/${plan.github.repo}`,
           remoteUrl: plan.remoteUrl,
@@ -1936,12 +2099,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // The one write to a target the screen can make (CLAUDE.md): only with the word yes, typed by the person.
       method: "POST",
       pattern: /^\/api\/proposals\/([^/]+)\/pr$/,
-      run: async (match, request) => {
+      whose: "theirs",
+      gitHub: true,
+      run: async (match, request, _url, who) => {
         const id = decodeURIComponent(match[1]!);
         const body = await readJson(request);
         if (body.confirm !== "yes") throw new HttpError(400, 'Type yes in the box to push the branch and open the draft pull request.');
-        const plan = await prPlan(id);
-        return start("pr", plan.github.repo, `Pushing ${plan.branch} and opening a draft pull request.`, async (job) => {
+        const plan = await prPlan(id, who);
+        return start(who, "pr", plan.github.repo, `Pushing ${plan.branch} and opening a draft pull request.`, async (job) => {
           job.proposalId = id;
           job.branch = plan.branch;
           // The person has already typed yes; openPr's own question is answered with that.
@@ -1963,7 +2128,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   routes.push({
     method: "POST",
     pattern: /^\/api\/people\/(\d{1,15})\/(block|unblock)$/,
-    run: async (match) => {
+    whose: "owner-only",
+    run: async (match, _request, _url, who) => {
       if (!gitHubSignIn) throw new HttpError(404, "Sign in with GitHub is not set up on this screen.");
       const githubId = Number(match[1]);
       const blocking = match[2] === "block";
@@ -1980,6 +2146,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       config: () => config,
       callModel: deps.callModel,
       readJson: (request) => readJson(request as IncomingMessage),
+      // A lesson starts only on one's own project (G5).
+      isMine,
       // A finished lesson on a project is sent to the same proposals the Implement page lists (2026-11-28).
       proposalsDir,
       // A lesson from a point of a pull request's review reads that branch from the same copies Implement's fixes use.
@@ -1992,17 +2160,17 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   );
 
   /** The implement plan for a project at a base, from the spec the person approved. Spends nothing. */
-  async function implementPlan(body: Record<string, unknown>) {
+  async function implementPlan(who: Who, body: Record<string, unknown>) {
     const spec = approvedSpec(body);
-    const { name, root } = await project(text(body, "project"));
+    const { name, root } = await project(text(body, "project"), who);
     const base = ref(body, "base");
-    const planned = await planImplement({ db, config, searchAvailable: true }, await readAt(root, base), base, spec);
+    const planned = await planImplement({ db, config, searchAvailable: true }, await readAt(root, base, who), base, spec);
     return { spec, name, planned };
   }
 
   /** The open-pr plan for a proposal that exists in proposals/; refusals come back as OpenPrError. */
-  async function prPlan(id: string) {
-    await readProposal(proposalsDir, id); // a plain folder name inside proposals/, or a 404
+  async function prPlan(id: string, who: Who) {
+    await ownProposal(id, who); // a plain folder name inside proposals/, one's own, or a 404
     return planOpenPr(path.join(path.resolve(proposalsDir), id), {
       run: deps.openPrRunner,
       github: pullRequests(),
@@ -2060,13 +2228,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         json(response, 200, { forgotten: true });
         return;
       }
-      // Until each part of the screen knows whose things it shows (G5), a person who signed in with GitHub reaches
-      // none of it: nothing of the owner's can leak in the meantime.
-      if (who.kind === "person") throw new HttpError(403, "Signed in with GitHub: this part of Your Agentors is not open to GitHub accounts yet.");
       for (const route of routes) {
         const match = route.method === method ? url.pathname.match(route.pattern) : null;
         if (match) {
-          json(response, 200, await route.run(match, request, url));
+          // Whose the route is (G5): the owner's alone, or the asker's own things, each route checking what it touches.
+          if (who.kind === "person" && route.whose !== "theirs") throw new HttpError(403, "Only the owner of this screen can do that.");
+          if (who.kind === "person" && route.gitHub) throw new HttpError(403, NOT_YET_GITHUB);
+          json(response, 200, await route.run(match, request, url, who));
           return;
         }
       }

@@ -290,6 +290,16 @@ test("only src/people.ts opens people's GitHub tokens, with a key no other file 
   });
 });
 
+test("every route of the screen says whose it is, right after its address (decision D19, G5)", () => {
+  for (const file of ["src/web.ts", "src/learn-api.ts"]) {
+    const source = codeFiles().find((f) => f.path === file)!.source;
+    const routes = [...source.matchAll(/^\s+pattern: \/\^\\\/api\\\//gm)].length;
+    const said = [...source.matchAll(/^\s+pattern: \/\^\\\/api\\\/.*\/,\r?\n\s+whose: "(?:owner-only|theirs)",/gm)].length;
+    assert.ok(routes >= 10, `${file}: the routes were found`);
+    assert.equal(said, routes, `${file}: ${routes - said} route(s) do not say whose they are: add whose: "owner-only" or "theirs" after the pattern`);
+  }
+});
+
 test("only src/pr-branch.ts fetches commits from a remote, and only into DevCrew's own copy", () => {
   // Fetching into a target would write to it. Decision D9 allows one fetch: a devcrew/* branch into DevCrew's own folder.
   checkRule(nonTestFiles(), {

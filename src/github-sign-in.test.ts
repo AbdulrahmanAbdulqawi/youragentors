@@ -337,13 +337,13 @@ test("a whole sign-in with GitHub: state and PKCE, the tokens kept sealed, and a
   assert.equal(open(app, octo.id, "access", String(row.access_token_sealed)), "ghu_STANDINaccess000001");
   assert.doesNotMatch(JSON.stringify(row), /STANDIN/);
 
-  // The session is the person's: the screen's page opens, and nothing else yet (G5 opens it part by part).
+  // The session is the person's: the screen's page opens, and the owner's Settings do not (G5).
   const me = await send("GET", "/api/me", { cookie: session.split(";")[0] });
   assert.deepEqual(JSON.parse(me.text), { kind: "person", login: "octo-person" });
   assert.match((await send("GET", "/", { cookie: session.split(";")[0] })).text, /<script src="\/app\.js">/);
-  const closed = await send("GET", "/api/projects", { cookie: session.split(";")[0] });
+  const closed = await send("GET", "/api/settings", { cookie: session.split(";")[0] });
   assert.equal(closed.status, 403);
-  assert.match(JSON.parse(closed.text).error, /not open to GitHub accounts yet/);
+  assert.match(JSON.parse(closed.text).error, /Only the owner of this screen/);
 
   // The password still signs the owner in, beside GitHub.
   const owner = await send("POST", "/api/sign-in", { body: { password } });

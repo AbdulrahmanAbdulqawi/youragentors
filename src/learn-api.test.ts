@@ -10,6 +10,7 @@ import type { Db } from "./db.ts";
 import { createLearnApi, type LessonView } from "./learn-api.ts";
 import { answerGuess, newLesson, planned, runStarted } from "./lesson.ts";
 import type { ImplementArgs, ImplementRun, WritePlanArgs } from "./lesson-run.ts";
+import { OWNER } from "./people.ts";
 import { loadPracticeBugs, readFix } from "./practice.ts";
 import { type PrBranchOptions } from "./pr-branch.ts";
 import { listProposals, readProposal } from "./proposals.ts";
@@ -50,6 +51,7 @@ test("a lesson cut off in its run by a restart carries on when the screen starts
     config: () => config,
     callModel: teacher,
     readJson: async () => ({}),
+    isMine: async () => true,
     lessonsDir,
     practiceCopies: path.join(dir, "practice"),
     implement: async (args) => {
@@ -59,10 +61,10 @@ test("a lesson cut off in its run by a restart carries on when the screen starts
   });
   await api.ready;
   const getLesson = api.routes.find((r) => r.method === "GET" && r.pattern.test("/api/learn/lessons/abcdef012345"))!;
-  let view = (await getLesson.run("/api/learn/lessons/abcdef012345".match(getLesson.pattern)!, {} as never, new URL("http://x"))) as LessonView;
+  let view = (await getLesson.run("/api/learn/lessons/abcdef012345".match(getLesson.pattern)!, {} as never, new URL("http://x"), OWNER)) as LessonView;
   for (let i = 0; i < 100 && view.state === "watching"; i++) {
     await new Promise((r) => setTimeout(r, 10));
-    view = (await getLesson.run("/api/learn/lessons/abcdef012345".match(getLesson.pattern)!, {} as never, new URL("http://x"))) as LessonView;
+    view = (await getLesson.run("/api/learn/lessons/abcdef012345".match(getLesson.pattern)!, {} as never, new URL("http://x"), OWNER)) as LessonView;
   }
   assert.equal(runs.length, 1, "the run carried on by itself");
   assert.equal(runs[0]!.lessonId, "abcdef012345", "under the lesson's own key, so it picks up its saved steps");
@@ -71,12 +73,13 @@ test("a lesson cut off in its run by a restart carries on when the screen starts
 });
 
 test("an unknown lesson is a 404, and lessons are listed by learner", async () => {
-  const api = createLearnApi({ db, config: () => config, callModel: teacher, readJson: async () => ({}), lessonsDir: path.join(dir, "none"), practiceCopies: path.join(dir, "p2") });
+  const api = createLearnApi({ db, config: () => config, callModel: teacher, readJson: async () => ({}),
+    isMine: async () => true, lessonsDir: path.join(dir, "none"), practiceCopies: path.join(dir, "p2") });
   await api.ready;
   const getLesson = api.routes.find((r) => r.method === "GET" && r.pattern.test("/api/learn/lessons/000000000000"))!;
-  await assert.rejects(getLesson.run("/api/learn/lessons/000000000000".match(getLesson.pattern)!, {} as never, new URL("http://x")), (e: Error & { status?: number }) => e.status === 404);
+  await assert.rejects(getLesson.run("/api/learn/lessons/000000000000".match(getLesson.pattern)!, {} as never, new URL("http://x"), OWNER), (e: Error & { status?: number }) => e.status === 404);
   const list = api.routes.find((r) => r.method === "GET" && r.pattern.test("/api/learn/lessons"))!;
-  assert.deepEqual(await list.run(["/api/learn/lessons"] as unknown as RegExpMatchArray, {} as never, new URL("http://x/api/learn/lessons?learner=Nobody")), { lessons: [] });
+  assert.deepEqual(await list.run(["/api/learn/lessons"] as unknown as RegExpMatchArray, {} as never, new URL("http://x/api/learn/lessons?learner=Nobody"), OWNER), { lessons: [] });
 });
 
 // Mentor v2, item N6: lessons on your own project through the API, and the code panel. Each refusal is held on the
@@ -164,6 +167,7 @@ function shopApi(options: { implement?: (args: ImplementArgs) => Promise<Impleme
     config: () => config,
     callModel: wholeTeacher,
     readJson: async (request) => request as Record<string, unknown>,
+    isMine: async () => true,
     lessonsDir: path.join(dir, `shop-lessons-${++apis}`),
     practiceCopies: path.join(dir, "shop-practice"),
     proposalsDir: options.proposalsDir ?? path.join(dir, `shop-proposals-${apis}`),
@@ -191,7 +195,7 @@ function shopApi(options: { implement?: (args: ImplementArgs) => Promise<Impleme
     const url = new URL(`http://x${where}`);
     const route = api.routes.find((r) => r.method === method && r.pattern.test(url.pathname));
     assert.ok(route, `a route for ${method} ${url.pathname}`);
-    return (await route.run(url.pathname.match(route.pattern)!, body as never, url)) as Record<string, unknown> & LessonView;
+    return (await route.run(url.pathname.match(route.pattern)!, body as never, url, OWNER)) as Record<string, unknown> & LessonView;
   };
   /** Waits until the lesson has left the given states. */
   const settled = async (id: string, passing: string[]) => {

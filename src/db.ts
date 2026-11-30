@@ -149,6 +149,16 @@ export async function migrate(db: Db): Promise<void> {
       CHECK (refresh_token_sealed IS NULL OR refresh_token_sealed LIKE 'v1.%')
     );
 
+    -- Whose each project name is (decision D19, G5): "owner" or "github:<id>". Kept after a project is removed, so a
+    -- later project of the same name never sees the earlier one's questions, reviews or proposals. Every name used
+    -- before is the owner's.
+    CREATE TABLE IF NOT EXISTS project_owners (
+      name  text PRIMARY KEY,
+      owner text NOT NULL CHECK (owner = 'owner' OR owner ~ '^github:[1-9][0-9]*$')
+    );
+    INSERT INTO project_owners (name, owner) SELECT name, 'owner' FROM repos ON CONFLICT (name) DO NOTHING;
+    INSERT INTO project_owners (name, owner) SELECT DISTINCT repo, 'owner' FROM runs WHERE repo IS NOT NULL ON CONFLICT (name) DO NOTHING;
+
     -- The learning section's skills (Mentor v1, item M9): one row per skill a learner proved in a lesson, with its
     -- proof. A skill without proof cannot be kept: the proof is required, and src/skills.ts adds none without one.
     CREATE TABLE IF NOT EXISTS learner_skills (

@@ -309,6 +309,19 @@ test("a failed or too slow build is recorded with the end of its log; no Docker 
     );
     assert.equal(odd!.state, "failed");
     assert.match(odd!.detail!, /^DevCrew has no recipe for this suite/);
+
+    // Decision D19 (G-D3): a project of someone who signed in with GitHub gets a box only when the owner trusts them.
+    const owned = (trusted: boolean) =>
+      ({
+        query: async (sql: string) =>
+          sql.includes("FROM project_owners") ? { rowCount: 1, rows: [{ owner: "github:5001", trusted, blocked: false }] } : { rowCount: 0, rows: [] },
+      }) as unknown as Db;
+    const notTrusted = fakeDocker();
+    assert.deepEqual(await buildBoxes({ db: owned(false), spawner: notTrusted.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [suiteOf()] }), []);
+    assert.equal(notTrusted.calls.length, 0, "Docker was never asked");
+    const trusted = fakeDocker();
+    const [built] = await buildBoxes({ db: owned(true), spawner: trusted.spawner, scratchRoot: p.scratch, timeoutS: 60 }, { name: "shop", root: p.repo, commit: p.commit, suites: [suiteOf()] });
+    assert.equal(built!.state, "ready", "a trusted person's project gets its box");
   } finally {
     rmSync(p.root, { recursive: true, force: true });
   }

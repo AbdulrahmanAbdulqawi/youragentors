@@ -76,6 +76,71 @@ export function open(app: TokenLock, githubId: number, field: TokenField, sealed
   }
 }
 
+/**
+ * Who a session belongs to (decision D19): the owner, who signed in with the password (or the local screen, which has
+ * none), or a person, who signed in with GitHub and is known by their numeric GitHub id.
+ */
+export type Who = { readonly kind: "owner" } | { readonly kind: "person"; readonly githubId: number; readonly login: string };
+export const OWNER: Who = Object.freeze({ kind: "owner" });
+
+/** Whose a thing is, as it is stored (G5): "owner", or "github:<id>" for a person. */
+export const ownerKey = (who: Who): string => (who.kind === "owner" ? "owner" : `github:${who.githubId}`);
+
+/** A project name another person has, or the owner has: a new project cannot take it. */
+export class ProjectTaken extends Error {
+  constructor(name: string) {
+    super(`The project name "${name}" is taken. Pick another name.`);
+    this.name = "ProjectTaken";
+  }
+}
+
+/**
+ * Every claimed project name and whose it is (G5). A name not in it is the owner's: every project, question, review and
+ * proposal from before sign-in with GitHub.
+ */
+export async function projectOwners(db: Db): Promise<Map<string, string>> {
+  const { rows } = await db.query("SELECT name, owner FROM project_owners");
+  return new Map((rows as { name: string; owner: string }[]).map((r) => [r.name, r.owner]));
+}
+
+/** Whose a project name is, from projectOwners: the key it was claimed with, else the owner's. */
+export const ownerOfProject = (owners: ReadonlyMap<string, string>, name: string): string => owners.get(name) ?? "owner";
+
+/**
+ * Claims a project name for `who` when a project is added (G5). A name is whoever's claimed it first, and stays theirs
+ * after the project is removed, so a later project of that name never sees the earlier one's questions, reviews or
+ * proposals. A name already used without a claim (a project, a run in the log, from before) is the owner's. Refused,
+ * with ProjectTaken, when the name is someone else's.
+ */
+export async function claimProject(db: Db, name: string, who: Who): Promise<void> {
+  const key = ownerKey(who);
+  await db.query(
+    `INSERT INTO project_owners (name, owner)
+     SELECT $1, CASE WHEN EXISTS (SELECT 1 FROM repos WHERE name = $1) OR EXISTS (SELECT 1 FROM runs WHERE repo = $1) THEN 'owner' ELSE $2 END
+     ON CONFLICT (name) DO NOTHING`,
+    [name, key],
+  );
+  const { rows } = await db.query("SELECT owner FROM project_owners WHERE name = $1", [name]);
+  if (((rows[0] as { owner?: string } | undefined)?.owner ?? "owner") !== key) throw new ProjectTaken(name);
+}
+
+/**
+ * Whether a project's tests may run in test boxes on this server (decision D19, G-D3): the owner's projects, and those
+ * of people the owner ticked trusted and has not blocked. Building a box runs the project's own build files with the
+ * internet on, inside the Docker that runs privileged, so nobody else's project gets one.
+ */
+export async function mayUseTestBoxes(db: Db, project: string): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT po.owner, p.trusted, p.blocked FROM project_owners po
+       LEFT JOIN people p ON po.owner = 'github:' || p.github_id::text
+      WHERE po.name = $1`,
+    [project],
+  );
+  const row = rows[0] as { owner: string; trusted: boolean | null; blocked: boolean | null } | undefined;
+  if (!row || row.owner === "owner") return true;
+  return row.trusted === true && row.blocked !== true;
+}
+
 /** Who a person is on GitHub, from GitHub's own answer about them: data, shown as text only. */
 export interface Person {
   githubId: number;
