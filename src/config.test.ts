@@ -304,26 +304,17 @@ test("keys are saved write-only: set, replaced and removed in .env, never shown 
     assert.match(readFileSync(file, "utf8"), /^DEVCREW_GITHUB_TOKEN=ghp_replaced0+ABCD$/m);
     assert.doesNotMatch(readFileSync(file, "utf8"), new RegExp(token), "replaced, not added");
 
-    // The pull-request token (decision D13) is a key of its own, saved and shown the same way, and never printed.
-    const prToken = "github_pat_22BBBB0prsecretprsecret0PQRS";
-    const pr = updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", prToken, started).keys.find((k) => k.key === "DEVCREW_GITHUB_PR_TOKEN")!;
-    assert.deepEqual([pr.set, pr.shown, pr.label], [true, "…PQRS", "GitHub token for pull requests"]);
-    assert.equal(pr.note, undefined, "two different tokens: no warning");
-    // One token in both places means the read-only one can write: both cards say so, without showing it.
-    const same = updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", "ghp_replaced000000000000000000000ABCD", started);
-    for (const key of ["DEVCREW_GITHUB_TOKEN", "DEVCREW_GITHUB_PR_TOKEN"]) {
-      assert.match(same.keys.find((k) => k.key === key)!.note ?? "", /same token .* can write/, key);
-    }
-    assert.ok(!JSON.stringify(same).includes("replaced000"), "the warning never shows the token");
-    updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", prToken, started);
-    const both = parseConfig({ DEVCREW_GITHUB_TOKEN: token, DEVCREW_GITHUB_PR_TOKEN: prToken });
-    assert.deepEqual([both.github.token, both.github.prToken], [token, prToken]);
-    const printed = JSON.stringify(redactConfig(both));
-    assert.ok(!printed.includes(prToken) && !printed.includes(token), "neither token is printed");
-    assert.match(printed, /…PQRS/);
-    assert.match(JSON.stringify(redactConfig(parseConfig({}))), /not set \(open-pr cannot open pull requests\)/);
-    updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", null, started);
-    assert.doesNotMatch(readFileSync(file, "utf8"), /DEVCREW_GITHUB_PR_TOKEN/, "removed again");
+    // One GitHub token for everything (decision D18): there is no second key for pull requests any more, and the
+    // token is never printed.
+    const one = updateKey(file, "DEVCREW_GITHUB_TOKEN", token, started);
+    assert.deepEqual(one.keys.filter((k) => k.key.startsWith("DEVCREW_GITHUB")).map((k) => [k.key, k.label]), [["DEVCREW_GITHUB_TOKEN", "GitHub token"]]);
+    assert.match(github(one).help, /Contents and Pull requests: read and write/);
+    assert.equal(github(one).note, undefined);
+    const printed = JSON.stringify(redactConfig(parseConfig({ DEVCREW_GITHUB_TOKEN: token })));
+    assert.ok(!printed.includes(token), "the token is never printed");
+    assert.doesNotMatch(printed, /prToken|PR_TOKEN/);
+    assert.match(JSON.stringify(redactConfig(parseConfig({}))), /not set \(public repositories only, and open-pr cannot open pull requests\)/);
+    assert.throws(() => updateKey(file, "DEVCREW_GITHUB_PR_TOKEN", "ghp_x0000000000000000000000000", started), KeyError);
 
     // Refused, with nothing written and the value in no message.
     const before = readFileSync(file, "utf8");

@@ -131,10 +131,10 @@ const schema = z.object({
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
-  // Decision D5: a fine-grained, read-only token for the chosen repositories. Never logged.
+  // Decision D18 (2026-11-30, replacing D5's read-only token and D13's second one): the one fine-grained token for every
+  // GitHub operation: reading, copying, fetching DevCrew's own branches, pushing a new devcrew/* branch and opening its
+  // draft pull request. Never logged.
   DEVCREW_GITHUB_TOKEN: optional,
-  // Decision D13: a second fine-grained token, Pull requests: read and write only, used by open-pr alone. Never logged.
-  DEVCREW_GITHUB_PR_TOKEN: optional,
   DEVCREW_GITHUB_API: z.string().trim().url("DEVCREW_GITHUB_API must be a URL").default("https://api.github.com"),
   // Where DevCrew keeps its own copies of projects: copied from GitHub, or uploaded on the online screen (2026-11-29).
   // The only project folders DevCrew writes or removes. Default: .cache/repos in DevCrew's folder; /repos on Coolify.
@@ -231,12 +231,10 @@ export interface Config {
     readonly publicKey: string;
     readonly secretKey: string;
   };
-  /** Reading GitHub (v3, decision D5): read-only. The token is undefined when none is set (public repositories only). */
+  /** GitHub (decision D18): one token for every operation; undefined when none is set (public repositories only). */
   readonly github: {
     readonly apiUrl: string;
     readonly token?: string;
-    /** Decision D13: the token open-pr opens a draft pull request with, after a person types yes; nothing else uses it. */
-    readonly prToken?: string;
   };
   /** Where projects come from (2026-11-29): absolute folders. */
   readonly projects: {
@@ -371,7 +369,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
             secretKey: e.LANGFUSE_SECRET_KEY,
           })
         : undefined,
-    github: Object.freeze({ apiUrl: e.DEVCREW_GITHUB_API.replace(/\/+$/, ""), token: e.DEVCREW_GITHUB_TOKEN, prToken: e.DEVCREW_GITHUB_PR_TOKEN }),
+    github: Object.freeze({ apiUrl: e.DEVCREW_GITHUB_API.replace(/\/+$/, ""), token: e.DEVCREW_GITHUB_TOKEN }),
     projects: Object.freeze({
       reposDir: path.resolve(e.DEVCREW_REPOS_DIR ?? path.join(process.cwd(), ".cache", "repos")),
       root: path.resolve(e.DEVCREW_PROJECTS_ROOT ?? path.dirname(process.cwd())),
@@ -619,14 +617,8 @@ export const KEYS = [
   },
   {
     key: "DEVCREW_GITHUB_TOKEN",
-    label: "GitHub token (read-only)",
-    help: "A fine-grained token with read-only access to the repositories DevCrew reads (Issues, Pull requests and Actions: read). Needed for private repositories. DevCrew never writes to GitHub with it.",
-    kind: "secret",
-  },
-  {
-    key: "DEVCREW_GITHUB_PR_TOKEN",
-    label: "GitHub token for pull requests",
-    help: "A second fine-grained token, for the repositories DevCrew may open pull requests on, with Pull requests: read and write and nothing else. Used only after you type yes, to open a draft pull request; the branch itself is pushed with your own git sign-in. DevCrew never merges with it.",
+    label: "GitHub token",
+    help: "A fine-grained token for the repositories DevCrew works with: Issues and Actions: read, and Contents and Pull requests: read and write. Needed for private repositories, and to open a draft pull request after you type yes: DevCrew then pushes a new branch with it and opens the draft. DevCrew never merges with it.",
     kind: "secret",
   },
   {
@@ -665,13 +657,6 @@ export function keySettings(envFile = ".env", started: Record<string, string | u
   const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
   const current = parseConfig({ ...fromFile, ...started });
   const overridden = Boolean(started.DEVCREW_ANTHROPIC_API_KEY?.trim() || fromFile.DEVCREW_ANTHROPIC_API_KEY?.trim());
-  // The read-only token and the pull-request token must be two tokens: when they are one, the token DevCrew promises
-  // never to write with can write. Compared here, never shown.
-  const valueOf = (key: KeyName) => started[key]?.trim() || fromFile[key]?.trim() || undefined;
-  const readToken = valueOf("DEVCREW_GITHUB_TOKEN");
-  const sameToken = readToken !== undefined && readToken === valueOf("DEVCREW_GITHUB_PR_TOKEN");
-  const sameTokenNote =
-    "This is the same token as the one for pull requests, so it can write to GitHub too. Make a second token with read-only access and save it here.";
   return {
     auth: current.auth.mode,
     keys: KEYS.map((k) => {
@@ -688,7 +673,6 @@ export function keySettings(envFile = ".env", started: Record<string, string | u
         ...(k.key === "ANTHROPIC_API_KEY" && overridden
           ? { note: "DEVCREW_ANTHROPIC_API_KEY is also set in .env or the shell, and DevCrew uses it instead of this one." }
           : {}),
-        ...((k.key === "DEVCREW_GITHUB_TOKEN" || k.key === "DEVCREW_GITHUB_PR_TOKEN") && sameToken ? { note: sameTokenNote } : {}),
       };
     }),
   };
@@ -774,8 +758,7 @@ export function redactConfig(config: Config): unknown {
       : "not configured",
     github: {
       ...config.github,
-      token: config.github.token ? mask(config.github.token) : "not set (public repositories only)",
-      prToken: config.github.prToken ? mask(config.github.prToken) : "not set (open-pr cannot open pull requests)",
+      token: config.github.token ? mask(config.github.token) : "not set (public repositories only, and open-pr cannot open pull requests)",
     },
   };
 }

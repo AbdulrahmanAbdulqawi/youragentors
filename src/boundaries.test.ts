@@ -112,16 +112,16 @@ test("only the listed files start other programs", () => {
       "src/proposal.ts":
         "runs git to build an implementer's proposal as a commit in its own scratch repository under the system temp folder; the target repository is only read",
       "src/open-pr.ts":
-        "after a person types yes, runs git push (a new devcrew/* branch, never forced, with the person's own git sign-in); the draft pull request is opened over GitHub's API (decision D13), see the network rule; for a fix of a devcrew/* pull request (decision D9), into that pull request's branch; see the push and merge rules below",
+        "after a person types yes, runs git push (a new devcrew/* branch, never forced, with DEVCREW_GITHUB_TOKEN sent as a header to github.com, decision D18); the draft pull request is opened over GitHub's API (decision D13), see the network rule; for a fix of a devcrew/* pull request (decision D9), into that pull request's branch; see the push and merge rules below",
       "src/pr-branch.ts":
-        "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with the person's git sign-in); and decision D11 (2026-11-22): stacks a plan's proposals as commits in its own bare copy under .cache/stacks/ (init, worktree add and remove, apply, commit, update-ref there), so a spec can start from the proposals it builds on; the target repository is only read",
+        "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with DEVCREW_GITHUB_TOKEN as a header when it is set, decision D18, else the person's git sign-in); and decision D11 (2026-11-22): stacks a plan's proposals as commits in its own bare copy under .cache/stacks/ (init, worktree add and remove, apply, commit, update-ref there), so a spec can start from the proposals it builds on; the target repository is only read",
       "src/sandbox.ts":
         "decision D1 (v3): runs git archive and tar to copy a commit into its own temp folder, and docker to run a project's test command there with no network, no env, no root and hard limits; never pulls or builds images",
       "src/practice.ts":
         "Mentor v1 (item M2): runs git (init, add, commit, rev-parse, diff) in a lesson's own copy of the practice project under DevCrew's git-ignored .cache/practice/, or in a throwaway copy under the system temp folder for the teacher's golden set (item M5); never in practice/ itself or any other repository"
       ,
       "src/project-sources.ts":
-        "2026-11-29 (asked for by Abdulrahman): runs git only inside DevCrew's own repos folder (config.projects.reposDir): clone a GitHub repository there with the read-only token (decision D5) and give it local branches, update that copy (fetch, reset to what was fetched), and make an uploaded folder a git project (init, add, commit); and, for the screen on this Windows computer only, PowerShell to show Windows' own folder window; never in a folder read in place",
+        "2026-11-29 (asked for by Abdulrahman): runs git only inside DevCrew's own repos folder (config.projects.reposDir): clone a GitHub repository there with the GitHub token (decision D18) and give it local branches, update that copy (fetch, reset to what was fetched), and make an uploaded folder a git project (init, add, commit); and, for the screen on this Windows computer only, PowerShell to show Windows' own folder window; never in a folder read in place",
       "src/implement-golden.ts":
         "runs scripts/make-implement-fixtures.mjs to build the scratch implement-golden repository; implement only reads it",
       "src/review-golden.ts":
@@ -153,9 +153,9 @@ test("only the listed files use the network", () => {
       "src/trace.ts": "sends one trace per run to the self-hosted Langfuse, when it is configured",
       "src/web.ts": "serves the local screen on 127.0.0.1",
       "src/github.ts":
-        "reads GitHub's REST API (decision D5): GET requests only, to the configured API host, with the read-only token from config; never writes to GitHub",
+        "reads GitHub's REST API (decision D5): GET requests only, to the configured API host, with the GitHub token from config (decision D18); never writes to GitHub: the one write is src/open-pr.ts's",
       "src/open-pr.ts":
-        "decision D13: GitHub's REST API with DEVCREW_GITHUB_PR_TOKEN from config, to the configured API host only: one GET of the repository to check the token before anything is pushed, and, after a person types yes and the branch is pushed, one POST that opens it as a draft pull request; and, only when the person also ticked it, joins that draft to the GitHub stack of the DevCrew pull request it is built on (decided by Abdulrahman, 2026-11-23): one GET of that one's stack and one POST that makes the stack or adds the draft on top",
+        "decisions D13 and D18: GitHub's REST API with DEVCREW_GITHUB_TOKEN from config, to the configured API host only: one GET of the repository to check the token before anything is pushed, and, after a person types yes and the branch is pushed, one POST that opens it as a draft pull request; and, only when the person also ticked it, joins that draft to the GitHub stack of the DevCrew pull request it is built on (decided by Abdulrahman, 2026-11-23): one GET of that one's stack and one POST that makes the stack or adds the draft on top",
       "web/app.js": "the screen's page, talking only to its own local server (src/web.ts)",
       "web/sign-in.js": "the sign-in page: one POST of the typed password to its own server's /api/sign-in (src/web.ts), nothing else",
       "scripts/make-review-fixtures.mjs":
@@ -246,14 +246,18 @@ test("only src/open-pr.ts pushes to a target or opens a pull request", () => {
   });
 });
 
-test("pull requests are opened only with the pull-request token, never the read-only one (decisions D5 and D13)", () => {
+test("one GitHub token for everything, and it reaches git only as a header from gitTokenOptions (decision D18)", () => {
   const files = nonTestFiles();
   const calls = files.flatMap((f) => [...f.source.matchAll(/gitHubPullRequests\(\{([^}]*)\}/g)].map((m) => ({ path: f.path, args: m[1]! })));
   assert.ok(calls.length >= 2, "the screen and the command line both open pull requests through gitHubPullRequests");
   for (const call of calls) {
-    assert.match(call.args, /\btoken:\s*config\.github\.prToken\b/, `${call.path} must give gitHubPullRequests config.github.prToken, not the read-only token`);
+    assert.match(call.args, /\btoken:\s*config\.github\.token\b/, `${call.path} must give gitHubPullRequests config.github.token`);
   }
-  for (const f of files) assert.doesNotMatch(f.source, /createGitHubReader\([^)]*prToken/, `${f.path}: the reader stays read-only (D5)`);
+  for (const f of files) assert.doesNotMatch(f.source, /prToken|DEVCREW_GITHUB_PR_TOKEN/, `${f.path}: there is no second GitHub token any more`);
+  // The token goes to git as a header for one command, built in one place: never in a URL or a repository's settings.
+  const headers = files.filter((f) => /extraheader/i.test(f.source)).map((f) => f.path);
+  assert.deepEqual(headers, ["src/github.ts"], "only gitTokenOptions in src/github.ts builds git's token header");
+  for (const f of files) assert.doesNotMatch(f.source, /https:\/\/[^"'`\s]*\$\{[^}]*token[^}]*\}@/i, `${f.path}: a token in a URL`);
 });
 
 test("only src/pr-branch.ts fetches commits from a remote, and only into DevCrew's own copy", () => {

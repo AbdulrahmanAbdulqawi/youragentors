@@ -3,13 +3,14 @@
 //
 // Copies live in DevCrew's own repos folder (config.projects.reposDir) and are the only project folders DevCrew
 // writes or removes. A folder read in place is never written, and removing such a project leaves it alone.
-// A GitHub copy is made and updated with the read-only token only (decision D5): it is never pushed from.
+// A GitHub copy is made and updated with the GitHub token (decision D18): it is never pushed from.
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { gitTokenOptions } from "./github.ts";
 
 /** Raised for anything the person can fix: the message is shown as it is. */
 export class SourceError extends Error {}
@@ -92,9 +93,8 @@ export function parseGitHubRepo(input: string): { owner: string; repo: string } 
   return { owner: m[1]!, repo: m[2]! };
 }
 
-/** git's own options for reading GitHub with the read-only token; nothing when there is no token (a public repository). */
-const tokenOptions = (token: string | undefined): string[] =>
-  token ? ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`] : [];
+/** git's own options for reading GitHub with the GitHub token; nothing when there is no token (a public repository). */
+const tokenOptions = (token: string | undefined): string[] => (token ? gitTokenOptions(token) : []);
 
 const checkBranch = (branch: string) => {
   if (!/^[\w./-]{1,200}$/.test(branch) || branch.startsWith("-") || branch.includes("..")) throw new SourceError(`"${branch}" is not a branch name.`);
@@ -104,7 +104,7 @@ const checkBranch = (branch: string) => {
 /**
  * Copies a GitHub repository into DevCrew's own folder as `<reposDir>/<name>`, checked out at `branch`, with a local
  * branch for each of its branches so Review and Implement can pick them. Never overwrites a folder; the token is
- * read-only and passed to git for this call only, never written to the copy's settings.
+ * passed to git for this call only, never written to the copy's settings.
  */
 export async function copyFromGitHub(
   args: { reposDir: string; owner: string; repo: string; name: string; branch?: string; token?: string },

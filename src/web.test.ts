@@ -846,7 +846,7 @@ test("the screen opens a draft pull request only after the word yes, and never p
   try {
     const noToken = await call("GET", `/api/proposals/${prId}/pr`);
     assert.equal(noToken.status, 400, noToken.text);
-    assert.match(JSON.parse(noToken.text).error, /DEVCREW_GITHUB_PR_TOKEN, which is not set\. Make a fine-grained GitHub token .*Pull requests: read and write/);
+    assert.match(JSON.parse(noToken.text).error, /DEVCREW_GITHUB_TOKEN, which is not set\. DEVCREW_GITHUB_TOKEN must be a fine-grained GitHub token .*Contents and Pull requests: read and write/);
     const refused = await call("POST", `/api/proposals/${prId}/pr`, { origin, body: { confirm: "yes" } });
     assert.equal(refused.status, 400, refused.text);
   } finally {

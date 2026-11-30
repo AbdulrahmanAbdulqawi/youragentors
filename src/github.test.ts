@@ -209,5 +209,5 @@ test("the token comes from config and is masked when the config is printed", () 
   assert.doesNotMatch(printed, new RegExp(TOKEN));
   assert.match(printed, /…ABCD/);
   const none = parseConfig({ DATABASE_URL: "postgres://x", DEVCREW_AUTH: "subscription", DEVCREW_GITHUB_API: "http://127.0.0.1:9/" });
-  assert.deepEqual(none.github, { apiUrl: "http://127.0.0.1:9", token: undefined, prToken: undefined });
+  assert.deepEqual(none.github, { apiUrl: "http://127.0.0.1:9", token: undefined });
 });

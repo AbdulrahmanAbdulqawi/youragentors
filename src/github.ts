@@ -2,7 +2,7 @@
 // API that only reads. It lists issues by label, failed CI runs (and, for
 // item 4.3, a run's failed jobs and steps), and reads a pull request and its
 // comments. It sends only GET requests (one function makes every
-// request, with the method fixed), with a fine-grained, read-only token from
+// request, with the method fixed), with the GitHub token (decision D18) from
 // config when one is set. The token goes only into the Authorization header
 // of requests to the configured API host; it is never logged or put in an
 // error message.
@@ -91,7 +91,7 @@ export interface GitHubReader {
   pullRequestComments(owner: string, repo: string, number: number): Promise<Comment[]>;
   pullRequest(owner: string, repo: string, number: number): Promise<PullRequest>;
   failedJobs(owner: string, repo: string, runId: number): Promise<FailedJob[]>;
-  /** The repositories the read-only token can see, newest change first (the Projects page's "From GitHub", 2026-11-29). */
+  /** The repositories the GitHub token can see, newest change first (the Projects page's "From GitHub", 2026-11-29). */
   repositories(): Promise<Repository[]>;
 }
 
@@ -187,7 +187,7 @@ export function createGitHubReader(
 
   return {
     async repositories() {
-      if (!options.token) throw new GitHubError("Save the read-only GitHub token on Settings to list your repositories, or paste a public repository's link.");
+      if (!options.token) throw new GitHubError("Save the GitHub token on Settings to list your repositories, or paste a public repository's link.");
       const items = await list("/user/repos", { sort: "updated" });
       return items.map((r) => ({
         fullName: String(r.full_name ?? ""),
@@ -283,4 +283,20 @@ export function createGitHubReader(
         }));
     },
   };
+}
+
+/**
+ * The git options that send DEVCREW_GITHUB_TOKEN to github.com for one command (decision D18, 2026-11-30): a header
+ * given to that git call only, never in a URL, a repository's settings or a log, with the person's own credential
+ * helper switched off so a missing or wrong token fails instead of asking.
+ */
+export function gitTokenOptions(token: string): string[] {
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  return ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`, "-c", "credential.helper="];
+}
+
+/** What a program said, with the token taken out, as itself and as git's header carries it. */
+export function hideToken(text: string, token: string | undefined): string {
+  if (!token) return text;
+  return text.replaceAll(token, "…").replaceAll(Buffer.from(`x-access-token:${token}`).toString("base64"), "…");
 }
