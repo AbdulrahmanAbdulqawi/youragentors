@@ -19,6 +19,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { BRANCH_PREFIX, parseGitHubRemote } from "./open-pr.ts";
 import { gitRead } from "./repo.ts";
+import { gitTokenOptions, hideToken } from "./github.ts";
 
 const run = promisify(execFile);
 
@@ -43,6 +44,8 @@ export interface PrBranchOptions {
   dir?: string;
   /** Where to fetch from instead of the origin's URL. Tests give a local bare repository; nothing else sets it. */
   fetchUrl?: (originUrl: string) => string;
+  /** DEVCREW_GITHUB_TOKEN, sent to github.com when fetching, as decision D18 says; unset, the person's own git sign-in. */
+  token?: string;
 }
 
 /**
@@ -80,7 +83,7 @@ async function copyOf(targetRoot: string, options: PrBranchOptions): Promise<{ t
 /**
  * Fetches a devcrew/* branch from the target's GitHub origin into DevCrew's
  * own copy and returns the copy's folder and the commit the branch is at. The
- * person's own git sign-in is used, as for open-pr. The target is only read.
+ * GitHub token is sent when one is set (decision D18), else the person's own git sign-in. The target is only read.
  */
 export async function fetchPrBranch(targetRoot: string, branch: string, options: PrBranchOptions = {}): Promise<{ repoRoot: string; commit: string }> {
   if (!isPrBranch(branch)) {
@@ -112,9 +115,9 @@ export async function fetchPrBranch(targetRoot: string, branch: string, options:
   await copyGit(copy, ["config", "remote.origin.url", originUrl]);
   const from = options.fetchUrl ? options.fetchUrl(originUrl) : originUrl;
   try {
-    await copyGit(copy, ["fetch", "-q", "--no-tags", "--end-of-options", from, `refs/heads/${branch}`]);
+    await copyGit(copy, [...(options.token ? gitTokenOptions(options.token) : []), "fetch", "-q", "--no-tags", "--end-of-options", from, `refs/heads/${branch}`]);
   } catch (error) {
-    throw new PrBranchError(`Fetching ${branch} from ${originUrl} failed: ${stderrOf(error)}`);
+    throw new PrBranchError(`Fetching ${branch} from ${originUrl} failed: ${hideToken(stderrOf(error), options.token)}`);
   }
   const commit = (await copyGit(copy, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).trim();
   // DevCrew's own ref in its own copy; nothing is pushed.

@@ -96,7 +96,7 @@ export interface WebDeps {
   proposalsDir?: string;
   /** How open-pr runs git; tests give a fake. */
   openPrRunner?: Runner;
-  /** How open-pr checks its token and opens the draft (decision D13); tests give a fake. Defaults to GitHub's API with config.github.prToken. */
+  /** How open-pr checks its token, pushes and opens the draft (decision D18); tests give a fake. Defaults to GitHub with config.github.token. */
   pullRequests?: PullRequestApi;
   /** How the sandbox runs a project's tests; tests give a fake. */
   sandboxRun?: (request: SandboxRequest) => Promise<SandboxResult>;
@@ -612,6 +612,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     return { ...job, progress: meter.count ? { ...progress, count: meter.count } : progress };
   };
 
+  // DevCrew's own pull-request branches are fetched with the GitHub token when there is one (decision D18); tests give theirs.
+  const prBranches: PrBranchOptions | undefined = deps.prBranches ?? (config.github.token ? { token: config.github.token } : undefined);
+
   /** For a scan: the indexer's "embedded 640/2270" lines, as a real count of the project read so far. */
   const countFrom = (job: Job, line: string) => {
     const m = /^embedded (\d+)\/(\d+)$/.exec(line);
@@ -638,7 +641,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   }
 
   /** The repository to read at `base`: the project's folder, or DevCrew's copy when the base is a devcrew/* branch (item 4.3). */
-  const readAt = (root: string, base: string): Promise<string> => repoForBase(root, base, deps.prBranches);
+  const readAt = (root: string, base: string): Promise<string> => repoForBase(root, base, prBranches);
 
   async function reviewRow(id: string): Promise<ReviewRow> {
     if (!/^\d{1,15}$/.test(id)) throw new HttpError(404, "There is no such review.");
@@ -1215,7 +1218,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       run: async (match) => {
         const { name, root } = await project(decodeURIComponent(match[1]!));
         return start("refresh", name, "Looking for files that changed.", async (job) => {
-          // A copy made from GitHub first takes in its branch's new commits (read-only token); a folder read in place
+          // A copy made from GitHub first takes in its branch's new commits (with the GitHub token); a folder read in place
           // and an uploaded copy are read as they are.
           if (isCopy(config.projects.reposDir, root)) {
             job.message = "Bringing in new commits from GitHub.";
@@ -1242,7 +1245,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       },
     },
     {
-      // The repositories the read-only GitHub token can see.
+      // The repositories the GitHub token can see.
       method: "GET",
       pattern: /^\/api\/projects\/github$/,
       run: async () => {
@@ -1383,7 +1386,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           throw new HttpError(400, "Give the pull request's number.");
         }
         try {
-          const fix = await preparePrFix(deps.github ?? createGitHubReader(config.github), root, number, deps.prBranches);
+          const fix = await preparePrFix(deps.github ?? createGitHubReader(config.github), root, number, prBranches);
           return {
             repository: fix.repository,
             number: fix.number,
@@ -1836,7 +1839,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // A finished lesson on a project is sent to the same proposals the Implement page lists (2026-11-28).
       proposalsDir,
       // A lesson from a point of a pull request's review reads that branch from the same copies Implement's fixes use.
-      ...(deps.prBranches ? { prBranches: deps.prBranches } : {}),
+      ...(prBranches ? { prBranches } : {}),
       ...(deps.lessonsDir ? { lessonsDir: deps.lessonsDir } : {}),
       ...(deps.practiceCopies ? { practiceCopies: deps.practiceCopies } : {}),
       ...(deps.lessonImplement ? { implement: deps.lessonImplement } : {}),
@@ -1860,13 +1863,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       run: deps.openPrRunner,
       github: pullRequests(),
       // A proposal built on another goes into its pull request branch, read into DevCrew's own copy (2026-11-23).
-      fetchBranch: (root, branch) => fetchPrBranch(root, branch, deps.prBranches),
+      fetchBranch: (root, branch) => fetchPrBranch(root, branch, prBranches),
     });
   }
 
   /** open-pr's GitHub API, with the pull-request token as the Settings page last saved it. */
   function pullRequests(): PullRequestApi {
-    return deps.pullRequests ?? gitHubPullRequests({ apiUrl: config.github.apiUrl, token: config.github.prToken });
+    return deps.pullRequests ?? gitHubPullRequests({ apiUrl: config.github.apiUrl, token: config.github.token });
   }
 
   return async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {

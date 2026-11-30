@@ -13,7 +13,9 @@
 #                           https://app.youragentors.com
 #   DEVCREW_WEB_PASSWORD    for the screen's sign-in page, at least 12 characters
 #   ANTHROPIC_API_KEY       billed per token
-#   DEVCREW_GITHUB_TOKEN    optional, read-only (decision D5)
+#   DEVCREW_GITHUB_TOKEN    optional: the one GitHub token (decision D18), for
+#                           reading and copying repositories and for open-pr's
+#                           push and draft pull request
 # Optional, for the test boxes' own Docker (defaults below):
 #   DEVCREW_DOCKER_MEMORY           its memory cap, like 6g
 #   DEVCREW_DOCKER_CPUS             its CPU cap, like 2
@@ -30,8 +32,6 @@
 # (TLS, made on each start), so nothing else on the server can drive it, on
 # whatever network Coolify puts it.
 #
-# Not here on purpose: the open-pr token (open-pr pushes with a person's own
-# git sign-in).
 
 services:
   # The public homepage: plain files, no secrets, no database.

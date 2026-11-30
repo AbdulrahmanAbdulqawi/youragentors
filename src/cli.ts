@@ -109,9 +109,9 @@ Commands:
   open-pr <proposal-folder> [--plan-only]
                                   Open a DRAFT pull request from a ready proposal you have read: shows the
                                   plan, waits for you to type yes, then pushes its change.patch as a new
-                                  devcrew/* branch (never forced, never an existing branch) with your own
-                                  git sign-in, and opens it as a draft through GitHub's API with
-                                  DEVCREW_GITHUB_PR_TOKEN (checked before anything is pushed). DevCrew
+                                  devcrew/* branch (never forced, never an existing branch) and opens it
+                                  as a draft through GitHub's API, both with DEVCREW_GITHUB_TOKEN
+                                  (checked before anything is pushed). DevCrew
                                   never merges: you review, let CI run and merge on GitHub.
                                   --plan-only shows the plan and pushes nothing.
   teacher-golden [file]           Run the teacher's calls of one lesson for each practice bug (default
@@ -530,7 +530,7 @@ async function main(argv: string[]): Promise<number> {
     const config = loadConfig();
     const projectRoot = await resolveRepo(repoPath);
     const started = Date.now();
-    const fix = await preparePrFix(createGitHubReader(config.github), projectRoot, number);
+    const fix = await preparePrFix(createGitHubReader(config.github), projectRoot, number, config.github.token ? { token: config.github.token } : {});
     await writeFile(values.out, `${fix.ticket}\n`, { flag: "wx" });
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
     const name = values.name ? ` --name ${values.name}` : "";
@@ -738,7 +738,7 @@ async function main(argv: string[]): Promise<number> {
     const [folder] = rest;
     if (!folder) throw new UsageError("open-pr needs the proposal folder an implement run wrote.");
     const config = loadConfig();
-    const pullRequests = gitHubPullRequests({ apiUrl: config.github.apiUrl, token: config.github.prToken });
+    const pullRequests = gitHubPullRequests({ apiUrl: config.github.apiUrl, token: config.github.token });
     const plan = await planOpenPr(folder, { github: pullRequests });
     if (values["plan-only"]) {
       console.log(describePrPlan(plan));

@@ -246,10 +246,10 @@ test("refused before anything is pushed: not ready, not GitHub, no token or a to
     // No pull-request token (decision D13): refused while planning, with no request sent.
     const requests: string[] = [];
     const noToken = gitHubPullRequests({ apiUrl: "https://api.github.com", fetchImpl: async (url) => (requests.push(url), new Response("{}")) });
-    await assert.rejects(planOpenPr(w.proposal, { run: w.run, github: noToken, now: NOW }), /DEVCREW_GITHUB_PR_TOKEN, which is not set/);
+    await assert.rejects(planOpenPr(w.proposal, { run: w.run, github: noToken, now: NOW }), /pushes the branch and opens the pull request with DEVCREW_GITHUB_TOKEN, which is not set/);
     assert.deepEqual(requests, []);
     // A token that cannot see the repository: refused too.
-    const blind: PullRequestApi = { ...w.github, check: async () => Promise.reject(new OpenPrError("DEVCREW_GITHUB_PR_TOKEN may not see acme/shop")) };
+    const blind: PullRequestApi = { ...w.github, check: async () => Promise.reject(new OpenPrError("DEVCREW_GITHUB_TOKEN may not see acme/shop")) };
     await assert.rejects(planOpenPr(w.proposal, { run: w.run, github: blind, now: NOW }), /may not see acme\/shop/);
 
     const result = JSON.parse(readFileSync(path.join(w.proposal, "result.json"), "utf8"));
@@ -356,8 +356,8 @@ test("GitHub's API with the pull-request token: one GET to check, one POST for a
     errors.push(error.message);
   };
   const open = (a: PullRequestApi) => a.openDraft(repo, { base: "main", head: "devcrew/x", title: "t", body: "b" });
-  await refusal(401, { message: "Bad credentials" }, (a) => a.check(repo), /refused DEVCREW_GITHUB_PR_TOKEN: it is wrong or has expired \(GitHub says: Bad credentials\)/);
-  await refusal(404, { message: "Not Found" }, (a) => a.check(repo), /DEVCREW_GITHUB_PR_TOKEN may not see acme\/shop.*Pull requests: read and write/);
+  await refusal(401, { message: "Bad credentials" }, (a) => a.check(repo), /refused DEVCREW_GITHUB_TOKEN: it is wrong or has expired \(GitHub says: Bad credentials\)/);
+  await refusal(404, { message: "Not Found" }, (a) => a.check(repo), /DEVCREW_GITHUB_TOKEN may not see acme\/shop.*Contents and Pull requests: read and write/);
   await refusal(403, { message: `Resource not accessible by personal access token ${token}` }, open, /may not open pull requests on acme\/shop \(GitHub says: Resource not accessible by personal access token …\)/);
   await refusal(
     422,
@@ -373,6 +373,43 @@ test("GitHub's API with the pull-request token: one GET to check, one POST for a
   assert.match(offline.message, /GitHub could not be reached/);
   errors.push(offline.message);
   assert.ok(errors.every((m) => !m.includes(token) && !m.includes("secretsecret")), "no error message holds the token");
+});
+
+test("the push and its checks go to GitHub's https address with the one token as a header, whatever form the origin has (decision D18)", async () => {
+  const token = "github_pat_11AAAA0secretsecretsecretWXYZ";
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  const api = gitHubPullRequests({ apiUrl: "https://api.github.com", token, fetchImpl: async () => new Response("{}", { status: 200 }) });
+  // git gets the token as a header for that one command, with the person's own credential helper switched off.
+  const seen: string[][] = [];
+  await api.git!(async (_program, args) => (seen.push(args), "ok"), ["ls-remote", "--heads", "https://github.com/acme/shop.git"]);
+  assert.deepEqual(seen[0]!.slice(0, 4), ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`, "-c", "credential.helper="]);
+  assert.ok(seen[0]!.every((a) => !a.includes(token)), "the token itself is in no argument, only its header form");
+  // What git says is cleaned of the token, in both forms, and says what the token needs.
+  const failed = await api.git!(async () => Promise.reject(new Error(`git push failed: fatal: ${token} ${basic} 403`)), ["push"]).then(() => assert.fail("should fail"), (e: Error) => e);
+  assert.ok(failed instanceof OpenPrError);
+  assert.ok(!failed.message.includes(token) && !failed.message.includes(basic), "no error holds the token");
+  assert.match(failed.message, /Contents and Pull requests: read and write/);
+  // No token: refused before git runs.
+  const none = gitHubPullRequests({ apiUrl: "https://api.github.com" });
+  let ran = false;
+  await assert.rejects(none.git!(async () => ((ran = true), ""), ["push"]), /DEVCREW_GITHUB_TOKEN, which is not set/);
+  assert.equal(ran, false);
+
+  // An origin written the ssh way: checks and the push still go to https://github.com/acme/shop.git, through the token.
+  const w = makeWorld({ origin: "git@github.com:acme/shop.git" });
+  try {
+    const through: string[][] = [];
+    const github: PullRequestApi = { ...w.github, git: (run, args) => (through.push(args), run("git", args)) };
+    const plan = await planOpenPr(w.proposal, { run: w.run, github, now: NOW });
+    assert.equal(plan.pushUrl, GITHUB_URL);
+    assert.equal(plan.remoteUrl, "git@github.com:acme/shop.git", "the plan still shows the origin as it is written");
+    const opened = await openPr(plan, { run: w.run, github, confirm: async () => true });
+    assert.deepEqual(through.map((a) => a[a.indexOf(GITHUB_URL) - 1] ?? a[0]), ["--heads", "--heads", "push"], "both checks and the push went through the token");
+    assert.ok(through.every((a) => a.includes(GITHUB_URL)));
+    assert.equal(git(w.bare, "rev-parse", plan.branch).trim(), opened!.commit);
+  } finally {
+    rmSync(w.root, { recursive: true, force: true });
+  }
 });
 
 test("a proposal built on another goes into that one's pull request branch, checked file for file, and joins its GitHub stack when asked (2026-11-23)", async () => {

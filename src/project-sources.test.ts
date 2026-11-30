@@ -48,7 +48,7 @@ test("a GitHub repository is named by its link or owner/name, and nothing else",
   }
 });
 
-test("copying from GitHub passes the read-only token to git only for that call, never in the link, and makes local branches", async () => {
+test("copying from GitHub passes the GitHub token to git only for that call, never in the link, and makes local branches", async () => {
   const calls: { args: string[]; cwd?: string }[] = [];
   const fake = async (program: string, args: string[], options: { cwd?: string } = {}) => {
     calls.push({ args, cwd: options.cwd });

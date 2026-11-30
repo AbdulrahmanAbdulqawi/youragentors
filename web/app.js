@@ -1448,7 +1448,7 @@ function addProjectSheet(status, projects, run, error) {
         h("li", {}, t("One upload can be up to {0} after the left-out folders.", kb(status.uploadMaxBytes)))));
   }
 
-  // ---- GitHub: a copy in the screen's own folder, made with the read-only token
+  // ---- GitHub: a copy in the screen's own folder, made with the GitHub token
   function githubPanel() {
     const repository = h("input", { id: "gh-repo", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "https://github.com/owner/repo" });
     const branch = h("input", { id: "gh-branch", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "Its main branch" });
@@ -1479,7 +1479,7 @@ function addProjectSheet(status, projects, run, error) {
         h("div", { class: "field narrow" }, h("label", { for: "gh-branch" }, "Branch"), branch),
         h("div", { class: "field narrow" }, h("label", { for: "gh-name" }, "Name on the screen"), name),
         h("button", { class: "btn primary", type: "submit" }, "Copy and read it")),
-      h("p", { class: "small muted" }, h("strong", {}, "Where it goes: "), t("the screen’s own copy in {0}. Refresh on Projects brings in new commits. Nothing is ever pushed back from this copy. Private repositories are copied with the read-only GitHub token from Settings.", status.reposDir)));
+      h("p", { class: "small muted" }, h("strong", {}, "Where it goes: "), t("the screen’s own copy in {0}. Refresh on Projects brings in new commits. Nothing is ever pushed back from this copy. Private repositories are copied with the GitHub token from Settings.", status.reposDir)));
   }
 
   const sheet = h("section", { class: "sheet add-sheet", "aria-label": "Add a project" }, h("h2", { class: "title" }, "Add a project"), tabs, panel);
@@ -2471,7 +2471,7 @@ function prBox(p) {
         t("Also join it to {0}'s GitHub stack. GitHub then moves it down by itself after each merge. A stack is a straight line: if {1} already has another pull request on top, this one stays a plain one.", parentName, parentName)),
       plan.fix && h("div", { class: "notice" }, t("A fix for DevCrew's pull request on {0}. It goes into that branch as a draft of its own; merging it there updates that pull request. DevCrew never pushes to {1} itself.", plan.baseBranch, plan.baseBranch)),
       plan.baseMoved && h("div", { class: "notice" }, t("{0} has changed on GitHub since this proposal was made, so the pull request may show conflicts.", plan.baseBranch)),
-      h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch, with your own git sign-in, and opens a draft pull request with the GitHub token for pull requests from Settings. It never merges: you review it, let CI run and merge it on GitHub."),
+      h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch and opens a draft pull request, both with the GitHub token from Settings. It never merges: you review it, let CI run and merge it on GitHub."),
       h("div", { class: "field" }, h("label", { for: "pr-yes" }, "Type yes to push the branch and open the draft"), typed),
       h("div", { class: "row" }, go, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Cancel")),
       status);
