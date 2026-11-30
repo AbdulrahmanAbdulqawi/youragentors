@@ -144,6 +144,8 @@ const db = {
       return { rowCount: root ? 1 : 0, rows: root ? [{ name: params[0], root }] : [] };
     }
     if (sql.trim() === "SELECT name FROM repos") return { rows: [...repos.keys()].map((name) => ({ name })) };
+    // The owner's header reads the month's spend.
+    if (sql.includes("AS spent FROM runs")) return { rows: [{ spent: "0" }] };
     // Indexing a copy reads its counts back once its chunks are written.
     if (sql.includes("RETURNING file_count, chunk_count")) return { rowCount: 1, rows: [{ file_count: 1, chunk_count: 1 }] };
     if (sql.includes("INSERT INTO people")) {
@@ -185,6 +187,8 @@ writeFileSync(path.join(proposalsDir, proposalId, "change.patch"), patch);
 /** The copies and refreshes asked for, with the token each was given. */
 const copies: { owner: string; repo: string; token?: string }[] = [];
 const refreshed: { root: string; token?: string }[] = [];
+/** While set, a Refresh waits for it: a job held running (G8). */
+let hold: Promise<void> | undefined;
 
 let screen: Server;
 before(async () => {
@@ -229,6 +233,7 @@ before(async () => {
       },
       updateCopy: async (args) => {
         refreshed.push({ root: args.root, ...(args.token ? { token: args.token } : {}) });
+        if (hold) await hold;
         return true;
       },
       gitHubSignIn: { webUrl: githubUrl, apiUrl: githubUrl },
@@ -372,6 +377,45 @@ test("a person's issues and draft pull request go to GitHub with their own token
     assert.ok(!args.join(" ").includes(Buffer.from(`x-access-token:${ownerToken}`).toString("base64")), "never the owner's");
   }
   assert.ok(git(github.get("alpha-person/a-proj")!, "branch", "--list", "devcrew/*").trim(), "a new devcrew/* branch is on GitHub");
+});
+
+test("one job at a time: a person waiting is never told whose job runs, and the owner sees everything that runs (G8)", async () => {
+  let release!: () => void;
+  hold = new Promise<void>((resolve) => (release = resolve));
+  try {
+    const started = await send("POST", "/api/projects/a-proj/refresh", a, {});
+    assert.equal(started.status, 200, started.text);
+    const id = JSON.parse(started.text).id;
+
+    // Another person: refused, with words that name no project, kind or person.
+    const waiting = await send("POST", "/api/projects/github", b, { repository: "alpha-person/a-new", name: "b-copy" });
+    assert.equal(waiting.status, 409);
+    const words = JSON.parse(waiting.text).error as string;
+    assert.equal(words, "Another job is running on this screen. Try again when it has finished.");
+    for (const secret of ["a-proj", "refresh", "alpha", "5001"]) assert.ok(!words.toLowerCase().includes(secret), `"${secret}" was said`);
+    // Their header: a job runs, not whose.
+    const theirs = JSON.parse((await send("GET", "/api/status", b)).text);
+    assert.equal(theirs.job, null);
+    assert.equal(theirs.busy, true);
+    assert.equal(theirs.othersJob, undefined);
+    assert.equal((await send("GET", `/api/jobs/${id}`, b)).status, 404);
+
+    // The one whose job it is, and the owner, are told what runs.
+    const own = await send("POST", "/api/projects/a-proj/refresh", a, {});
+    assert.match(JSON.parse(own.text).error, /DevCrew is busy \(refresh of a-proj\)/);
+    assert.equal(JSON.parse((await send("GET", "/api/status", a)).text).job.id, id);
+    const ownerWaits = await send("POST", "/api/projects/shop/refresh", owner, {});
+    assert.equal(ownerWaits.status, 409);
+    assert.match(JSON.parse(ownerWaits.text).error, /DevCrew is busy \(refresh of a-proj\)/);
+    const ownerSees = JSON.parse((await send("GET", "/api/status", owner)).text);
+    assert.deepEqual({ job: ownerSees.job, busy: ownerSees.busy, kind: ownerSees.othersJob.kind, project: ownerSees.othersJob.project }, { job: null, busy: true, kind: "refresh", project: "a-proj" });
+  } finally {
+    release();
+    hold = undefined;
+  }
+  // Once it has finished, the screen is free for anyone.
+  for (let i = 0; i < 600 && JSON.parse((await send("GET", "/api/status", b)).text).busy; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(JSON.parse((await send("GET", "/api/status", b)).text).busy, false);
 });
 
 test("a person whose GitHub is forgotten is asked to sign in again, and is never given the owner's token instead", async () => {

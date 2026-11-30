@@ -724,13 +724,14 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   const jobIsMine = (job: Job, who: Who) => (job.owner ?? "owner") === ownerKey(who);
 
   /**
-   * Refuses while another job runs: one at a time on the screen (decision G-D4). Someone else's job is never named
-   * (G5, G8): its kind and project are said only to the one whose it is.
+   * Refuses while another job runs: one at a time on the screen (decision G-D4). A person waiting is never told whose
+   * job it is, its kind or its project (G8); the owner, who may see everything that runs, is told as before, and so is
+   * the one whose job it is.
    */
   function refuseWhileBusy(who: Who): void {
     const busy = running();
     if (!busy) return;
-    if (jobIsMine(busy, who)) throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
+    if (who.kind === "owner" || jobIsMine(busy, who)) throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
     throw new HttpError(409, "Another job is running on this screen. Try again when it has finished.");
   }
 
@@ -1210,8 +1211,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         reviewCapUsd: config.budget.maxUsdPerReview,
         auth: config.auth.mode,
         model: config.model,
-        // Only one's own running job (G5): another person's is not named.
-        job: ((job) => (job && jobIsMine(job, who) ? job : null))(running()),
+        // The header's crew (G8): one's own running job; whether any job runs, so a person can be told to wait; and for
+        // the owner, who may see everything that runs, someone else's running job by kind and project, without its page.
+        ...((busy) => ({
+          job: busy && jobIsMine(busy, who) ? busy : null,
+          busy: busy !== undefined,
+          ...(who.kind === "owner" && busy && !jobIsMine(busy, who) ? { othersJob: { kind: busy.kind, project: busy.project, startedAt: busy.startedAt } } : {}),
+        }))(running()),
         // The online screen (behind a public address) uploads folders; the one on this computer reads them in place.
         online: config.web.publicUrl !== undefined,
         // Whether this screen builds and runs test boxes (DEVCREW_TEST_BOXES); they need Docker.
@@ -2256,6 +2262,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.setHeader(name, value);
     const method = request.method ?? "GET";
     const url = new URL(request.url ?? "/", "http://local");
+    // The older project names are the owner's before anything is answered (G5): start-up's one write is done first,
+    // so it never lands in the middle of someone's request. It ends on its own even when it fails (it says so).
+    await oldNamesClaimed;
     try {
       const why = refusal(method, request.headers as Record<string, string | undefined>, allowedHosts, allowedOrigins);
       if (why) throw new HttpError(403, `Refused: ${why}.`);
