@@ -1594,6 +1594,41 @@ button.pc-dot { cursor: pointer; }
 .ask-form .row { gap: 16px; }
 .ask-form .field { flex: none; }
 .ask-text { line-height: 1.65; }
+/* The answer in plain words (2026-11-30): big short answers, pictures for how it works, who gets through. */
+.ask-answer.plain { gap: 24px; }
+.plain-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 15px; color: var(--text-2); }
+.plain-ok { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; color: var(--good); }
+.plain-mark { flex: none; width: 26px; height: 26px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; }
+.plain-mark.ok { background: var(--good-bg); color: var(--good); }
+.plain-mark.no { background: var(--bad-bg); color: var(--bad); }
+.plain-body { display: flex; flex-direction: column; gap: 26px; }
+.plain-parts { display: flex; flex-wrap: wrap; gap: 18px; }
+.plain-part { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 16px; padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--field); }
+.plain-q { margin: 0; font-size: 16px; font-weight: 600; color: var(--text-2); }
+.plain-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 10px 26px; }
+.plain-step { position: relative; width: 88px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; font-size: 13px; font-weight: 600; line-height: 1.35; }
+.plain-step-icon { width: 54px; height: 54px; border-radius: 16px; background: var(--sunk); color: var(--strong); display: flex; align-items: center; justify-content: center; }
+.plain-step:last-child .plain-step-icon { background: var(--good-bg); color: var(--good); }
+/* A drawn chevron between steps, pointing the way the line reads. */
+.plain-step + .plain-step::before { content: ""; position: absolute; top: 23px; inset-inline-start: -19px; width: 7px; height: 7px; border-right: 2px solid var(--faint); border-bottom: 2px solid var(--faint); transform: rotate(-45deg); }
+[dir="rtl"] .plain-step + .plain-step::before { transform: rotate(135deg); }
+.plain-a-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.plain-a { margin: 0; flex: 1 1 260px; font-size: 23px; font-weight: 700; line-height: 1.35; text-wrap: balance; }
+.plain-verdict { padding: 0 12px; border: 3px solid currentColor; border-radius: 8px; font-size: 24px; font-weight: 700; line-height: 1.4; color: var(--strong); transform: rotate(-4deg); }
+[dir="rtl"] .plain-verdict { transform: rotate(4deg); }
+.plain-detail { margin: 0; font-size: 16px; line-height: 1.55; color: var(--text-2); }
+.plain-cases { display: flex; flex-direction: column; gap: 12px; }
+.plain-h { margin: 0; font-size: 19px; font-weight: 700; }
+.plain-case-grid { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+.plain-case { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--field); }
+.plain-case b { font-size: 16px; line-height: 1.35; }
+.plain-outcome { font-size: 15px; line-height: 1.45; color: var(--text-2); }
+.plain-note { display: flex; align-items: flex-start; gap: 12px; padding: 16px 18px; border-radius: 14px; background: var(--warn-bg); color: var(--text); }
+.plain-note svg { flex: none; color: var(--warn); }
+.plain-note p { margin: 0; font-size: 16px; line-height: 1.55; }
+.plain-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+.plain-unsure { margin: 0; flex: 1 1 420px; min-width: 0; font-size: 15px; line-height: 1.55; color: var(--text-2); }
+.plain-dev .ask-answer { padding: 0; box-shadow: none; background: transparent; }
 .cite { display: inline-block; margin: 0 2px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunk); color: var(--text); font: 12px/1.6 var(--mono); vertical-align: baseline; unicode-bidi: isolate; direction: ltr; }
 button.cite { cursor: pointer; }
 button.cite:hover, button.cite:focus-visible { border-color: var(--accent); }

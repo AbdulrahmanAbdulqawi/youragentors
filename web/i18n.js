@@ -605,6 +605,22 @@ arabic({
   Capped: "بسقف",
   "Every question is under your limit per question and your monthly limit. When nothing matches, no model is asked and it costs nothing.": "كل سؤال تحت حدّك لكل سؤال وحدّك الشهري. وإذا لم يطابق شيء، لا يُسأل أي نموذج ولا يكلّف شيئًا.",
   "Recent questions": "الأسئلة الأخيرة",
+  // The answer in plain words (2026-11-30).
+  "Answered from the project's own code": "أُجيب من كود المشروع نفسه",
+  "Checked in {0}": "فُحص في {0}",
+  "Asked {0}": "سُئل {0}",
+  "Cost {0}": "التكلفة {0}",
+  "How it works": "كيف يعمل",
+  "Who it applies to": "على من ينطبق",
+  "Goes through.": "يمرّ.",
+  "Does not go through.": "لا يمرّ.",
+  "Good to know:": "معلومة مهمة:",
+  "For developers: show the code": "للمطوّرين: اعرض الكود",
+  "Hide the code": "أخفِ الكود",
+  Yes: "نعم",
+  "The plain version was not made: {0}": "لم تُكتب النسخة البسيطة: {0}",
+  "The plain version did not pass its checks ({0}).": "لم تجتز النسخة البسيطة فحوصاتها ({0}).",
+  "The plain version cannot be written within ${0}: it could cost ${1}. No model call was made.": "لا يمكن كتابة النسخة البسيطة ضمن ${0}: قد تكلّف ${1}. لم يُستدعَ أي نموذج.",
 });
 
 // ---------------------------------------------------------------- history

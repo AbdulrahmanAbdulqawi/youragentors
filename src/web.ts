@@ -21,9 +21,10 @@ import type { LiveTests } from "./test-progress.ts";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
-import type { CallModel } from "./agent.ts";
+import { type CallModel, ModelError } from "./agent.ts";
 import { ask } from "./ask.ts";
 import { askAnswerView } from "./ask-view.ts";
+import { type PlainAnswer, plainAnswer } from "./plain-answer.ts";
 import {
   addUploadFiles,
   copyFromGitHub,
@@ -119,6 +120,8 @@ export interface WebDeps {
   lessonWritePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
   /** How the Ask page answers a question; the real Librarian (src/ask.ts) unless a test gives a fake. */
   ask?: typeof ask;
+  /** The plain version of an answer (src/plain-answer.ts); injected in tests. */
+  plain?: typeof plainAnswer;
   /** Opens the folder window on this computer; Windows' own unless a test gives a fake. */
   pickFolder?: (startAt: string) => Promise<string | null>;
   /** Copies a GitHub repository into the repos folder; git unless a test gives a fake. */
@@ -1145,8 +1148,19 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         if (question.length > ASK_QUESTION_MAX) throw new HttpError(400, `A question can be at most ${ASK_QUESTION_MAX} characters.`);
         const known = await db.query("SELECT name FROM repos WHERE name = $1", [project]);
         if (known.rowCount === 0) throw new HttpError(404, `There is no project called "${project}". Add it on Projects first.`);
+        const lang = body.lang === "ar" ? "ar" : "en";
         const result = await (deps.ask ?? ask)({ db, embed: await embed(), config, callModel: deps.callModel }, project, question);
-        return askAnswerView(result);
+        const view = askAnswerView(result);
+        if (result.outcome !== "answered") return view;
+        // The same answer in plain words, in the screen's language (2026-11-30), for someone who does not read code.
+        // When it cannot be made, the page says why and shows the answer as it is.
+        try {
+          const plain = await (deps.plain ?? plainAnswer)({ db, config, callModel: deps.callModel }, { repo: project, question, answer: result.answer, lang });
+          return { ...view, plainCostUsd: plain.costUsd, ...(plain.ok ? { plain: plain.plain } : { plainWhy: plain.why }) };
+        } catch (error) {
+          if (error instanceof BudgetError || error instanceof ModelError) return { ...view, plainWhy: error.message };
+          throw error;
+        }
       },
     },
     {
@@ -1156,19 +1170,28 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       run: async (_match, _request, url) => {
         const project = url.searchParams.get("project") ?? "";
         if (!/^[\w.-]{1,100}$/.test(project)) throw new HttpError(400, "That is not a project name.");
+        // Each question with its plain version, when one was made: the first that passed after it, for the same question.
         const found = await db.query(
-          `SELECT started_at, cost_usd, detail->>'question' AS question, detail->>'outcome' AS outcome, detail->>'answer' AS answer
-             FROM runs WHERE kind = 'ask' AND repo = $1 ORDER BY id DESC LIMIT 10`,
+          `SELECT a.started_at, a.cost_usd, a.detail->>'question' AS question, a.detail->>'outcome' AS outcome, a.detail->>'answer' AS answer,
+                  p.detail->'plain' AS plain, p.cost_usd AS plain_cost
+             FROM runs a
+             LEFT JOIN LATERAL (
+               SELECT q.detail, q.cost_usd FROM runs q
+                WHERE q.kind = 'ask-plain' AND q.repo = a.repo AND q.ok AND q.id > a.id AND q.detail->>'question' = a.detail->>'question'
+                ORDER BY q.id LIMIT 1) p ON true
+            WHERE a.kind = 'ask' AND a.repo = $1 ORDER BY a.id DESC LIMIT 10`,
           [project],
         );
+        type Row = { started_at: Date; cost_usd: string; question: string | null; outcome: string | null; answer: string | null; plain: PlainAnswer | null; plain_cost: string | null };
         return {
           capUsd: config.budget.maxUsdPerRun,
-          recent: (found.rows as { started_at: Date; cost_usd: string; question: string | null; outcome: string | null; answer: string | null }[]).map((r) => ({
+          recent: (found.rows as Row[]).map((r) => ({
             at: new Date(r.started_at).toISOString(),
-            costUsd: Number(r.cost_usd),
+            costUsd: Number(r.cost_usd) + Number(r.plain_cost ?? 0),
             question: r.question ?? "",
             outcome: r.outcome ?? "",
             answer: r.answer ?? "",
+            ...(r.plain ? { plain: r.plain } : {}),
           })),
         };
       },

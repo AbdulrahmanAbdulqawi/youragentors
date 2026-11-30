@@ -157,10 +157,10 @@ const db = {
       return { rowCount: 1, rows: [{ spec: text(d.spec), base: text(d.baseCommit), stage: text(d.stage), round: text(d.round), done: text(d.done), at: new Date() }] };
     }
     if (sql.includes("FROM runs WHERE id = $1")) return params[0] === "41" ? { rowCount: 1, rows: [row()] } : { rowCount: 0, rows: [] };
-    // The Ask page's recent questions: one earlier question on "shop".
-    if (sql.includes("WHERE kind = 'ask' AND repo = $1")) {
+    // The Ask page's recent questions: one earlier question on "shop", with the plain version made after it.
+    if (sql.includes("WHERE a.kind = 'ask' AND a.repo = $1")) {
       return params[0] === "shop"
-        ? { rowCount: 1, rows: [{ started_at: new Date(0), cost_usd: "0.047", question: "Where is a set?", outcome: "answered", answer: "In a.js [a.js:1]." }] }
+        ? { rowCount: 1, rows: [{ started_at: new Date(0), cost_usd: "0.047", question: "Where is a set?", outcome: "answered", answer: "In a.js [a.js:1].", plain: { lang: "en", parts: [{ question: "Where is it set?", answer: "On the first line of the main page." }] }, plain_cost: "0.02" }] }
         : { rowCount: 0, rows: [] };
     }
     if (sql.includes("FROM review_decisions")) return { rowCount: 0, rows: [] };
@@ -310,6 +310,8 @@ const copied: { owner: string; repo: string; name: string; branch?: string; toke
 
 /** Questions the Ask page's fake Librarian was asked. */
 const asked: { repo: string; question: string }[] = [];
+/** Answers the fake plain-words step was asked to rewrite, and in which language. */
+const plainAsked: { repo: string; lang: string; answer: string }[] = [];
 
 let lessonImplement: (args: ImplementArgs) => Promise<ImplementRun> = async () => {
   throw new Error("no lesson run in these tests");
@@ -368,6 +370,11 @@ before(async () => {
       lessonsDir: path.join(envDir, "lessons"),
       practiceCopies: path.join(envDir, "practice"),
       lessonImplement: (args) => lessonImplement(args),
+      // The plain version of an answer: a fake that records the language it was asked for.
+      plain: async (_deps, request) => {
+        plainAsked.push({ repo: request.repo, lang: request.lang, answer: request.answer });
+        return { ok: true, costUsd: 0.02, plain: { lang: request.lang, parts: [{ question: "Who can open it?", answer: "Only guests whose place is confirmed." }] } };
+      },
       // The Ask page's Librarian: a fake that records each question and answers from one piece of code.
       ask: async (_deps, repo, question) => {
         asked.push({ repo, question });
@@ -701,10 +708,19 @@ test("the Ask page asks about a known project only, and gets the cited lines and
   assert.equal(view.outcome, "answered");
   assert.deepEqual(view.citations, [{ path: "a.js", startLine: 1, endLine: 1, lines: [{ n: 1, text: "const a = 1;" }], cut: false }]);
   assert.equal(view.hits, undefined);
-  // Recent questions, and the most one may cost.
+  // The same answer in plain words, in English unless the page asks for Arabic; what it cost is said apart.
+  assert.deepEqual(plainAsked.at(-1), { repo: "shop", lang: "en", answer: "Only confirmed guests [a.js:1]." });
+  assert.equal(view.plain.parts[0].answer, "Only guests whose place is confirmed.");
+  assert.equal(view.plainCostUsd, 0.02);
+  const arabic = JSON.parse((await call("POST", "/api/ask", { origin, body: { project: "shop", question: "من يفتحه؟", lang: "ar" } })).text);
+  assert.equal(plainAsked.at(-1)!.lang, "ar");
+  assert.equal(arabic.plain.lang, "ar");
+  // Recent questions with their plain version, and the most one may cost; a question's cost includes its plain version.
   const recent = JSON.parse((await call("GET", "/api/ask?project=shop")).text);
   assert.equal(recent.recent.length, 1);
   assert.equal(recent.recent[0].question, "Where is a set?");
+  assert.equal(recent.recent[0].plain.parts[0].question, "Where is it set?");
+  assert.equal(recent.recent[0].costUsd, 0.067);
   assert.equal(typeof recent.capUsd, "number");
   assert.equal((await call("GET", "/api/ask?project=../x")).status, 400);
   // What the answers come from: the branch the folder is on and its commit (this project was never read: no commit yet).

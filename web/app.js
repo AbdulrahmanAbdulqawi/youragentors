@@ -1625,7 +1625,8 @@ function withCitations(text, citations) {
 }
 
 /** One answer: its stamp and cost, its text with citations, and the exact lines each citation points to. */
-function askAnswer(view) {
+/** The answer as the Librarian wrote it: its text with citations and the exact lines each points to. For developers. */
+function askTechnical(view) {
   const [tone, word, why] = ASK_OUTCOME[view.outcome] ?? ["warn", view.outcome, ""];
   const facts = view.earlier
     ? t("Asked {0} · {1}", when(view.earlier), money(view.costUsd))
@@ -1641,6 +1642,99 @@ function askAnswer(view) {
         h("figcaption", {}, `${c.path} · ${c.startLine === c.endLine ? t("line {0}", c.startLine) : t("lines {0}", `${c.startLine}–${c.endLine}`)}`),
         h("pre", { dir: "ltr" }, c.lines.map((l) => h("span", { class: "cited-line" }, h("span", { class: "cited-n" }, String(l.n)), asIs(l.text), "\n")),
           c.cut && h("span", { class: "muted" }, "…"))))));
+}
+
+/**
+ * The small line pictures of a plain answer (src/plain-answer.ts, PLAIN_ICONS), plus the page's own few, as SVG paths
+ * on a 16 by 16 grid. Drawn in the colour of the text around them.
+ */
+const LINE_ICONS = {
+  person: ["M8 7.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6z", "M2.5 14c.6-2.8 2.8-4.5 5.5-4.5s4.9 1.7 5.5 4.5"],
+  people: ["M5.5 7a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4z", "M1.5 13c.4-2.2 2-3.6 4-3.6s3.6 1.4 4 3.6", "M11 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z", "M10.5 9.4c2 .1 3.6 1.5 4 3.6"],
+  email: ["M3.5 3.5h9a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11V5a1.5 1.5 0 0 1 1.5-1.5z", "M2.5 4.5 8 9l5.5-4.5"],
+  message: ["M2.5 3.5h11v7.5h-6l-3 2.5V11h-2z"],
+  link: ["M6.5 9.5l3-3", "M7 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1", "M9 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"],
+  key: ["M5.5 13.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M7.6 8.4 13.5 2.5", "M11.5 4.5 13 6", "M9.8 6.2 11 7.4"],
+  form: ["M4.5 2.5h7A1.5 1.5 0 0 1 13 4v9a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 13V4a1.5 1.5 0 0 1 1.5-1.5z", "M5.5 6.5h5", "M5.5 9h5", "M5.5 11.5h3"],
+  calendar: ["M4 3.5h8A1.5 1.5 0 0 1 13.5 5v7a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V5A1.5 1.5 0 0 1 4 3.5z", "M2.5 6.5h11", "M5.5 2v3", "M10.5 2v3"],
+  clock: ["M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z", "M8 4.5V8l2.5 1.5"],
+  lock: ["M5 7.5h6a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8.5a1 1 0 0 1 1-1z", "M5.8 7.5V6a2.2 2.2 0 0 1 4.4 0v1.5"],
+  phone: ["M5.5 1.5h5a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1z", "M7.2 12.5h1.6"],
+  money: ["M2 4.5h12v7H2z", "M8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"],
+  list: ["M5.5 4.5h8", "M5.5 8h8", "M5.5 11.5h8", "M2.5 4.5h.01", "M2.5 8h.01", "M2.5 11.5h.01"],
+  search: ["M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9z", "M10.5 10.5 14 14"],
+  settings: ["M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4z", "M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"],
+  check: ["M3.5 8.5l3 3 6-7"],
+  cross: ["M4.5 4.5l7 7", "M11.5 4.5l-7 7"],
+  page: ["M4 1.8h5l3 3v9.4H4z", "M9 1.8v3h3"],
+  warn: ["M8 2 14.5 13.5h-13z", "M8 6.5v3.2", "M8 11.6h.01"],
+  code: ["M5.5 4.5 2 8l3.5 3.5", "M10.5 4.5 14 8l-3.5 3.5"],
+};
+function lineIcon(name, size = 20) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false" })) svg.setAttribute(k, String(v));
+  for (const d of LINE_ICONS[name] ?? LINE_ICONS.check) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/**
+ * The answer in plain words (2026-11-30, the canvas design "Ask answer · D · plain version"), for someone who does not
+ * read code: each part of the question with its short answer, how it works as pictures, who gets through and who does
+ * not, the one thing worth knowing, and what was not checked. The answer as the Librarian wrote it, with its code,
+ * waits behind one button. Its text is the model's: shown as text, in its own language and direction.
+ */
+function plainAnswerView(view) {
+  const plain = view.plain;
+  const yesNo = plain.lang === "ar" ? { yes: "نعم", no: "لا" } : { yes: "Yes", no: "No" };
+  const cost = view.earlier ? view.costUsd : view.costUsd + (view.plainCostUsd ?? 0);
+  const technical = askTechnical(view);
+  const dev = h("div", { class: "plain-dev", hidden: true }, technical);
+  const toggle = h("button", { class: "btn small-btn", type: "button", "aria-expanded": "false" }, lineIcon("code", 16), h("span", {}, "For developers: show the code"));
+  toggle.addEventListener("click", () => {
+    dev.hidden = !dev.hidden;
+    toggle.setAttribute("aria-expanded", String(!dev.hidden));
+    fill(toggle.lastChild, dev.hidden ? "For developers: show the code" : "Hide the code");
+  });
+  return h("section", { class: "sheet ask-answer plain", "aria-label": "Answer" },
+    h("div", { class: "plain-top" },
+      h("span", { class: "plain-ok" }, h("span", { class: "plain-mark ok" }, lineIcon("check", 14)), "Answered from the project's own code"),
+      view.citations.length > 0 && h("span", {}, t("Checked in {0}", plural(view.citations.length, "place"))),
+      view.earlier && h("span", {}, t("Asked {0}", when(view.earlier))),
+      h("span", {}, t("Cost {0}", money(cost)))),
+    h("div", { class: "plain-body", lang: plain.lang, dir: plain.lang === "ar" ? "rtl" : "ltr" },
+      h("div", { class: "plain-parts" }, plain.parts.map((part) => h("article", { class: "plain-part" },
+        h("h3", { class: "plain-q" }, part.question),
+        part.steps && h("ol", { class: "plain-steps", "aria-label": "How it works" }, part.steps.map((step) =>
+          h("li", { class: "plain-step" }, h("span", { class: "plain-step-icon" }, lineIcon(step.icon, 28)), h("span", { class: "plain-step-label" }, step.label)))),
+        h("div", { class: "plain-a-row" },
+          part.verdict && h("span", { class: `plain-verdict ${part.verdict}` }, yesNo[part.verdict]),
+          h("p", { class: "plain-a" }, part.answer)),
+        part.detail && h("p", { class: "plain-detail" }, part.detail)))),
+      plain.cases && h("section", { class: "plain-cases", "aria-label": plain.casesTitle ?? "Who it applies to" },
+        h("h3", { class: "plain-h" }, plain.casesTitle ?? "Who it applies to"),
+        h("ul", { class: "plain-case-grid" }, plain.cases.map((c) => h("li", { class: "plain-case" },
+          h("span", { class: `plain-mark ${c.ok ? "ok" : "no"}` }, lineIcon(c.ok ? "check" : "cross", 16)),
+          h("b", {}, c.who),
+          h("span", { class: "sr-only" }, c.ok ? "Goes through." : "Does not go through."),
+          h("span", { class: "plain-outcome" }, c.outcome))))),
+      plain.note && h("div", { class: "plain-note" }, lineIcon("warn", 24), h("p", {}, h("b", {}, "Good to know:"), " ", plain.note))),
+    h("div", { class: "plain-foot" },
+      h("p", { class: "plain-unsure", lang: plain.lang, dir: "auto" }, plain.unsure ?? ""),
+      toggle),
+    dev);
+}
+
+/** One answer: in plain words when they were made, with the Librarian's own answer behind a button; else as it is. */
+function askAnswer(view) {
+  if (view.plain) return plainAnswerView(view);
+  const technical = askTechnical(view);
+  if (view.plainWhy) technical.append(h("p", { class: "small muted" }, t("The plain version was not made: {0}", trServer(view.plainWhy))));
+  return technical;
 }
 
 async function askView() {
@@ -1701,7 +1795,7 @@ async function askView() {
     send.disabled = true;
     fill(answer, h("div", { class: "notice" }, "Looking through the project and asking…"));
     try {
-      fill(answer, askAnswer(await api("/api/ask", { project: project.value, question: question.value })));
+      fill(answer, askAnswer(await api("/api/ask", { project: project.value, question: question.value, lang: LANG })));
       loadRecent();
     } catch (problem) {
       fill(answer, failure(problem));

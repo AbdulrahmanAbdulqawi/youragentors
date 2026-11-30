@@ -28,6 +28,8 @@ const SPEND_KIND: Record<string, string> = {
   // A suggested note for a change's next fix round (2026-11-23): part of making the change.
   "fix-advice": "changes",
   ask: "questions",
+  // The same answer in plain words, for someone who does not read code (2026-11-30): part of the question.
+  "ask-plain": "questions",
   "implement-plan": "plans and specs",
   "implement-spec": "plans and specs",
 };
