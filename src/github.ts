@@ -91,6 +91,15 @@ export interface GitHubReader {
   pullRequestComments(owner: string, repo: string, number: number): Promise<Comment[]>;
   pullRequest(owner: string, repo: string, number: number): Promise<PullRequest>;
   failedJobs(owner: string, repo: string, runId: number): Promise<FailedJob[]>;
+  /** The repositories the read-only token can see, newest change first (the Projects page's "From GitHub", 2026-11-29). */
+  repositories(): Promise<Repository[]>;
+}
+
+export interface Repository {
+  /** "owner/name". */
+  fullName: string;
+  private: boolean;
+  defaultBranch: string;
 }
 
 type Fetch = (url: string, init: { method: "GET"; headers: Record<string, string>; signal: AbortSignal }) => Promise<Response>;
@@ -177,6 +186,16 @@ export function createGitHubReader(
   };
 
   return {
+    async repositories() {
+      if (!options.token) throw new GitHubError("Save the read-only GitHub token on Settings to list your repositories, or paste a public repository's link.");
+      const items = await list("/user/repos", { sort: "updated" });
+      return items.map((r) => ({
+        fullName: String(r.full_name ?? ""),
+        private: r.private === true,
+        defaultBranch: String(r.default_branch ?? "main"),
+      })).filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r.fullName));
+    },
+
     async issuesWithLabel(owner, repo, label) {
       if (!label.trim() || label.length > 100) throw new GitHubError("A label is 1 to 100 characters.");
       const items = await list(`${repoPath(owner, repo)}/issues`, { labels: label, state: "open", sort: "created", direction: "asc" });

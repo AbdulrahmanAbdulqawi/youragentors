@@ -2,7 +2,7 @@
 // the screen, and that a decision is recorded only for a real finding.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
@@ -295,6 +295,19 @@ let githubPullRequest: (n: number) => Promise<PullRequest> = async () => {
 let githubFailedRuns: () => Promise<FailedRun[]> = async () => [];
 let githubComments: () => Promise<Comment[]> = async () => [];
 
+/** Where the Projects page lists folders from and keeps its copies, in this test's own folder (2026-11-29). */
+const projectsRoot = path.join(envDir, "projects");
+const reposDir = path.join(envDir, "repos");
+mkdirSync(path.join(projectsRoot, "shop-two", ".git"), { recursive: true });
+// Also in the throwaway .env, so a Settings change (which reads .env again) keeps them.
+writeFileSync(envFile, `DEVCREW_AUTH=subscription
+DEVCREW_PROJECTS_ROOT='${projectsRoot}'
+DEVCREW_REPOS_DIR='${reposDir}'
+`);
+/** What the fake folder window answers, and the GitHub copies asked for. */
+let pickedFolder: string | null = null;
+const copied: { owner: string; repo: string; name: string; branch?: string; token?: string }[] = [];
+
 /** Questions the Ask page's fake Librarian was asked. */
 const asked: { repo: string; question: string }[] = [];
 
@@ -320,7 +333,10 @@ before(async () => {
   const handle = createApp(
     {
       db,
-      config: parseConfig({ DATABASE_URL: "postgres://unused", DEVCREW_AUTH: "subscription" }),
+      // Projects are listed from, and copies kept in, this test's own folders.
+      config: parseConfig({ DATABASE_URL: "postgres://unused", DEVCREW_AUTH: "subscription", DEVCREW_PROJECTS_ROOT: projectsRoot, DEVCREW_REPOS_DIR: reposDir }),
+      pickFolder: async () => pickedFolder,
+      copyFromGitHub: async (args) => (copied.push(args), path.join(args.reposDir, args.name)),
       // No model call unless a test puts a fake one here; the embedder is never used (no fake model searches).
       callModel: (request) => model(request),
       loadEmbedder: async () => ({}) as Embedder,
@@ -337,6 +353,7 @@ before(async () => {
         failedRuns: async (owner, repo, branch) => (githubCalls.push(`runs ${owner}/${repo} ${branch}`), githubFailedRuns()),
         pullRequestComments: async (owner, repo, n) => (githubCalls.push(`comments ${owner}/${repo}#${n}`), githubComments()),
         pullRequest: async (owner, repo, n) => (githubCalls.push(`pr ${owner}/${repo}#${n}`), githubPullRequest(n)),
+        repositories: async () => (githubCalls.push("repositories"), [{ fullName: "acme/shop", private: true, defaultBranch: "main" }]),
         failedJobs: async (owner, repo, id) => (
           githubCalls.push(`jobs ${owner}/${repo} ${id}`), [{ name: "test", steps: ["Run node --test"], url: `https://github.com/acme/shop/actions/runs/${id}/job/1` }]
         ),
@@ -696,6 +713,43 @@ test("the Ask page asks about a known project only, and gets the cited lines and
   assert.equal(shop.headCommit, targetBase.slice(0, 7));
   assert.equal(shop.commit, null);
   assert.equal(shop.readBranch, null);
+});
+
+test("projects come from a folder here, the folder window, GitHub or an upload, and removing one keeps a folder read in place", async () => {
+  const origin = `http://127.0.0.1:${port}`;
+  const post = (url: string, body: unknown) => call("POST", url, { origin, body });
+  const status = JSON.parse((await call("GET", "/api/status")).text);
+  assert.equal(status.online, false);
+  assert.equal(status.pickFolder, true);
+  // Folders inside the projects folder only.
+  const folders = JSON.parse((await call("GET", "/api/projects/folders")).text);
+  assert.deepEqual(folders.folders.map((f: { name: string; git: boolean }) => [f.name, f.git]), [["shop-two", true]]);
+  assert.equal((await call("GET", `/api/projects/folders?dir=${encodeURIComponent(path.join(projectsRoot, ".."))}`)).status, 400);
+  // The folder window: the folder chosen, or nothing.
+  pickedFolder = path.join(projectsRoot, "shop-two");
+  assert.equal(JSON.parse((await post("/api/projects/pick-folder", {})).text).path, pickedFolder);
+  pickedFolder = null;
+  assert.equal(JSON.parse((await post("/api/projects/pick-folder", {})).text).path, null);
+  // GitHub: the token's repositories, and refusals before anything is copied.
+  assert.deepEqual(JSON.parse((await call("GET", "/api/projects/github")).text).repositories, [{ fullName: "acme/shop", private: true, defaultBranch: "main" }]);
+  assert.equal((await post("/api/projects/github", { repository: "https://gitlab.com/acme/shop" })).status, 400);
+  assert.equal((await post("/api/projects/github", { repository: "acme/shop" })).status, 409); // "shop" is taken
+  assert.equal((await post("/api/projects/github", { repository: "acme/shop", name: "../x" })).status, 400);
+  assert.equal(copied.length, 0);
+  // An upload: files in, a path outside the project and a secret refused, and a name taken by a folder read in place refused.
+  const { id } = JSON.parse((await post("/api/uploads", {})).text);
+  const sent = JSON.parse((await post(`/api/uploads/${id}`, { files: [{ path: "src/a.js", data: Buffer.from("const a = 1;\n").toString("base64") }] })).text);
+  assert.deepEqual(sent, { files: 1, bytes: 13 });
+  assert.equal((await post(`/api/uploads/${id}`, { files: [{ path: "../a.js", data: "" }] })).status, 400);
+  assert.equal((await post(`/api/uploads/${id}`, { files: [{ path: ".env", data: "" }] })).status, 400);
+  assert.equal((await post(`/api/uploads/${id}/done`, { name: "shop" })).status, 409);
+  assert.ok(existsSync(path.join(reposDir, ".uploads", id, "src", "a.js")));
+  // Removing: only with the name typed; a folder read in place stays where it is.
+  assert.equal((await post("/api/projects/shop/remove", { confirm: "shp" })).status, 400);
+  const removed = JSON.parse((await post("/api/projects/shop/remove", { confirm: "shop" })).text);
+  assert.deepEqual(removed, { removed: "shop", folderRemoved: false });
+  assert.ok(queries.some((q) => q.sql === "DELETE FROM repos WHERE name = $1" && q.params[0] === "shop"));
+  assert.ok(existsSync(target));
 });
 
 test("planning needs a known project, and is refused when it is not sent as JSON", async () => {

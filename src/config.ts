@@ -1,6 +1,7 @@
 // The single place that reads environment variables. Nothing else in the
 // codebase may touch process.env (see CLAUDE.md).
 
+import path from "node:path";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { z } from "zod";
@@ -123,6 +124,11 @@ const schema = z.object({
   // Decision D13: a second fine-grained token, Pull requests: read and write only, used by open-pr alone. Never logged.
   DEVCREW_GITHUB_PR_TOKEN: optional,
   DEVCREW_GITHUB_API: z.string().trim().url("DEVCREW_GITHUB_API must be a URL").default("https://api.github.com"),
+  // Where DevCrew keeps its own copies of projects: copied from GitHub, or uploaded on the online screen (2026-11-29).
+  // The only project folders DevCrew writes or removes. Default: .cache/repos in DevCrew's folder; /repos on Coolify.
+  DEVCREW_REPOS_DIR: optional,
+  // The folder the Projects page lists to pick a project from. Default: the folder that holds DevCrew's own folder.
+  DEVCREW_PROJECTS_ROOT: optional,
 });
 
 export interface Config {
@@ -215,6 +221,13 @@ export interface Config {
     readonly token?: string;
     /** Decision D13: the token open-pr opens a draft pull request with, after a person types yes; nothing else uses it. */
     readonly prToken?: string;
+  };
+  /** Where projects come from (2026-11-29): absolute folders. */
+  readonly projects: {
+    /** DevCrew's own copies (GitHub, uploads): the only project folders it writes or removes. */
+    readonly reposDir: string;
+    /** The folder the Projects page lists to pick a project from. */
+    readonly root: string;
   };
 }
 
@@ -341,6 +354,10 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
           })
         : undefined,
     github: Object.freeze({ apiUrl: e.DEVCREW_GITHUB_API.replace(/\/+$/, ""), token: e.DEVCREW_GITHUB_TOKEN, prToken: e.DEVCREW_GITHUB_PR_TOKEN }),
+    projects: Object.freeze({
+      reposDir: path.resolve(e.DEVCREW_REPOS_DIR ?? path.join(process.cwd(), ".cache", "repos")),
+      root: path.resolve(e.DEVCREW_PROJECTS_ROOT ?? path.dirname(process.cwd())),
+    }),
   });
 }
 

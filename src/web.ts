@@ -24,6 +24,23 @@ import path from "node:path";
 import type { CallModel } from "./agent.ts";
 import { ask } from "./ask.ts";
 import { askAnswerView } from "./ask-view.ts";
+import {
+  addUploadFiles,
+  copyFromGitHub,
+  finishUpload,
+  isCopy,
+  listFolders,
+  parseGitHubRepo,
+  pickFolderOnWindows,
+  PROJECT_NAME,
+  removeCopy,
+  SourceError,
+  startUpload,
+  updateCopy,
+  UPLOAD_FILE_MAX_BYTES,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_MAX_FILES,
+} from "./project-sources.ts";
 import { BudgetError, spendThisMonth, spentThisMonth } from "./budget.ts";
 import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey, updateSettings } from "./config.ts";
 import { checkpointInfo, type Db, readCheckpoint, writeCheckpoint } from "./db.ts";
@@ -102,7 +119,14 @@ export interface WebDeps {
   lessonWritePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
   /** How the Ask page answers a question; the real Librarian (src/ask.ts) unless a test gives a fake. */
   ask?: typeof ask;
+  /** Opens the folder window on this computer; Windows' own unless a test gives a fake. */
+  pickFolder?: (startAt: string) => Promise<string | null>;
+  /** Copies a GitHub repository into the repos folder; git unless a test gives a fake. */
+  copyFromGitHub?: typeof copyFromGitHub;
 }
+
+/** The most one batch of an upload may hold, as JSON (base64 adds about a third). */
+export const UPLOAD_BATCH_BYTES = 8 * 1024 * 1024;
 
 /** The longest question the Ask page takes. */
 export const ASK_QUESTION_MAX = 2000;
@@ -291,12 +315,12 @@ const json = (response: ServerResponse, status: number, body: unknown): void => 
   response.end(JSON.stringify(body));
 };
 
-async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(request: IncomingMessage, limitBytes = 64 * 1024): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += (chunk as Buffer).length;
-    if (size > 64 * 1024) throw new HttpError(413, "The request is too large.");
+    if (size > limitBytes) throw new HttpError(413, "The request is too large.");
     chunks.push(chunk as Buffer);
   }
   let parsed: unknown;
@@ -505,6 +529,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     }
     meter.expected = expected;
   }
+
+  /** Windows' folder window opens on the computer the screen runs on: only for the local screen on Windows, or a test's fake. */
+  const pickFolderHere = (): boolean => config.web.publicUrl === undefined && (deps.pickFolder !== undefined || process.platform === "win32");
 
   function start(
     kind: Job["kind"],
@@ -903,6 +930,13 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         auth: config.auth.mode,
         model: config.model,
         job: running() ?? null,
+        // The online screen (behind a public address) uploads folders; the one on this computer reads them in place.
+        online: config.web.publicUrl !== undefined,
+        pickFolder: pickFolderHere(),
+        projectsRoot: config.projects.root,
+        reposDir: config.projects.reposDir,
+        uploadMaxBytes: UPLOAD_MAX_BYTES,
+        uploadFileMaxBytes: UPLOAD_FILE_MAX_BYTES,
       }),
     },
     {
@@ -1043,6 +1077,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
               readBranch: readOn && readOn !== "undefined" ? readOn : null,
               branch: branchNow && branchNow !== "HEAD" ? branchNow : null,
               headCommit: head ? head.slice(0, 7) : null,
+              // One of the screen's own copies (from GitHub or an upload): removing the project removes it too.
+              copy: isCopy(config.projects.reposDir, row.root),
               files: row.file_count,
               refreshedAt: new Date(row.indexed_at).toISOString(),
               reviews: Number(row.reviews),
@@ -1139,9 +1175,115 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       run: async (match) => {
         const { name, root } = await project(decodeURIComponent(match[1]!));
         return start("refresh", name, "Looking for files that changed.", async (job) => {
+          // A copy made from GitHub first takes in its branch's new commits (read-only token); a folder read in place
+          // and an uploaded copy are read as they are.
+          if (isCopy(config.projects.reposDir, root)) {
+            job.message = "Bringing in new commits from GitHub.";
+            await updateCopy({ reposDir: config.projects.reposDir, root, token: config.github.token });
+          }
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
           job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.${boxesInBackground(name, root, result)}`;
         });
+      },
+    },
+    {
+      // Where a project can come from (2026-11-29): on this computer, the folders inside the projects folder.
+      method: "GET",
+      pattern: /^\/api\/projects\/folders$/,
+      run: async (_match, _request, url) => listFolders(config.projects.root, url.searchParams.get("dir") || config.projects.root),
+    },
+    {
+      // Windows' own folder window, on the computer the screen runs on; never on the online screen.
+      method: "POST",
+      pattern: /^\/api\/projects\/pick-folder$/,
+      run: async () => {
+        if (!pickFolderHere()) throw new HttpError(409, "Picking a folder needs the screen running on your own Windows computer. Online, upload the folder instead.");
+        return { path: await (deps.pickFolder ?? pickFolderOnWindows)(config.projects.root) };
+      },
+    },
+    {
+      // The repositories the read-only GitHub token can see.
+      method: "GET",
+      pattern: /^\/api\/projects\/github$/,
+      run: async () => {
+        try {
+          return { repositories: await (deps.github ?? createGitHubReader(config.github)).repositories() };
+        } catch (error) {
+          if (error instanceof GitHubError) throw new HttpError(400, error.message);
+          throw error;
+        }
+      },
+    },
+    {
+      // Copies a GitHub repository into DevCrew's own repos folder, then reads it like any project.
+      method: "POST",
+      pattern: /^\/api\/projects\/github$/,
+      run: async (_match, request) => {
+        const body = await readJson(request);
+        const { owner, repo } = parseGitHubRepo(text(body, "repository"));
+        const name = (typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : repo).toLowerCase();
+        if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
+        if ((await db.query("SELECT name FROM repos WHERE name = $1", [name])).rowCount) throw new HttpError(409, `There is already a project called "${name}".`);
+        const branch = typeof body.branch === "string" && body.branch.trim() !== "" ? body.branch.trim() : undefined;
+        return start("refresh", name, `Copying ${owner}/${repo} from GitHub.`, async (job) => {
+          const root = await (deps.copyFromGitHub ?? copyFromGitHub)({ reposDir: config.projects.reposDir, owner, repo, name, ...(branch ? { branch } : {}), token: config.github.token });
+          job.message = "Reading the project for the first time. This can take several minutes.";
+          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
+          job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
+        });
+      },
+    },
+    {
+      // The online screen's upload (2026-11-29): a new upload, then its files in batches, then "done".
+      method: "POST",
+      pattern: /^\/api\/uploads$/,
+      run: async () => ({ id: await startUpload(config.projects.reposDir), maxBytes: UPLOAD_MAX_BYTES, maxFiles: UPLOAD_MAX_FILES, fileMaxBytes: UPLOAD_FILE_MAX_BYTES }),
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/uploads\/([0-9a-f]{16})$/,
+      run: async (match, request) => {
+        const body = await readJson(request, UPLOAD_BATCH_BYTES);
+        if (!Array.isArray(body.files)) throw new HttpError(400, "No files were sent.");
+        const files = body.files.map((f) => ({ path: String((f as { path?: unknown })?.path ?? ""), data: String((f as { data?: unknown })?.data ?? "") }));
+        return addUploadFiles(config.projects.reposDir, match[1]!, files);
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/uploads\/([0-9a-f]{16})\/done$/,
+      run: async (match, request) => {
+        const body = await readJson(request);
+        const name = text(body, "name").toLowerCase();
+        if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
+        const known = await db.query("SELECT root FROM repos WHERE name = $1", [name]);
+        const knownRoot = known.rows[0]?.root as string | undefined;
+        if (knownRoot !== undefined && path.resolve(knownRoot) !== path.resolve(config.projects.reposDir, name)) {
+          throw new HttpError(409, `There is already a project called "${name}" that was not uploaded. Pick another name.`);
+        }
+        return start("refresh", name, "Saving the uploaded folder.", async (job) => {
+          const root = await finishUpload(config.projects.reposDir, match[1]!, name);
+          job.message = "Reading the project. This can take several minutes.";
+          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
+          job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
+        });
+      },
+    },
+    {
+      // Removes a project (2026-11-29): its index and test boxes (the database removes them with it) and, when it is
+      // one of DevCrew's own copies, that copy. A folder read in place, the run log and proposals stay.
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/remove$/,
+      run: async (match, request) => {
+        const body = await readJson(request);
+        const { name, root } = await project(decodeURIComponent(match[1]!));
+        if (body.confirm !== name) throw new HttpError(400, `Type ${name} to remove it.`);
+        const busy = running();
+        if (busy) throw new HttpError(409, `DevCrew is busy (${busy.kind} of ${busy.project}). Try again when it has finished.`);
+        await db.query("DELETE FROM repos WHERE name = $1", [name]);
+        const copy = isCopy(config.projects.reposDir, root);
+        if (copy) await removeCopy(config.projects.reposDir, root);
+        return { removed: name, folderRemoved: copy };
       },
     },
     {
@@ -1728,7 +1870,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         error instanceof SpecError ||
         error instanceof SandboxError ||
         error instanceof PrBranchError ||
-        error instanceof KeyError;
+        error instanceof KeyError ||
+        error instanceof SourceError;
       const status = error instanceof HttpError || error instanceof LearnError ? error.status : error instanceof ProposalNotFound ? 404 : expected ? 400 : 500;
       if (!expected) console.error("[web]", error);
       json(response, status, { error: error instanceof Error ? error.message : String(error) });

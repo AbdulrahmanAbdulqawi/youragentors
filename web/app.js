@@ -1242,6 +1242,255 @@ function testsRow(p) {
   return box;
 }
 
+/** Folders and files an upload leaves out on the person's own computer, as the server refuses them too. */
+const UPLOAD_SKIPPED = new Set(["node_modules", ".git", "bin", "obj", "dist", "build", ".next", ".nuxt", ".venv", "venv", "__pycache__", ".idea", ".vs", ".vscode", "coverage", ".dart_tool", "packages"]);
+const UPLOAD_SECRET = /(^|\/)(\.env(\.[^/]*)?|[^/]*\.(pem|key|pfx|p12)|id_(rsa|ed25519|ecdsa)[^/]*|\.npmrc|\.pypirc|\.netrc)$/i;
+const projectName = (text) => String(text).trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 64);
+const kb = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+async function fileBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+/**
+ * The sheet for adding a project: on this computer a folder (typed, picked in Windows' own window, or chosen from the
+ * projects folder); on the online screen a folder uploaded from the browser; and from GitHub either way.
+ */
+function addProjectSheet(status, projects, run, error) {
+  const added = new Map(projects.map((p) => [p.root.toLowerCase(), p.name]));
+  const panel = h("div", { class: "add-panel" });
+  const tabs = h("div", { class: "add-tabs", role: "tablist", "aria-label": "Where the project is" });
+  const show = (which) => {
+    for (const tab of tabs.children) tab.setAttribute("aria-selected", String(tab.dataset.tab === which));
+    fill(error);
+    fill(panel, which === "github" ? githubPanel() : status.online ? uploadPanel() : localPanel());
+  };
+  for (const [key, word] of [["here", status.online ? "From your computer" : "From this computer"], ["github", "From GitHub"]]) {
+    tabs.append(h("button", { class: "add-tab", type: "button", role: "tab", "data-tab": key, onclick: () => show(key) }, word));
+  }
+
+  function nameField(id, value) {
+    return h("input", { id, type: "text", value, maxlength: 64, autocomplete: "off", spellcheck: "false" });
+  }
+
+  // ---- this computer: the folder is read where it is
+  function localPanel() {
+    const path = h("input", { id: "add-path", type: "text", autocomplete: "off", spellcheck: "false", placeholder: `${status.projectsRoot}\\my-project` });
+    const name = nameField("add-name", "");
+    const said = h("p", { class: "small muted" });
+    const list = h("div", { class: "folder-list" });
+    const choose = (folder) => {
+      path.value = folder.path;
+      name.value = projectName(folder.name);
+      const already = added.get(folder.path.toLowerCase());
+      fill(said, already ? `Already added as “${already}”.` : folder.git === false ? "Not a git project: pick the folder that holds .git." : "A git project · not added yet");
+    };
+    async function browse(dir) {
+      try {
+        const listed = await api(`/api/projects/folders${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`);
+        fill(list,
+          h("div", { class: "row folder-where" },
+            listed.parent && h("button", { class: "btn small-btn", type: "button", "aria-label": "Up one folder", onclick: () => browse(listed.parent) }, "↑ Up"),
+            h("span", { class: "kicker" }, listed.dir)),
+          listed.folders.length === 0 ? h("p", { class: "small muted" }, "No folders here.") : h("ul", { class: "folders" }, listed.folders.map((f) => {
+            const already = added.get(f.path.toLowerCase());
+            return h("li", {},
+              h("button", { class: "folder-open", type: "button", onclick: () => (f.git ? choose(f) : browse(f.path)) }, f.name),
+              h("span", { class: `small ${already ? "good-text" : "muted"}` }, already ? `Added as “${already}”` : f.git ? "Git project" : "Open to look inside"),
+              f.git && !already && h("button", { class: "btn small-btn", type: "button", onclick: () => choose(f) }, "Choose"));
+          })));
+      } catch (problem) {
+        fill(list, failure(problem));
+      }
+    }
+    const pick = status.pickFolder && h("button", { class: "btn gold", type: "button", onclick: async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      fill(said, "Windows’ folder window is open: it may be behind this browser.");
+      try {
+        const picked = (await api("/api/projects/pick-folder", {})).path;
+        if (picked) choose({ path: picked, name: picked.split(/[\\/]/).pop() });
+        else fill(said, "No folder was picked.");
+      } catch (problem) {
+        fill(said, failure(problem));
+      }
+      button.disabled = false;
+    } }, "Pick folder…");
+    browse();
+    return h("form", { class: "add-form", onsubmit: (event) => {
+      event.preventDefault();
+      run(() => api("/api/projects", { path: path.value, ...(name.value.trim() ? { name: name.value.trim() } : {}) }));
+    } },
+      h("div", { class: "field" }, h("label", { for: "add-path" }, "Project folder"), h("div", { class: "row" }, path, pick), said,
+        pick && h("p", { class: "small muted" }, "“Pick folder…” opens Windows’ own folder window on this computer.")),
+      h("div", { class: "field" }, h("span", { class: "label" }, "Or choose from your projects folder"), list),
+      h("div", { class: "row add-go" },
+        h("div", { class: "field narrow" }, h("label", { for: "add-name" }, "Name on the screen"), name),
+        h("button", { class: "btn primary", type: "submit" }, "Add and read it")),
+      h("p", { class: "small muted" }, "The folder is only read, where it is. Reading a project the first time takes a few minutes; building its test boxes downloads its packages."));
+  }
+
+  // ---- the online screen: a copy of the folder is uploaded
+  function uploadPanel() {
+    const input = h("input", { type: "file", webkitdirectory: true, multiple: true, hidden: true });
+    const name = nameField("add-name", "");
+    const summary = h("div", {});
+    const progress = h("div", {});
+    const where = h("p", { class: "small" });
+    let chosen = [];
+    const showWhere = () => fill(where, name.value && h("span", {}, h("strong", {}, "Saved on the server in "), h("code", { class: "inline" }, `${status.reposDir}/${projectName(name.value)}`), " · on your own server, not anywhere else"));
+    name.addEventListener("input", showWhere);
+    input.addEventListener("change", () => {
+      const files = [...input.files];
+      const top = files[0]?.webkitRelativePath.split("/")[0] ?? "";
+      const left = { folders: new Set(), secrets: 0, large: 0 };
+      chosen = [];
+      for (const file of files) {
+        const rel = file.webkitRelativePath.split("/").slice(1).join("/");
+        const parts = rel.split("/");
+        const skippedFolder = parts.slice(0, -1).find((part) => UPLOAD_SKIPPED.has(part));
+        if (skippedFolder) left.folders.add(skippedFolder);
+        else if (UPLOAD_SECRET.test(rel)) left.secrets++;
+        else if (file.size > status.uploadFileMaxBytes) left.large++;
+        else chosen.push({ file, path: rel });
+      }
+      const bytes = chosen.reduce((sum, c) => sum + c.file.size, 0);
+      if (!name.value) name.value = projectName(top);
+      showWhere();
+      fill(summary, h("div", { class: "pair" },
+        h("div", { class: "upload-box" }, h("p", { class: "label good-text" }, `${top} · will be uploaded`), h("p", { class: "upload-count" }, `${plural(chosen.length, "file")} · ${kb(bytes)}`)),
+        h("div", { class: "upload-box" }, h("p", { class: "label" }, "Left out on your computer"),
+          h("p", { class: "small" }, [[...left.folders].join(" · ") || "no package or build folders", plural(left.secrets, "secret file"), plural(left.large, "file") + " over 300 KB"].join(" · ")))));
+    });
+    return h("form", { class: "add-form", onsubmit: async (event) => {
+      event.preventDefault();
+      if (chosen.length === 0) return fill(summary, h("div", { class: "notice" }, "Pick a folder first."));
+      const submit = event.submitter;
+      submit.disabled = true;
+      try {
+        const { id } = await api("/api/uploads", {});
+        let batch = [];
+        let size = 0;
+        let done = 0;
+        const send = async () => {
+          if (batch.length === 0) return;
+          await api(`/api/uploads/${id}`, { files: batch });
+          done += batch.length;
+          fill(progress, progressBar(done / chosen.length, `Uploading: ${done} of ${chosen.length} files`));
+          batch = [];
+          size = 0;
+        };
+        for (const c of chosen) {
+          const data = await fileBase64(c.file);
+          if (size + data.length > 5 * 1024 * 1024) await send();
+          batch.push({ path: c.path, data });
+          size += data.length;
+        }
+        await send();
+        run(() => api(`/api/uploads/${id}/done`, { name: name.value }));
+      } catch (problem) {
+        fill(progress, failure(problem));
+        submit.disabled = false;
+      }
+    } },
+      h("div", { class: "notice info" }, h("strong", {}, "You’re on the online screen, so the folder is uploaded. "),
+        "The server can’t open folders on your computer: your browser sends a copy of the folder’s files. Packages, builds and secret files are left out first, on your computer."),
+      h("div", { class: "row" }, input, h("button", { class: "btn gold", type: "button", onclick: () => input.click() }, "Pick folder…")),
+      summary, progress,
+      h("div", { class: "row add-go" },
+        h("div", { class: "field narrow" }, h("label", { for: "add-name" }, "Name on the screen"), name),
+        h("button", { class: "btn primary", type: "submit" }, "Upload and read it")),
+      where,
+      h("ul", { class: "small muted plain-list" },
+        h("li", {}, "An uploaded copy doesn’t follow your changes. Upload the folder again with the same name to refresh it."),
+        h("li", {}, "It can be asked about, reviewed and changed, but it can’t open pull requests. For that, add it from GitHub."),
+        h("li", {}, `One upload can be up to ${kb(status.uploadMaxBytes)} after the left-out folders.`)));
+  }
+
+  // ---- GitHub: a copy in the screen's own folder, made with the read-only token
+  function githubPanel() {
+    const repository = h("input", { id: "gh-repo", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "https://github.com/owner/repo" });
+    const branch = h("input", { id: "gh-branch", type: "text", autocomplete: "off", spellcheck: "false", placeholder: "Its main branch" });
+    const name = nameField("gh-name", "");
+    const list = h("div", {}, h("p", { class: "small muted" }, "Reading GitHub…"));
+    api("/api/projects/github").then(({ repositories }) => {
+      const takenRoots = new Set(projects.map((p) => p.name));
+      fill(list, repositories.length === 0 ? h("p", { class: "small muted" }, "Your token can’t see any repository.") : h("ul", { class: "folders" }, repositories.map((r) => {
+        const short = projectName(r.fullName.split("/")[1]);
+        return h("li", {},
+          h("span", { class: "folder-open mono" }, r.fullName),
+          h("span", { class: "tag" }, r.private ? "private" : "public"),
+          takenRoots.has(short) ? h("span", { class: "small good-text" }, `“${short}” is taken`)
+            : h("button", { class: "btn small-btn", type: "button", onclick: () => { repository.value = `https://github.com/${r.fullName}`; branch.value = r.defaultBranch; name.value = short; } }, "Choose"));
+      })));
+    }, (problem) => fill(list, h("p", { class: "small muted" }, problem.message)));
+    repository.addEventListener("change", () => {
+      const m = /([\w.-]+?)(?:\.git)?\/?$/.exec(repository.value.trim());
+      if (m && !name.value) name.value = projectName(m[1]);
+    });
+    return h("form", { class: "add-form", onsubmit: (event) => {
+      event.preventDefault();
+      run(() => api("/api/projects/github", { repository: repository.value, ...(branch.value.trim() ? { branch: branch.value.trim() } : {}), ...(name.value.trim() ? { name: name.value.trim() } : {}) }));
+    } },
+      h("div", { class: "field" }, h("span", { class: "label" }, "Repositories your GitHub token can read"), list),
+      h("div", { class: "field" }, h("label", { for: "gh-repo" }, "Or paste a link to any repository"), repository),
+      h("div", { class: "row add-go" },
+        h("div", { class: "field narrow" }, h("label", { for: "gh-branch" }, "Branch"), branch),
+        h("div", { class: "field narrow" }, h("label", { for: "gh-name" }, "Name on the screen"), name),
+        h("button", { class: "btn primary", type: "submit" }, "Copy and read it")),
+      h("p", { class: "small muted" }, h("strong", {}, "Where it goes: "), `the screen’s own copy in ${status.reposDir}. Refresh on Projects brings in new commits. Nothing is ever pushed back from this copy. Private repositories are copied with the read-only GitHub token from Settings.`));
+  }
+
+  const sheet = h("section", { class: "sheet add-sheet", "aria-label": "Add a project" }, h("h2", { class: "title" }, "Add a project"), tabs, panel);
+  show("here");
+  return sheet;
+}
+
+/** Asks before removing a project: what is deleted, what is kept, and the name typed to confirm. */
+function removeProjectDialog(p, status) {
+  const copy = p.copy;
+  const typed = h("input", { id: "rm-confirm", type: "text", autocomplete: "off", spellcheck: "false" });
+  const said = h("div", {});
+  const go = h("button", { class: "btn danger", type: "submit", disabled: true }, `Remove ${p.name}`);
+  typed.addEventListener("input", () => (go.disabled = typed.value !== p.name));
+  const dialog = h("dialog", { class: "confirm-dialog", "aria-labelledby": "rm-title" },
+    h("form", { method: "dialog", onsubmit: async (event) => {
+      event.preventDefault();
+      go.disabled = true;
+      try {
+        await api(`/api/projects/${encodeURIComponent(p.name)}/remove`, { confirm: typed.value });
+        dialog.close();
+        dialog.remove();
+        route();
+      } catch (problem) {
+        fill(said, failure(problem));
+        go.disabled = false;
+      }
+    } },
+      h("h2", { class: "title", id: "rm-title" }, `Remove “${p.name}”?`),
+      h("p", { class: "label bad-text" }, "Deleted"),
+      h("ul", { class: "plain-list" },
+        copy && h("li", {}, "Its copy in ", h("code", { class: "inline" }, p.root)),
+        h("li", {}, "Its index: the code pieces Ask and the reviewers search"),
+        h("li", {}, "Its test boxes")),
+      h("p", { class: "label good-text" }, "Kept"),
+      h("ul", { class: "plain-list" },
+        h("li", {}, "History: its runs and what they cost"),
+        h("li", {}, "Proposals already written for it"),
+        h("li", {}, copy ? "Your own folders and your GitHub repository: never touched" : h("span", {}, "Your folder ", h("code", { class: "inline" }, p.root), ": never touched"))),
+      h("div", { class: "field" }, h("label", { for: "rm-confirm" }, "Type ", h("strong", {}, p.name), " to remove it"), typed),
+      said,
+      h("div", { class: "row end" },
+        h("button", { class: "btn", type: "button", onclick: () => { dialog.close(); dialog.remove(); } }, "Keep it"),
+        go)));
+  document.body.append(dialog);
+  dialog.showModal();
+  typed.focus();
+}
+
 async function projectsView() {
   const [projects, status] = await Promise.all([api("/api/projects"), api("/api/status")]);
   const error = h("div", {});
@@ -1256,11 +1505,13 @@ async function projectsView() {
     }
   };
 
-  const path = h("input", { id: "p-path", type: "text", placeholder: "C:\\code\\my-project", autocomplete: "off", "aria-label": "Add a project: its folder on this computer" });
-  // Adding a folder sits beside the title, on the desk (the canvas design).
-  const add = h("form", { class: "desk-form", onsubmit: (event) => { event.preventDefault(); run(() => api("/api/projects", { path: path.value })); } },
-    path,
-    h("button", { class: "btn primary", type: "submit", disabled: Boolean(busy) }, icon("ui-add", { size: 14, tone: "current", stamp: false }), "Add"));
+  // Adding a project (2026-11-29, the canvas "Ask, Add project, Arabic"): a sheet with two tabs, opened from beside the
+  // title; open from the start when there are no projects yet.
+  const sheet = addProjectSheet(status, projects, run, error);
+  sheet.hidden = projects.length > 0;
+  const add = h("button", { class: "btn primary", type: "button", disabled: Boolean(busy), "aria-expanded": String(!sheet.hidden),
+    onclick: (event) => { sheet.hidden = !sheet.hidden; event.currentTarget.setAttribute("aria-expanded", String(!sheet.hidden)); } },
+    icon("ui-add", { size: 14, tone: "current", stamp: false }), "Add a project");
 
   // How big each project is, in files read: green when it is up to date, amber when it needs a refresh.
   const chart = projects.length > 0 && h("section", { class: "sheet", "aria-label": "Size of each project" },
@@ -1289,7 +1540,8 @@ async function projectsView() {
       h("div", { class: "row project-actions" },
         h("button", { class: `btn${p.state === "stale" ? " primary" : ""}`, type: "button", disabled: Boolean(busy) || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) },
           icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Refresh"),
-        h("a", { class: "btn dashed", href: "#/review" }, icon("station-review", { size: 14, tone: "current", stamp: false }), "Review a change")),
+        h("a", { class: "btn dashed", href: "#/review" }, icon("station-review", { size: 14, tone: "current", stamp: false }), "Review a change"),
+        h("button", { class: "btn danger-quiet", type: "button", disabled: Boolean(busy), onclick: () => removeProjectDialog(p, status) }, "Remove…")),
       h("div", { class: "kicker" }, p.root));
   });
 
@@ -1297,7 +1549,7 @@ async function projectsView() {
   // is typing a folder in, which a redraw would wipe.
   if (projects.some((p) => p.boxesBuilding || p.found?.suites.some((s) => s.box?.state === "building" && !s.box.interrupted))) {
     setTimeout(() => {
-      if (location.hash === "#/projects" && !document.getElementById("p-path")?.value) route();
+      if (location.hash === "#/projects" && !document.querySelector(".add-sheet:not([hidden])")) route();
     }, 15000);
   }
   return [h("section", { class: "page" },
@@ -1308,6 +1560,7 @@ async function projectsView() {
     ]),
     busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, `DevCrew is busy with ${busy.project}. See progress.`)),
     error,
+    sheet,
     chart,
     cards.length > 0 ? h("div", { class: "sheet-grid" }, cards) : h("div", { class: "sheet" }, h("p", { class: "body" }, "No projects yet. Add one above.")))];
 }
