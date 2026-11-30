@@ -14,6 +14,9 @@ COPY tsconfig.json ./
 COPY src ./src
 # The screen's page, for the serve command.
 COPY web ./web
+# The learning section's practice project, its bugs and their fixes (src/practice.ts reads them; each lesson works in
+# its own copy under .cache). src/dockerfile.test.ts fails when a folder the code reads is missing here.
+COPY practice ./practice
 
 # Folders DevCrew writes, each a volume in docker-compose.coolify.yml:
 # .cache holds the embedding model (downloaded on first use) and the screen's
