@@ -7,6 +7,8 @@
 <title>Your Agentors</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&amp;display=swap">
 <link rel="stylesheet" href="/app.css">
+<!-- First, so the page has its language and direction (English or Arabic) before it is drawn. -->
+<script src="/i18n.js"></script>
 </head>
 <body>
 <header class="top">
@@ -38,6 +40,7 @@
       <span class="spend-bar" aria-hidden="true"><i id="spend-fill"></i></span>
     </div>
     <div class="drawer-actions">
+      <button class="lang-switch" id="lang" type="button"></button>
       <button class="theme" id="theme" type="button" aria-label="Switch to dark"></button>
       <a class="btn primary" id="start" href="#/review">New review</a>
     </div>

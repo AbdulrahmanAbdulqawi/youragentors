@@ -22,7 +22,7 @@ function savedTheme() {
 const shownTheme = () => document.documentElement.dataset.theme ?? (darkQuery.matches ? "dark" : "light");
 
 function labelThemeButton() {
-  const label = shownTheme() === "dark" ? "Switch to light" : "Switch to dark";
+  const label = tr(shownTheme() === "dark" ? "Switch to light" : "Switch to dark");
   const button = document.getElementById("theme");
   button?.setAttribute("aria-label", label);
   button?.setAttribute("title", label);
@@ -58,11 +58,11 @@ function setDrawer(open) {
   const wasOpen = document.body.classList.contains("drawer-open");
   document.body.classList.toggle("drawer-open", on);
   menuButton.setAttribute("aria-expanded", String(on));
-  menuButton.setAttribute("aria-label", on ? "Close the menu" : "Open the menu");
+  menuButton.setAttribute("aria-label", tr(on ? "Close the menu" : "Open the menu"));
   if (on) {
     drawer.setAttribute("role", "dialog");
     drawer.setAttribute("aria-modal", "true");
-    drawer.setAttribute("aria-label", "Menu");
+    drawer.setAttribute("aria-label", tr("Menu"));
   } else {
     for (const name of ["role", "aria-modal", "aria-label"]) drawer.removeAttribute(name);
   }
@@ -78,27 +78,37 @@ drawer?.addEventListener("click", (event) => { if (event.target.closest("a")) se
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && document.body.classList.contains("drawer-open")) setDrawer(false); });
 phone.addEventListener("change", () => setDrawer(false));
 
-/** Builds an element. Children are nodes or strings; strings become text nodes. */
+// The attributes a person reads or hears; h() shows them, like its text, in the page's language (i18n.js).
+const SAID = new Set(["title", "placeholder", "aria-label", "alt", "label"]);
+
+/**
+ * Builds an element. Children are nodes or strings; strings become text nodes, in the page's language (i18n.js),
+ * except inside <pre> and <code>: code is shown as it is.
+ */
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
+  const said = tag === "pre" || tag === "code" ? String : tr;
   for (const [name, value] of Object.entries(attrs)) {
     if (value === undefined || value === null || value === false) continue;
     if (name === "class") el.className = value;
     else if (name.startsWith("on")) el.addEventListener(name.slice(2), value);
     else if (value === true) el.setAttribute(name, "");
-    else el.setAttribute(name, String(value));
+    else el.setAttribute(name, SAID.has(name) ? tr(String(value)) : String(value));
   }
   for (const child of children.flat(Infinity)) {
     if (child === undefined || child === null || child === false) continue;
-    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    el.append(child instanceof Node ? child : document.createTextNode(said(String(child))));
   }
   return el;
 }
 
+/** A line of code or another text that must never be translated, as a text node for h(). */
+const asIs = (text) => document.createTextNode(String(text ?? ""));
+
 /** Replaces an element's children, with the same rules as h(): arrays are flattened, false and null are skipped. */
 function fill(el, ...children) {
   const kept = children.flat(Infinity).filter((child) => child !== undefined && child !== null && child !== false);
-  el.replaceChildren(...kept);
+  el.replaceChildren(...kept.map((child) => (child instanceof Node ? child : tr(String(child)))));
 }
 
 /** "A", "A and B", "A, B and C". */
@@ -140,13 +150,13 @@ function prose(text) {
         if (/^\s*[-*] /.test(line)) entries.push(line.replace(/^\s*[-*] /, ""));
         else entries[entries.length - 1] += ` ${line.trim()}`;
       }
-      return h("ul", { class: "body prose-list" }, entries.map((entry) => h("li", {}, withMarks(entry))));
+      return h("ul", { class: "body prose-list", dir: "auto" }, entries.map((entry) => h("li", {}, withMarks(entry))));
     }
-    return h("p", { class: "body" }, withMarks(lines.join(" ")));
+    return h("p", { class: "body", dir: "auto" }, withMarks(lines.join(" ")));
   });
 }
 
-const listed = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+const listed = joined;
 
 async function api(path, body) {
   const response = await fetch(path, body === undefined
@@ -155,24 +165,21 @@ async function api(path, body) {
   // Signed out (a restart, or the session's 7 days are over): reloading shows the sign-in page.
   if (response.status === 401) location.reload();
   const data = await response.json().catch(() => ({ error: "The server sent something unreadable." }));
-  if (!response.ok) throw new Error(data.error ?? `The server answered ${response.status}.`);
+  if (!response.ok) throw new Error(trServer(data.error ?? t("The server answered {0}.", response.status)));
   return data;
 }
 
-const money = (usd) => `$${Number(usd).toFixed(2)}`;
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const seconds = (ms) => {
-  if (ms >= 60000) return `${Math.round(ms / 60000)} min`;
-  const s = Math.max(1, Math.round(ms / 1000));
-  return `${s} second${s === 1 ? "" : "s"}`;
-};
+// An amount keeps "$" before its number inside an Arabic line too (i18n.js, isolated).
+const money = (usd) => isolated(`$${Number(usd).toFixed(2)}`);
+const plural = counted;
+const seconds = (ms) => (ms >= 60000 ? t("{0} min", Math.round(ms / 60000)) : plural(Math.max(1, Math.round(ms / 1000)), "second"));
 
 function when(iso) {
   const date = new Date(iso);
-  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = date.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
   const today = new Date();
   const sameDay = date.toDateString() === today.toDateString();
-  return sameDay ? `today ${time}` : `${date.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+  return sameDay ? t("today {0}", time) : `${date.toLocaleDateString(LOCALE, { day: "numeric", month: "short" })} ${time}`;
 }
 
 // The reviewers' own vocabulary, in everyday words.
@@ -201,7 +208,7 @@ function items(review) {
       why: note.explanation ?? "",
       fix: note.suggestion ?? "",
       tag: SEVERITY[issue.severity] ?? SEVERITY.nit,
-      by: listed((issue.reviewers ?? []).map((r) => REVIEWER[r] ?? r)),
+      by: listed((issue.reviewers ?? []).map((r) => tr(REVIEWER[r] ?? r))),
       // A lesson from before lessons kept their whole proposal kept no confidence: none is shown, rather than "Not sure".
       sure: issue.confidence === undefined ? "" : sure(issue.confidence),
       others: (issue.notes ?? []).slice(1),
@@ -225,8 +232,8 @@ function headline(review) {
   if (!review.ok) return "The review did not finish.";
   const n = review.issues.length;
   if (n === 0) return review.unsure.length > 0 ? "Nothing certain to fix." : "Nothing to fix.";
-  if (review.counts.blocker > 0) return `${plural(n, "thing")} to fix, ${review.counts.blocker} serious.`;
-  return `${plural(n, "thing")} to look at.`;
+  if (review.counts.blocker > 0) return t("{0} to fix, {1} serious.", plural(n, "thing"), review.counts.blocker);
+  return t("{0} to look at.", plural(n, "thing"));
 }
 
 function reviewerRows(review) {
@@ -369,7 +376,7 @@ async function startView() {
         h("div", { class: "facts" },
           h("div", {}, h("div", { class: "k" }, "Size"), h("div", { class: "v" }, plural(p.files, "file"))),
           h("div", {}, h("div", { class: "k" }, "Costs at most"), h("div", { class: "v" }, money(p.worstCaseUsd))),
-          h("div", {}, h("div", { class: "k" }, "Lines"), h("div", { class: "v" }, h("span", { class: "good" }, `+${p.added}`), " ", h("span", { class: "bad" }, `−${p.deleted}`)))),
+          h("div", {}, h("div", { class: "k" }, "Lines"), h("div", { class: "v" }, h("span", { class: "good", dir: "ltr" }, `+${p.added}`), " ", h("span", { class: "bad", dir: "ltr" }, `−${p.deleted}`)))),
         p.toolCalls === 0 && h("p", { class: "small muted" }, "This is a large change: the reviewers will read the change itself but will not be able to look around the rest of the project."));
       go.disabled = false;
     } catch (error) {
@@ -406,7 +413,7 @@ async function startView() {
       const merged = branches.filter((b) => !hasWork(b));
       fill(head,
         branches.filter(hasWork).map((b) => h("option", { value: b }, b)),
-        merged.length > 0 && h("optgroup", { label: `Nothing new compared with ${trunk}` }, merged.map((b) => h("option", { value: b }, b))));
+        merged.length > 0 && h("optgroup", { label: t("Nothing new compared with {0}", trunk) }, merged.map((b) => h("option", { value: b }, b))));
       // The change is the branch being worked on, unless that is itself a trunk or has nothing new: then the most
       // recently committed branch that has work of its own, and the trunk itself when there is none.
       const trunks = ["main", "master", "dev", "develop"];
@@ -448,7 +455,7 @@ async function startView() {
       h("div", { class: "review-line" },
         h("div", { class: "field" }, h("label", { class: "sheet-k", for: "f-project" }, "Project"), project),
         h("div", { class: "field" }, h("label", { class: "sheet-k", for: "f-base" }, "Compared with"), base),
-        h("span", { class: "review-arrow", "aria-hidden": "true" }, "→"),
+        h("span", { class: "review-arrow", "aria-hidden": "true" }, LANG === "ar" ? "←" : "→"),
         h("div", { class: "field" }, h("label", { class: "sheet-k", for: "f-head" }, "The change"), head),
         go),
       plan,
@@ -464,9 +471,9 @@ async function startView() {
 function duration(ms) {
   // Under 5 seconds is said as such: the code checks take one second, not "5 seconds".
   if (ms < 5000) return "under 5 seconds";
-  if (ms < 60000) return `${Math.round(ms / 5000) * 5} seconds`;
+  if (ms < 60000) return plural(Math.round(ms / 5000) * 5, "second");
   const min = Math.round(ms / 60000);
-  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+  return min < 60 ? t("{0} min", min) : t("{0} h {1} min", Math.floor(min / 60), min % 60);
 }
 
 /**
@@ -497,7 +504,7 @@ function progressBlock(job) {
     return [
       progressBar(share, "Reading the project"),
       h("p", { class: "small muted progress-line" },
-        `Read ${p.count.done.toLocaleString()} of ${p.count.total.toLocaleString()} pieces of the project`,
+        t("Read {0} of {1} pieces of the project", p.count.done.toLocaleString(LOCALE), p.count.total.toLocaleString(LOCALE)),
         left !== null && p.count.done < p.count.total ? ` · ${timeLeft(left)}` : ""),
     ];
   }
@@ -505,10 +512,10 @@ function progressBlock(job) {
   const at = current === -1 ? p.steps.filter((s) => s.state === "done").length : current + 1;
   const step = p.steps[current];
   const line = [
-    p.steps.length > 1 ? `Step ${Math.min(at, p.steps.length)} of ${p.steps.length}` : "",
+    p.steps.length > 1 ? t("Step {0} of {1}", Math.min(at, p.steps.length), p.steps.length) : "",
     step ? step.label : "",
     p.slow ? "taking longer than usual" : p.leftMs !== null ? timeLeft(p.leftMs) : "no estimate yet: DevCrew has not timed this before",
-  ].filter(Boolean).join(" · ");
+  ].filter(Boolean).map(tr).join(" · ");
   return [progressBar(p.fraction, line), h("p", { class: "small muted progress-line" }, line)];
 }
 
@@ -543,7 +550,7 @@ function timeline(job) {
     steps.map((s) => item(s.state,
       s.label,
       s.state === "done" ? duration(s.ms)
-        : s.state === "running" ? `now · ${duration(s.ms)}${s.expectedMs ? ` of ${about(s.expectedMs)}` : ""}`
+        : s.state === "running" ? (s.expectedMs ? t("now · {0} of {1}", duration(s.ms), about(s.expectedMs)) : t("now · {0}", duration(s.ms)))
           : s.expectedMs ? about(s.expectedMs) : "not timed yet")),
     journey.after.map((label, i) => item(ended && i === 0 && job.state === "done" ? "next" : "waiting", label)));
 }
@@ -582,14 +589,30 @@ function agentsBlock(job) {
         h("div", { class: "row between" },
           h("strong", {}, name.replace(/\.json$/, "")),
           h("span", { class: `tag ${a.state === "DONE" ? "ok" : a.state === "SKIPPED" || a.state === "ERROR" ? "warn" : ""}` }, label[a.state] ?? "Working")),
-        a.stacked && h("p", { class: "small muted" }, a.stacked.replace(/^on /, "Built on ")),
-        a.stage && a.state !== "DONE" && h("p", { class: "small" }, a.stage),
-        h("p", { class: "small muted agent-last" }, a.last))));
+        a.stacked && h("p", { class: "small muted" }, builtOn(a.stacked)),
+        a.stage && a.state !== "DONE" && h("p", { class: "small" }, crewLine(a.stage)),
+        h("p", { class: "small muted agent-last" }, crewLine(a.last)))));
 }
 
 /** The time left, said naturally: "almost done" under 5 seconds, else "about 3 min left". */
-const about = (ms) => (ms < 5000 ? "under 5 seconds" : `about ${duration(ms)}`);
-const timeLeft = (ms) => (ms < 5000 ? "almost done" : `about ${duration(ms)} left`);
+const about = (ms) => (ms < 5000 ? "under 5 seconds" : t("about {0}", duration(ms)));
+const timeLeft = (ms) => (ms < 5000 ? "almost done" : t("about {0} left", duration(ms)));
+
+/** "on spec-1 and spec-2" from the plan runner, as "Built on spec-1 and spec-2". */
+const builtOn = (said) => (/^on /.test(said) ? t("Built on {0}", said.replace(/^on /, "")) : said);
+
+/**
+ * One of the crew's own step lines (src/activity.ts, src/implement.ts) in the page's language: in Arabic with the
+ * Learn pages' table (STEP_WORDS), as text and left-to-right paths; a line it does not know stays as it came.
+ */
+function crewLine(text) {
+  if (LANG !== "ar" || typeof text !== "string") return text;
+  for (const [pattern, words] of STEP_WORDS) {
+    const m = pattern.exec(text);
+    if (m) return words(m);
+  }
+  return trServer(text);
+}
 
 /** Minutes and seconds since the job started: "2:05". */
 const sinceStart = (startedAt, at) => {
@@ -604,10 +627,11 @@ const sinceStart = (startedAt, at) => {
  */
 function describeStep(text) {
   let m;
-  if ((m = /^Read (.+?)(?: \(lines (.+)\))?$/.exec(text))) return { kind: "look", verb: "Read", path: m[1], detail: m[2] ? `lines ${m[2]}` : "" };
+  if ((m = /^Read (.+?)(?: \(lines (.+)\))?$/.exec(text))) return { kind: "look", verb: "Read", path: m[1], detail: m[2] ? t("lines {0}", m[2].replace(/–end$/, LANG === "ar" ? "–النهاية" : "–end")) : "" };
   if ((m = /^Could not read (.+)$/.exec(text))) return { kind: "refused", verb: "Could not read", path: m[1], detail: "" };
   if ((m = /^Searched the code for “(.*)”(?: in (.+?))?: (.+)$/.exec(text))) {
-    return { kind: "look", verb: "Searched", quote: m[1], path: m[2] ?? "", detail: m[3].replace(/ matching lines?$/, (s) => (s.includes("lines") ? " matches" : " match")) };
+    const found = /^(\d+) matching lines?$/.exec(m[3]);
+    return { kind: "look", verb: "Searched", quote: m[1], path: m[2] ?? "", detail: found ? plural(Number(found[1]), "match", "matches") : m[3] };
   }
   if ((m = /^Searched the project index for “(.*)”$/.exec(text))) return { kind: "look", verb: "Searched", quote: m[1], path: "", detail: "project index" };
   if ((m = /^Looked inside (.+)$/.exec(text))) return { kind: "look", verb: "Opened", path: m[1], detail: "folder" };
@@ -639,11 +663,11 @@ function activityChapters(lines) {
       // Built on others: said on its "Started" line, not as a line of its own.
       const started = chapters.findLast((c) => c.agent === agent && c.milestone === "START");
       if (run[1] === "STACK" && started) {
-        started.title += `, built ${run[3].replace(/, ([^,]*)$/, " and $1")}`;
+        started.title += `${LANG === "ar" ? "، " : ", "}${builtOn(run[3].replace(/, ([^,]*)$/, " and $1")).replace(/^Built/, "built")}`;
         continue;
       }
-      const text = run[1] === "START" ? `Started, with up to ${run[3].replace(/^up to /, "")}`
-        : run[1] === "STACK" ? `Built ${run[3]}` : run[1] === "ERROR" ? `Stopped: ${run[3]}` : run[3];
+      const text = run[1] === "START" ? t("Started, with up to {0}", run[3].replace(/^up to /, ""))
+        : run[1] === "STACK" ? builtOn(run[3]) : run[1] === "ERROR" ? t("Stopped: {0}", run[3]) : run[3];
       chapters.push({ agent, at: line.at, title: text, milestone: run[1], steps: [] });
       latest.delete(agent);
       continue;
@@ -668,10 +692,10 @@ function chapterCounts(steps) {
   const edits = steps.filter((s) => s.step && (s.step.kind === "edit" || s.step.kind === "outside")).length;
   const refused = steps.filter((s) => s.step?.kind === "refused").length;
   return [
-    looks && `${looks} ${looks === 1 ? "look" : "looks"}`,
-    edits && `${edits} ${edits === 1 ? "change" : "changes"}`,
-    refused && `${refused} refused`,
-  ].filter(Boolean).join(", ");
+    looks && plural(looks, "look"),
+    edits && plural(edits, "change"),
+    refused && t("{0} refused", refused),
+  ].filter(Boolean).join(LANG === "ar" ? "، " : ", ");
 }
 
 async function jobView(id) {
@@ -695,7 +719,7 @@ async function jobView(id) {
   const showActivity = (job) => {
     lastJob = job;
     const lines = job.activity ?? [];
-    if (typeof job.spentSoFarUsd === "number") spentLine.textContent = `${money(job.spentSoFarUsd)} so far`;
+    if (typeof job.spentSoFarUsd === "number") spentLine.textContent = t("{0} so far", money(job.spentSoFarUsd));
     if (lines.length === 0) {
       // Before the first look or edit the model is thinking, which can take half a minute: show a clock, not a still page.
       // Only for a model's work: a scan has no steps to show, and nothing is "thinking".
@@ -742,8 +766,8 @@ async function jobView(id) {
         h("span", { class: "at" }, sinceStart(job.startedAt, c.at)),
         c.agent && agents.length > 1 && !only && h("span", { class: "agent-chip" }, c.agent),
         h("span", { class: "chapter-main" },
-          h("span", { class: "chapter-title" }, c.title),
-          notes.length > 0 && h("span", { class: "chapter-notes" }, notes.map((s) => h("span", { class: "note" }, s.text)))),
+          h("span", { class: "chapter-title" }, crewLine(c.title)),
+          notes.length > 0 && h("span", { class: "chapter-notes" }, notes.map((s) => h("span", { class: "note" }, crewLine(s.text))))),
       ];
       if (c.milestone) {
         const tone = c.milestone === "DONE" ? "good" : c.milestone === "ERROR" || c.milestone === "SKIPPED" ? "bad" : "";
@@ -779,7 +803,7 @@ async function jobView(id) {
   const journeyCard = h("section", { class: "sheet", hidden: true, "aria-label": "Where this is" });
   // The bot from the logo works while the job runs: the one figure on the page that keeps moving. On the desk it
   // wears its paper outline, as in the logo.
-  const figure = h("div", { class: "job-bot" }, bot("work", { size: 96, label: "Working", halo: true }));
+  const figure = h("div", { class: "job-bot" }, bot("work", { size: 96, label: tr("Working"), halo: true }));
   const stamp = h("span", { class: "ledger-stamp warn" }, "Working");
   const lede = h("p", { class: "small job-leave" }, "You can leave this page; the work carries on.");
   // What it has spent so far and how long it has run, like the total at the foot of a receipt.
@@ -788,8 +812,8 @@ async function jobView(id) {
   const ranFor = h("span", { class: "spent-of" }, "");
   /** Once the job has ended: the bot in its last pose, and the stamp says how it ended. */
   const ended = (pose, words) => {
-    fill(figure, bot(pose, { size: 96, label: words, live: false, halo: true }));
-    stamp.textContent = words.replace(/\.$/, "");
+    fill(figure, bot(pose, { size: 96, label: tr(words), live: false, halo: true }));
+    stamp.textContent = tr(words).replace(/\.$/, "");
     stamp.className = `ledger-stamp ${pose === "cheer" ? "good" : "bad"}`;
     lede.hidden = true;
   };
@@ -814,23 +838,23 @@ async function jobView(id) {
     try {
       job = await api(`/api/jobs/${id}`);
     } catch (error) {
-      title.textContent = "This job is gone.";
-      message.textContent = "The server was restarted, so it no longer knows about it. Check History.";
+      title.textContent = tr("This job is gone.");
+      message.textContent = tr("The server was restarted, so it no longer knows about it. Check History.");
       return;
     }
-    title.textContent = job.kind === "review" ? "The reviewers are reading your change."
-      : job.kind === "pr" ? "Opening a draft pull request."
-        : job.kind === "spec" ? "Drafting the spec."
-          : job.kind === "plan" ? "Splitting the request into a plan."
-            : job.kind === "plan-run" ? "Writing and checking the approved specs."
-              : job.kind === "implement" ? "Writing and checking the change."
-                : `Reading ${job.project}.`;
-    message.textContent = job.message;
-    kicker.textContent = `${job.project} · ${KIND[job.kind] ?? job.kind} · started ${when(job.startedAt)}`;
+    title.textContent = job.kind === "review" ? tr("The reviewers are reading your change.")
+      : job.kind === "pr" ? tr("Opening a draft pull request.")
+        : job.kind === "spec" ? tr("Drafting the spec.")
+          : job.kind === "plan" ? tr("Splitting the request into a plan.")
+            : job.kind === "plan-run" ? tr("Writing and checking the approved specs.")
+              : job.kind === "implement" ? tr("Writing and checking the change.")
+                : t("Reading {0}.", job.project);
+    fill(message, crewLine(job.message ?? ""));
+    kicker.textContent = t("{0} · {1} · started {2}", job.project, KIND[job.kind] ?? job.kind, when(job.startedAt));
     const usd = typeof job.spentUsd === "number" ? job.spentUsd : job.spentSoFarUsd;
     spent.textContent = typeof usd === "number" ? money(usd) : "—";
-    spentOf.textContent = typeof job.totalUsd === "number" ? `of ${money(job.totalUsd)} limit` : "";
-    ranFor.textContent = job.state === "running" ? `running ${duration(Date.now() - Date.parse(job.startedAt))}` : "";
+    spentOf.textContent = typeof job.totalUsd === "number" ? t("of {0} limit", money(job.totalUsd)) : "";
+    ranFor.textContent = job.state === "running" ? t("running {0}", duration(Date.now() - Date.parse(job.startedAt))) : "";
     showActivity(job);
     // The bar, the step it is on and the time left; drawn again on every poll.
     fill(progress, job.state === "running" ? [progressBlock(job), job.kind === "plan-run" && agentsBlock(job), testsOfJob(job)] : []);
@@ -841,13 +865,13 @@ async function jobView(id) {
       fill(progress);
       const back = h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(job.proposalId ?? "")}` }, "Back to the proposal");
       if (job.state === "done") {
-        title.textContent = "The draft pull request is open.";
+        title.textContent = tr("The draft pull request is open.");
         ended("cheer", "Done.");
         const url = /^https:\/\/github\.com\//.test(job.prUrl ?? "") ? job.prUrl : null;
-        message.textContent = `Branch ${job.branch}. Review it on GitHub, let CI run, and merge it yourself when it is right.`;
+        message.textContent = t("Branch {0}. Review it on GitHub, let CI run, and merge it yourself when it is right.", job.branch);
         fill(extra, h("div", { class: "row" }, url && h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub"), back));
       } else {
-        title.textContent = "The pull request was not opened.";
+        title.textContent = tr("The pull request was not opened.");
         ended("stopped", "Stopped.");
         fill(extra, back);
       }
@@ -859,18 +883,18 @@ async function jobView(id) {
     if (job.state === "done" && job.kind === "plan-run") return void (location.hash = `#/implement/runs/${job.id}`);
     if (job.state === "done" && job.kind === "implement" && job.proposalId) return void (location.hash = `#/proposal/${encodeURIComponent(job.proposalId)}`);
     if (job.state === "done") return void (location.hash = "#/projects");
-    title.textContent = "That did not work.";
+    title.textContent = tr("That did not work.");
     ended("stopped", "Stopped.");
     fill(progress);
     const back = h("a", { class: "btn", href: job.kind === "review" ? "#/review" : ["spec", "implement", "plan", "plan-run"].includes(job.kind) ? "#/implement/new" : "#/projects" }, "Go back");
     // Cut off part-way (a restart, a crash, a sleeping computer): it can carry on from its saved steps, so what was
     // already written, checked, reviewed or tested is not done or paid for again (2026-11-22).
     if (job.carriedOnBy) {
-      message.textContent = "DevCrew was stopped while this was running. It was carried on as a new run.";
+      message.textContent = tr("DevCrew was stopped while this was running. It was carried on as a new run.");
       return void fill(extra, h("div", { class: "row" }, h("a", { class: "btn primary", href: `#/job/${job.carriedOnBy}` }, "See the run that carried it on"), back));
     }
     if (job.cutOff && job.request) {
-      message.textContent = "DevCrew was stopped while this was running. It can carry on from its last saved step: what was already written, checked, reviewed or tested is not done again.";
+      message.textContent = tr("DevCrew was stopped while this was running. It can carry on from its last saved step: what was already written, checked, reviewed or tested is not done again.");
       const status = h("div", { role: "status" });
       const go = h("button", { class: "btn primary", type: "button" }, icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Carry on");
       go.addEventListener("click", async () => {
@@ -906,7 +930,7 @@ async function decideView(id, wanted) {
     h("div", { class: "card" },
       h("div", { class: "kicker" }, `${review.project} · ${reviewName(review)}`),
       h("h1", { class: "display" }, headline(review)),
-      h("p", { class: "lede" }, `The review took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`)),
+      h("p", { class: "lede" }, t("The review took {0} and cost {1}.", seconds(review.durationMs), money(review.costUsd)))),
     h("div", { class: "card" }, reviewerRows(review)),
     h("a", { class: "btn", href: `#/review/${id}/done` }, "See all decisions"));
 
@@ -935,7 +959,7 @@ async function decideView(id, wanted) {
           event.currentTarget.disabled = true;
           try {
             if (choice === "copied") {
-              const textToCopy = `${item.title}\n${item.file}:${item.line}\n\n${item.why}\n\nHow to fix it: ${item.fix}`;
+              const textToCopy = `${item.title}\n${item.file}:${item.line}\n\n${item.why}\n\n${tr("How to fix it")}: ${item.fix}`;
               await navigator.clipboard.writeText(textToCopy);
             }
             await decide(item, choice);
@@ -948,19 +972,19 @@ async function decideView(id, wanted) {
 
     fill(main,
       h("div", { class: "row" },
-        h("span", { class: "caps" }, `Problem ${index + 1} of ${all.length}`),
-        h("div", { class: "progress", role: "img", "aria-label": `Problem ${index + 1} of ${all.length}` },
+        h("span", { class: "caps" }, t("Problem {0} of {1}", index + 1, all.length)),
+        h("div", { class: "progress", role: "img", "aria-label": t("Problem {0} of {1}", index + 1, all.length) },
           all.map((other, i) => h("span", { class: i === index || review.decisions[keyOf(other)] ? "on" : "" }))),
         h("div", { class: "spacer" }),
         all.length > 1 && h("button", { class: "linkbtn", type: "button", onclick: () => { index = (index + 1) % all.length; draw(); } }, "Skip for now")),
       h("article", { class: "card big" },
         h("div", { class: "row" },
           h("span", { class: `tag ${item.tag.tone}` }, item.tag.label),
-          h("span", { class: "small muted" }, `Found by ${item.by} · ${item.sure}`)),
-        h("h2", { class: "title" }, item.title),
-        h("p", { class: "body" }, withCode(item.why)),
-        item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix))),
-        item.others.map((note) => h("p", { class: "also muted" }, `${REVIEWER[note.reviewer] ?? note.reviewer} also said: `, withCode(note.explanation))),
+          h("span", { class: "small muted" }, t("Found by {0} · {1}", item.by, item.sure))),
+        h("h2", { class: "title", dir: "auto" }, item.title),
+        h("p", { class: "body", dir: "auto" }, withCode(item.why)),
+        item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v", dir: "auto" }, withCode(item.fix))),
+        item.others.map((note) => h("p", { class: "also muted" }, t("{0} also said:", REVIEWER[note.reviewer] ?? note.reviewer), " ", withCode(note.explanation))),
         h("div", {},
           h("button", {
             class: "linkbtn",
@@ -974,7 +998,7 @@ async function decideView(id, wanted) {
                 fill(code, failure(error));
               }
             },
-          }, `Show the code · ${item.file}, line ${item.line}`)),
+          }, t("Show the code · {0}, line {1}", item.file, item.line))),
         code),
       h("div", { class: "row" },
         act("Copy the fix", "copied", "primary"),
@@ -1008,16 +1032,16 @@ async function doneView(id, loaded) {
     h("div", { class: "kicker" }, `${review.project} · ${reviewName(review)}`),
     h("div", { class: "card big" },
       h("div", {},
-        h("h1", { class: "display" }, all.length === 0 ? headline(review) : open === 0 ? "All decided." : `${open} still to decide.`),
+        h("h1", { class: "display" }, all.length === 0 ? headline(review) : open === 0 ? "All decided." : t("{0} still to decide.", open)),
         h("p", { class: "lede" }, all.length === 0
-          ? `The reviewers read ${plural(review.files, "file")} and raised nothing. It took ${seconds(review.durationMs)} and cost ${money(review.costUsd)}.`
+          ? t("The reviewers read {0} and raised nothing. It took {1} and cost {2}.", plural(review.files, "file"), seconds(review.durationMs), money(review.costUsd))
           : open > 0
             ? "Open one to decide it. Your decisions show DevCrew which findings are useful."
             : "Here is what you chose. Open any of them to change your mind.")),
       all.length > 0 && h("div", { class: "list" }, all.map((item, i) => {
         const choice = CHOICE[review.decisions[`${item.file}:${item.line}`]];
-        return h("a", { href: `#/review/${id}/item/${i}`, "aria-label": `${item.title}. ${item.tag.label}. ${choice?.label ?? "Not decided"}.` },
-          h("span", { class: "grow" }, h("span", { class: "t" }, item.title), h("span", { class: "d" }, item.tag.label)),
+        return h("a", { href: `#/review/${id}/item/${i}`, "aria-label": `${item.title}. ${tr(item.tag.label)}. ${tr(choice?.label ?? "Not decided")}.` },
+          h("span", { class: "grow" }, h("span", { class: "t", dir: "auto" }, item.title), h("span", { class: "d" }, item.tag.label)),
           h("span", { class: `tag ${choice?.tone ?? ""}` }, choice?.label ?? "Not decided"));
       }))),
     h("div", { class: "row" },
@@ -1042,12 +1066,12 @@ async function doneView(id, loaded) {
 function countsLine(c) {
   if (!c) return "";
   const parts = [
-    c.passed !== undefined && `${c.passed.toLocaleString()} passed`,
-    c.failed !== undefined && `${c.failed.toLocaleString()} failed`,
-    c.skipped ? `${c.skipped.toLocaleString()} skipped` : false,
+    c.passed !== undefined && t("{0} passed", c.passed.toLocaleString(LOCALE)),
+    c.failed !== undefined && t("{0} failed", c.failed.toLocaleString(LOCALE)),
+    c.skipped ? t("{0} skipped", c.skipped.toLocaleString(LOCALE)) : false,
   ].filter(Boolean);
-  if (parts.length === 0) return c.total ? `${c.total.toLocaleString()} tests` : "";
-  return parts.join(" · ") + (c.total ? ` of ${c.total.toLocaleString()}` : "");
+  if (parts.length === 0) return c.total ? t("{0} tests", c.total.toLocaleString(LOCALE)) : "";
+  return c.total ? t("{0} of {1}", parts.join(" · "), c.total.toLocaleString(LOCALE)) : parts.join(" · ");
 }
 
 /**
@@ -1064,17 +1088,17 @@ function failureList(failures, mark) {
           h("span", { class: "fail-name" }, f.name),
           mark && mark(f.name)),
         f.message ? h("pre", { class: "code fail-msg" }, f.message) : h("p", { class: "small muted" }, "No error message was given."))),
-    failures.length > shown.length && h("p", { class: "small muted" }, `and ${failures.length - shown.length} more`));
+    failures.length > shown.length && h("p", { class: "small muted" }, t("and {0} more", failures.length - shown.length)));
 }
 
 /** One run of a suite while the change is tested (src/test-progress.ts): old or changed code, its counts and failures. */
 function liveRunRow(run, mark) {
   const since = run.startedAt ? Date.parse(run.startedAt) : null;
   const took = since === null ? "" : duration((run.endedAt ? Date.parse(run.endedAt) : Date.now()) - since);
-  const state = run.reused ? h("span", { class: `state ${run.result === "passed" ? "good" : "warn"}` }, `${run.result === "passed" ? "Passed" : run.result === "timed out" ? "Timed out" : "Failed"} · kept from an earlier run`)
+  const state = run.reused ? h("span", { class: `state ${run.result === "passed" ? "good" : "warn"}` }, t("{0} · kept from an earlier run", run.result === "passed" ? "Passed" : run.result === "timed out" ? "Timed out" : "Failed"))
     : run.state === "waiting" ? h("span", { class: "state" }, "Waiting its turn (memory or the database)")
-    : run.state === "running" ? h("span", { class: "state warn" }, `Running · ${took}`)
-      : h("span", { class: `state ${run.result === "passed" ? "good" : "bad"}` }, `${run.result === "passed" ? "Passed" : run.result === "timed out" ? "Timed out" : "Failed"} · ${took}`);
+    : run.state === "running" ? h("span", { class: "state warn" }, t("Running · {0}", took))
+      : h("span", { class: `state ${run.result === "passed" ? "good" : "bad"}` }, t("{0} · {1}", run.result === "passed" ? "Passed" : run.result === "timed out" ? "Timed out" : "Failed", took));
   const counts = countsLine(run.counts);
   return h("div", { class: "live-run" },
     h("div", { class: "row between" }, h("strong", { class: "small" }, run.which === "old code" ? "Old code (before the change)" : run.which === "changed code" ? "With the change" : "With the change, run again"), state),
@@ -1108,23 +1132,23 @@ function testsOfJob(job) {
     entries.map(([agent, live]) => h("div", { class: "agent" }, agent && h("strong", {}, agent.replace(/\.json$/, "")), liveTestsBlock(live))));
 }
 
-function testBlock(t) {
-  const failedBefore = new Set([...(t.base?.failing ?? []), ...(t.base?.failures ?? []).map((f) => f.name)]);
-  const mark = (name) => (t.newFailures ?? []).includes(name) ? h("span", { class: "tag bad" }, "Only with the change")
+function testBlock(run) {
+  const failedBefore = new Set([...(run.base?.failing ?? []), ...(run.base?.failures ?? []).map((f) => f.name)]);
+  const mark = (name) => (run.newFailures ?? []).includes(name) ? h("span", { class: "tag bad" }, "Only with the change")
     : failedBefore.has(name) ? h("span", { class: "tag" }, "Failed before too") : false;
   return [
     h("div", { class: "row" },
-      h("span", { class: `state ${t.verdict === "not run" || t.verdict === "not affected" ? "" : t.verdict === "run yourself" ? "warn" : t.ok ? "good" : t.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[t.verdict] ?? t.verdict),
-      t.command && t.image && h("span", { class: "small muted" }, h("code", { class: "inline" }, t.command.join(" ")), " in ", h("code", { class: "inline" }, t.image))),
-    h("p", { class: "body" }, t.summary),
-    t.base && t.proposal && h("div", { class: "facts" },
-      h("div", {}, h("div", { class: "k" }, "Before the change"), h("div", { class: "v" }, testLine(t.base))),
-      h("div", {}, h("div", { class: "k" }, "With the change"), h("div", { class: "v" }, testLine(t.proposal)))),
+      h("span", { class: `state ${run.verdict === "not run" || run.verdict === "not affected" ? "" : run.verdict === "run yourself" ? "warn" : run.ok ? "good" : run.verdict === "could not run" ? "warn" : "bad"}` }, TEST_VERDICT[run.verdict] ?? run.verdict),
+      run.command && run.image && h("span", { class: "small muted" }, h("code", { class: "inline" }, run.command.join(" ")), " in ", h("code", { class: "inline" }, run.image))),
+    h("p", { class: "body" }, run.summary),
+    run.base && run.proposal && h("div", { class: "facts" },
+      h("div", {}, h("div", { class: "k" }, "Before the change"), h("div", { class: "v" }, testLine(run.base))),
+      h("div", {}, h("div", { class: "k" }, "With the change"), h("div", { class: "v" }, testLine(run.proposal)))),
     // Each failing test with its error, marked new or old; older proposals have only the names of new failures.
-    t.proposal?.failures?.length > 0
-      ? [h("div", { class: "caps" }, "Failing with the change"), failureList(t.proposal.failures, mark)]
-      : (t.newFailures ?? []).length > 0 && h("div", { class: "rows" }, t.newFailures.map((name) => h("div", {}, h("span", { class: "strong break" }, name), h("span", { class: "state bad" }, "Fails only with the change")))),
-    t.proposal && !t.ok && h("details", {}, h("summary", { class: "linkbtn" }, "The test output (its end)"), h("pre", { class: "code" }, t.proposal.outputTail)),
+    run.proposal?.failures?.length > 0
+      ? [h("div", { class: "caps" }, "Failing with the change"), failureList(run.proposal.failures, mark)]
+      : (run.newFailures ?? []).length > 0 && h("div", { class: "rows" }, run.newFailures.map((name) => h("div", {}, h("span", { class: "strong break" }, name), h("span", { class: "state bad" }, "Fails only with the change")))),
+    run.proposal && !run.ok && h("details", {}, h("summary", { class: "linkbtn" }, "The test output (its end)"), h("pre", { class: "code" }, run.proposal.outputTail)),
   ];
 }
 
@@ -1135,11 +1159,11 @@ function boxState(box, building) {
   if (box.state === "ready" && box.outdated) {
     return h("span", { class: "state warn with-icon" }, icon("pkg-rebuild", { size: 26, stamp: false }), building ? "Box out of date: waiting its turn to be rebuilt" : "Box out of date: DevCrew's recipe changed, refresh to rebuild it");
   }
-  if (box.state === "ready") return h("span", { class: "state good with-icon" }, icon("pkg-ready", { size: 26, stamp: false }), `Box ready${box.durationMs ? ` · built in ${seconds(box.durationMs)}` : ""}`);
+  if (box.state === "ready") return h("span", { class: "state good with-icon" }, icon("pkg-ready", { size: 26, stamp: false }), box.durationMs ? t("Box ready · built in {0}", seconds(box.durationMs)) : "Box ready");
   if (box.state === "building" && !box.interrupted && box.expectedMs) {
     // How long this build has run, against what a build like it took before.
     const ran = Date.now() - Date.parse(box.updatedAt);
-    const label = ran > box.expectedMs ? "Building its box: taking longer than usual" : `Building its box · ${timeLeft(box.expectedMs - ran)}`;
+    const label = tr(ran > box.expectedMs ? "Building its box: taking longer than usual" : t("Building its box · {0}", timeLeft(box.expectedMs - ran)));
     return h("span", { class: "box-progress" }, h("span", { class: "state warn" }, label), progressBar(Math.min(0.95, ran / box.expectedMs), label));
   }
   if (box.state === "building") return h("span", { class: "state warn" }, box.interrupted ? "Box build was cut off: refresh to build it" : "Building its box… (no estimate yet: no box like it was built before)");
@@ -1161,7 +1185,8 @@ function boxesProgress(found) {
     if (!s.buildMs) known = false;
     else left += s.box?.state === "building" ? Math.max(0, s.buildMs - (Date.now() - Date.parse(s.box.updatedAt))) : s.buildMs;
   }
-  const label = done === suites.length ? `Test boxes: all ${suites.length} built` : `Test boxes: ${done} of ${suites.length} built${known ? ` · ${timeLeft(left)}` : ""}`;
+  const label = done === suites.length ? t("Test boxes: all {0} built", suites.length)
+    : known ? t("Test boxes: {0} of {1} built · {2}", done, suites.length, timeLeft(left)) : t("Test boxes: {0} of {1} built", done, suites.length);
   return h("div", { class: "boxes-progress" }, progressBar(done / suites.length, label), h("p", { class: "small muted" }, label));
 }
 
@@ -1179,7 +1204,7 @@ function parcel(s, building) {
           : b.state === "building" && !b.interrupted ? ["pkg-rebuild", "building", "warn", true]
             : b.state === "building" ? ["pkg-rebuild", "cut off", "warn"]
               : ["pkg-failed", "failed", "bad"];
-  const detail = docker ? "Not run in the box: its tests start their own containers" : boxState(b, building).textContent;
+  const detail = docker ? tr("Not run in the box: its tests start their own containers") : boxState(b, building).textContent;
   const said = `${s.text}. ${detail}`;
   const size = Math.round(44 + Math.min(1, (s.testFiles ?? 0) / 300) * 32);
   const where = s.path && s.path !== "." ? s.path.split(/[\\/]/).filter(Boolean).slice(-1)[0] : "";
@@ -1204,8 +1229,8 @@ function testsRow(p) {
       building && boxesProgress(p.found.suites),
       p.found.suites.length > 0 && h("ul", { class: "parcels", "aria-label": "Test boxes, one per suite: every change is tested in each" }, p.found.suites.map((s) => parcel(s, building))),
       p.found.suites.filter((s) => s.box?.state === "failed" && s.box.detail).map((s) =>
-        h("details", {}, h("summary", { class: "linkbtn" }, `Why the ${s.runner} box failed (the end of its log)`), h("pre", { class: "code" }, s.box.detail))),
-      p.found.notes.length > 0 && h("ul", { class: "found" }, p.found.notes.map((n) => h("li", { class: "note" }, `Left out: ${n}`))));
+        h("details", {}, h("summary", { class: "linkbtn" }, t("Why the {0} box failed (the end of its log)", s.runner)), h("pre", { class: "code" }, s.box.detail))),
+      p.found.notes.length > 0 && h("ul", { class: "found" }, p.found.notes.map((n) => h("li", { class: "note" }, t("Left out: {0}", n)))));
   const show = () => fill(box,
     p.tests
       ? h("p", { class: "small" }, h("code", { class: "inline" }, p.tests.command.join(" ")), " in ", h("code", { class: "inline" }, p.tests.image), " (your setup: it is used instead of the boxes)")
@@ -1286,7 +1311,7 @@ function addProjectSheet(status, projects, run, error) {
       path.value = folder.path;
       name.value = projectName(folder.name);
       const already = added.get(folder.path.toLowerCase());
-      fill(said, already ? `Already added as “${already}”.` : folder.git === false ? "Not a git project: pick the folder that holds .git." : "A git project · not added yet");
+      fill(said, already ? t("Already added as “{0}”.", already) : folder.git === false ? "Not a git project: pick the folder that holds .git." : "A git project · not added yet");
     };
     async function browse(dir) {
       try {
@@ -1299,7 +1324,7 @@ function addProjectSheet(status, projects, run, error) {
             const already = added.get(f.path.toLowerCase());
             return h("li", {},
               h("button", { class: "folder-open", type: "button", onclick: () => (f.git ? choose(f) : browse(f.path)) }, f.name),
-              h("span", { class: `small ${already ? "good-text" : "muted"}` }, already ? `Added as “${already}”` : f.git ? "Git project" : "Open to look inside"),
+              h("span", { class: `small ${already ? "good-text" : "muted"}` }, already ? t("Added as “{0}”", already) : f.git ? "Git project" : "Open to look inside"),
               f.git && !already && h("button", { class: "btn small-btn", type: "button", onclick: () => choose(f) }, "Choose"));
           })));
       } catch (problem) {
@@ -1361,9 +1386,9 @@ function addProjectSheet(status, projects, run, error) {
       if (!name.value) name.value = projectName(top);
       showWhere();
       fill(summary, h("div", { class: "pair" },
-        h("div", { class: "upload-box" }, h("p", { class: "label good-text" }, `${top} · will be uploaded`), h("p", { class: "upload-count" }, `${plural(chosen.length, "file")} · ${kb(bytes)}`)),
+        h("div", { class: "upload-box" }, h("p", { class: "label good-text" }, t("{0} · will be uploaded", top)), h("p", { class: "upload-count" }, `${plural(chosen.length, "file")} · ${kb(bytes)}`)),
         h("div", { class: "upload-box" }, h("p", { class: "label" }, "Left out on your computer"),
-          h("p", { class: "small" }, [[...left.folders].join(" · ") || "no package or build folders", plural(left.secrets, "secret file"), plural(left.large, "file") + " over 300 KB"].join(" · ")))));
+          h("p", { class: "small" }, [[...left.folders].join(" · ") || tr("no package or build folders"), plural(left.secrets, "secret file"), t("{0} over 300 KB", plural(left.large, "file"))].join(" · ")))));
     });
     return h("form", { class: "add-form", onsubmit: async (event) => {
       event.preventDefault();
@@ -1379,7 +1404,7 @@ function addProjectSheet(status, projects, run, error) {
           if (batch.length === 0) return;
           await api(`/api/uploads/${id}`, { files: batch });
           done += batch.length;
-          fill(progress, progressBar(done / chosen.length, `Uploading: ${done} of ${chosen.length} files`));
+          fill(progress, progressBar(done / chosen.length, t("Uploading: {0} of {1} files", done, chosen.length)));
           batch = [];
           size = 0;
         };
@@ -1407,7 +1432,7 @@ function addProjectSheet(status, projects, run, error) {
       h("ul", { class: "small muted plain-list" },
         h("li", {}, "An uploaded copy doesn’t follow your changes. Upload the folder again with the same name to refresh it."),
         h("li", {}, "It can be asked about, reviewed and changed, but it can’t open pull requests. For that, add it from GitHub."),
-        h("li", {}, `One upload can be up to ${kb(status.uploadMaxBytes)} after the left-out folders.`)));
+        h("li", {}, t("One upload can be up to {0} after the left-out folders.", kb(status.uploadMaxBytes)))));
   }
 
   // ---- GitHub: a copy in the screen's own folder, made with the read-only token
@@ -1423,7 +1448,7 @@ function addProjectSheet(status, projects, run, error) {
         return h("li", {},
           h("span", { class: "folder-open mono" }, r.fullName),
           h("span", { class: "tag" }, r.private ? "private" : "public"),
-          takenRoots.has(short) ? h("span", { class: "small good-text" }, `“${short}” is taken`)
+          takenRoots.has(short) ? h("span", { class: "small good-text" }, t("“{0}” is taken", short))
             : h("button", { class: "btn small-btn", type: "button", onclick: () => { repository.value = `https://github.com/${r.fullName}`; branch.value = r.defaultBranch; name.value = short; } }, "Choose"));
       })));
     }, (problem) => fill(list, h("p", { class: "small muted" }, problem.message)));
@@ -1441,7 +1466,7 @@ function addProjectSheet(status, projects, run, error) {
         h("div", { class: "field narrow" }, h("label", { for: "gh-branch" }, "Branch"), branch),
         h("div", { class: "field narrow" }, h("label", { for: "gh-name" }, "Name on the screen"), name),
         h("button", { class: "btn primary", type: "submit" }, "Copy and read it")),
-      h("p", { class: "small muted" }, h("strong", {}, "Where it goes: "), `the screen’s own copy in ${status.reposDir}. Refresh on Projects brings in new commits. Nothing is ever pushed back from this copy. Private repositories are copied with the read-only GitHub token from Settings.`));
+      h("p", { class: "small muted" }, h("strong", {}, "Where it goes: "), t("the screen’s own copy in {0}. Refresh on Projects brings in new commits. Nothing is ever pushed back from this copy. Private repositories are copied with the read-only GitHub token from Settings.", status.reposDir)));
   }
 
   const sheet = h("section", { class: "sheet add-sheet", "aria-label": "Add a project" }, h("h2", { class: "title" }, "Add a project"), tabs, panel);
@@ -1454,7 +1479,7 @@ function removeProjectDialog(p, status) {
   const copy = p.copy;
   const typed = h("input", { id: "rm-confirm", type: "text", autocomplete: "off", spellcheck: "false" });
   const said = h("div", {});
-  const go = h("button", { class: "btn danger", type: "submit", disabled: true }, `Remove ${p.name}`);
+  const go = h("button", { class: "btn danger", type: "submit", disabled: true }, t("Remove {0}", p.name));
   typed.addEventListener("input", () => (go.disabled = typed.value !== p.name));
   const dialog = h("dialog", { class: "confirm-dialog", "aria-labelledby": "rm-title" },
     h("form", { method: "dialog", onsubmit: async (event) => {
@@ -1470,7 +1495,7 @@ function removeProjectDialog(p, status) {
         go.disabled = false;
       }
     } },
-      h("h2", { class: "title", id: "rm-title" }, `Remove “${p.name}”?`),
+      h("h2", { class: "title", id: "rm-title" }, t("Remove “{0}”?", p.name)),
       h("p", { class: "label bad-text" }, "Deleted"),
       h("ul", { class: "plain-list" },
         copy && h("li", {}, "Its copy in ", h("code", { class: "inline" }, p.root)),
@@ -1515,15 +1540,15 @@ async function projectsView() {
 
   // How big each project is, in files read: green when it is up to date, amber when it needs a refresh.
   const chart = projects.length > 0 && h("section", { class: "sheet", "aria-label": "Size of each project" },
-    barChart(projects.map((p) => ({ label: p.name, value: p.files, text: p.files.toLocaleString(), tone: p.state === "current" ? "green" : "amber" })),
-      `Files read: ${projects.map((p) => `${p.name} ${p.files.toLocaleString()}`).join(", ")}`),
+    barChart(projects.map((p) => ({ label: p.name, value: p.files, text: p.files.toLocaleString(LOCALE), tone: p.state === "current" ? "green" : "amber" })),
+      t("Files read: {0}", projects.map((p) => `${p.name} ${p.files.toLocaleString(LOCALE)}`).join(LANG === "ar" ? "، " : ", "))),
     h("div", { class: "chart-foot" }, "files read"));
 
   const STAMP = { current: ["good", "Ready"], stale: ["warn", "Refresh"], missing: ["bad", "Missing"] };
   const cards = projects.map((p) => {
     const [tone, word] = STAMP[p.state] ?? STAMP.missing;
-    const said = p.state === "current" ? `Up to date · refreshed ${when(p.refreshedAt)}`
-      : p.state === "stale" ? `May be out of date · refreshed ${when(p.refreshedAt)}` : "The folder cannot be found";
+    const said = p.state === "current" ? t("Up to date · refreshed {0}", when(p.refreshedAt))
+      : p.state === "stale" ? t("May be out of date · refreshed {0}", when(p.refreshedAt)) : "The folder cannot be found";
     const suites = p.found?.suites.length ?? 0;
     // One dot per review, like ticks in a ledger (at most 60; the number says the rest).
     const dots = Math.min(p.reviews, 60);
@@ -1558,7 +1583,7 @@ async function projectsView() {
       ["rule-readonly", "Read-only", "Nothing in your project is ever changed. DevCrew reads each project once, so reviewers can look things up."],
       ["pkg-rebuild", "Refresh is free", "Refresh after big changes: a refresh only re-reads the files that changed. It costs nothing."],
     ]),
-    busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, `DevCrew is busy with ${busy.project}. See progress.`)),
+    busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, t("DevCrew is busy with {0}. See progress.", busy.project))),
     error,
     sheet,
     chart,
@@ -1603,18 +1628,18 @@ function withCitations(text, citations) {
 function askAnswer(view) {
   const [tone, word, why] = ASK_OUTCOME[view.outcome] ?? ["warn", view.outcome, ""];
   const facts = view.earlier
-    ? `Asked ${when(view.earlier)} · ${money(view.costUsd)}`
+    ? t("Asked {0} · {1}", when(view.earlier), money(view.costUsd))
     : [money(view.costUsd), seconds(view.durationMs), view.searches > 0 && plural(view.searches, "extra search", "extra searches"),
-      view.citations.length > 0 && plural(view.citations.length, "place") + " in the code"].filter(Boolean).join(" · ");
+      view.citations.length > 0 && t("{0} in the code", plural(view.citations.length, "place"))].filter(Boolean).join(" · ");
   return h("section", { class: "sheet ask-answer", "aria-label": "Answer" },
     h("div", { class: "row between" }, ledgerStamp(tone, word, why), h("span", { class: "kicker" }, facts)),
-    String(view.answer).split(/\n\s*\n/).filter((p) => p.trim() !== "").map((p) => h("p", { class: "body ask-text" }, withCitations(p, view.citations))),
+    String(view.answer).split(/\n\s*\n/).filter((p) => p.trim() !== "").map((p) => h("p", { class: "body ask-text", dir: "auto" }, withCitations(p, view.citations))),
     view.outcome !== "answered" && why && h("p", { class: "small muted" }, why),
     view.citations.length > 0 && h("div", { class: "ask-sources" },
       h("h3", { class: "label" }, "Where this comes from"),
       view.citations.map((c, i) => h("figure", { class: "cited", id: `cite-${i}`, tabindex: "-1" },
-        h("figcaption", {}, `${c.path} · ${c.startLine === c.endLine ? `line ${c.startLine}` : `lines ${c.startLine}–${c.endLine}`}`),
-        h("pre", { dir: "ltr" }, c.lines.map((l) => h("span", { class: "cited-line" }, h("span", { class: "cited-n" }, String(l.n)), l.text, "\n")),
+        h("figcaption", {}, `${c.path} · ${c.startLine === c.endLine ? t("line {0}", c.startLine) : t("lines {0}", `${c.startLine}–${c.endLine}`)}`),
+        h("pre", { dir: "ltr" }, c.lines.map((l) => h("span", { class: "cited-line" }, h("span", { class: "cited-n" }, String(l.n)), asIs(l.text), "\n")),
           c.cut && h("span", { class: "muted" }, "…"))))));
 }
 
@@ -1639,17 +1664,18 @@ async function askView() {
   const describe = () => {
     const p = projects.find((x) => x.name === project.value);
     if (!p) return fill(readAt);
-    const read = [p.readBranch && `branch ${p.readBranch}`, p.commit && `at ${p.commit}`].filter(Boolean).join(" ");
+    const read = [p.readBranch && t("branch {0}", p.readBranch), p.commit && t("at {0}", p.commit)].filter(Boolean).join(" ");
+    const now = [p.branch ? t("branch {0}", p.branch) : tr("another commit"), p.headCommit && t("at {0}", p.headCommit)].filter(Boolean).join(" ");
     fill(readAt, p.state === "current"
-      ? `Answers come from ${read || "the copy that was read"} · up to date · read ${when(p.refreshedAt)}`
-      : h("span", {}, `Answers come from ${read || "the copy that was read"}, read ${when(p.refreshedAt)}. `,
-        h("strong", {}, `The folder is now on ${p.branch ? `branch ${p.branch}` : "another commit"}${p.headCommit ? ` at ${p.headCommit}` : ""}. `),
+      ? t("Answers come from {0} · up to date · read {1}", read || "the copy that was read", when(p.refreshedAt))
+      : h("span", {}, t("Answers come from {0}, read {1}.", read || "the copy that was read", when(p.refreshedAt)), " ",
+        h("strong", {}, t("The folder is now on {0}.", now)), " ",
         h("a", { href: "#/projects" }, "Refresh it on Projects"), " to ask about that."));
   };
   async function loadRecent() {
     try {
       const data = await api(`/api/ask?project=${encodeURIComponent(project.value)}`);
-      fill(cost, `Usually $0.05 to $0.15 · at most ${money(data.capUsd)}, your limit per question · nothing in the project changes`);
+      fill(cost, t("Usually $0.05 to $0.15 · at most {0}, your limit per question · nothing in the project changes", money(data.capUsd)));
       fill(recent, data.recent.length === 0
         ? h("p", { class: "small muted" }, "No questions yet.")
         : data.recent.map((r) => {
@@ -1657,7 +1683,7 @@ async function askView() {
           return h("button", { class: "ask-recent-item", type: "button", onclick: () => {
             question.value = r.question;
             fill(answer, askAnswer({ ...r, citations: [], earlier: r.at }));
-          } }, h("span", { class: `ask-dot ${tone}`, "aria-hidden": "true" }), h("span", {}, r.question, h("span", { class: "muted" }, ` · ${word} · ${money(r.costUsd)}`)));
+          } }, h("span", { class: `ask-dot ${tone}`, "aria-hidden": "true" }), h("span", {}, h("bdi", {}, r.question), h("span", { class: "muted" }, ` · ${tr(word)} · ${money(r.costUsd)}`)));
         }));
     } catch (problem) {
       fill(recent, failure(problem));
@@ -1706,9 +1732,9 @@ const GOLDEN_PROJECT = "review-golden";
 /** A review's name for a person: the branch, or "the last 3 commits of main" for a range picked on the Review page. */
 function reviewName(r) {
   const recent = /^(.+)~(\d+)$/.exec(r.base ?? "");
-  if (recent && recent[1] === r.head) return recent[2] === "1" ? `The last commit of ${r.head}` : `The last ${recent[2]} commits of ${r.head}`;
-  if (/^[0-9a-f]{7,40}(\^\d*)?$/.test(r.head ?? "")) return `Commit ${r.head.slice(0, 8)}`;
-  return r.head ? (r.base ? `${r.head}, compared with ${r.base}` : r.head) : "A change";
+  if (recent && recent[1] === r.head) return recent[2] === "1" ? t("The last commit of {0}", r.head) : t("The last {0} commits of {1}", recent[2], r.head);
+  if (/^[0-9a-f]{7,40}(\^\d*)?$/.test(r.head ?? "")) return t("Commit {0}", r.head.slice(0, 8));
+  return r.head ? (r.base ? t("{0}, compared with {1}", r.head, r.base) : r.head) : "A change";
 }
 
 async function historyView() {
@@ -1744,27 +1770,28 @@ async function historyView() {
   const TONE = { reviews: "ready", changes: "pr", questions: "questions", "plans and specs": "plans", "DevCrew's own tests": "not-ready" };
   const parts = spend.byKind.filter((k) => k.usd > 0);
   const whole = Math.max(status.capUsd, status.spentUsd, 0.01);
-  const stack = h("div", { class: "stack-bar", role: "img", "aria-label": `${only ? `${only}: ` : ""}${money(spend.totalUsd)} of ${money(status.capUsd)} this month: ${parts.map((k) => `${k.kind} ${money(k.usd)}`).join(", ") || "nothing yet"}` },
+  const sep = LANG === "ar" ? "، " : ", ";
+  const stack = h("div", { class: "stack-bar", role: "img", "aria-label": `${only ? `${only}: ` : ""}${t("{0} of {1} this month: {2}", money(spend.totalUsd), money(status.capUsd), parts.map((k) => `${tr(k.kind)} ${money(k.usd)}`).join(sep) || tr("nothing yet"))}` },
     parts.map((k) => {
-      const piece = h("i", { class: `tone-${TONE[k.kind] ?? "not-ready"}`, title: `${k.kind}: ${money(k.usd)}` });
+      const piece = h("i", { class: `tone-${TONE[k.kind] ?? "not-ready"}`, title: `${tr(k.kind)}: ${money(k.usd)}` });
       piece.style.width = `${(k.usd / whole) * 100}%`;
       return piece;
     }));
   const monthSheet = h("section", { class: "sheet", "aria-label": "This month" },
     h("div", { class: "row between" },
-      h("h2", { class: "sheet-k" }, only ? `${now.toLocaleString("en-GB", { month: "long" })} · ${only}` : now.toLocaleString("en-GB", { month: "long" })),
+      h("h2", { class: "sheet-k" }, only ? `${now.toLocaleString(LOCALE ?? "en-GB", { month: "long" })} · ${only}` : now.toLocaleString(LOCALE ?? "en-GB", { month: "long" })),
       h("span", { class: "month-total" }, h("strong", {}, money(spend.totalUsd)), ` / ${money(status.capUsd)}`)),
     stack,
     h("div", { class: "legend", "aria-hidden": "true" },
-      parts.length === 0 ? h("span", {}, "nothing spent yet this month") : parts.map((k) => h("span", {}, h("i", { class: `tone-${TONE[k.kind] ?? "not-ready"}` }), `${k.kind} ${money(k.usd)}`))),
-    only && h("p", { class: "small muted" }, `${money(status.spentUsd)} spent this month across every project.`));
+      parts.length === 0 ? h("span", {}, "nothing spent yet this month") : parts.map((k) => h("span", {}, h("i", { class: `tone-${TONE[k.kind] ?? "not-ready"}` }), `${tr(k.kind)} ${money(k.usd)}`))),
+    only && h("p", { class: "small muted" }, t("{0} spent this month across every project.", money(status.spentUsd))));
 
   // Spend per day over the last seven days, every kind of run, on the desk.
-  const dayName = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  const dayName = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString(LOCALE ?? "en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
   const daySheet = h("section", { class: "desk-panel", "aria-label": "Spend per day" },
-    h("h2", { class: "sheet-k" }, only ? `Per day · ${only}` : "Per day"),
+    h("h2", { class: "sheet-k" }, only ? t("Per day · {0}", only) : "Per day"),
     columnChart(spend.perDay.map((d, i) => ({ value: d.usd, tone: i === spend.perDay.length - 1 ? "today" : "day", title: `${dayName(d.day)}: ${money(d.usd)}` })),
-      `${only ? `${only}, ` : ""}spend per day, the last seven days: ${spend.perDay.map((d) => `${dayName(d.day)} ${money(d.usd)}`).join(", ")}`),
+      `${only ? `${only}${sep}` : ""}${t("spend per day, the last seven days: {0}", spend.perDay.map((d) => `${dayName(d.day)} ${money(d.usd)}`).join(sep))}`),
     h("div", { class: "row between chart-axis" }, h("span", {}, dayName(spend.perDay[0].day)), h("span", {}, "today")));
 
   // How many runs of each kind this month, as a strip of glyphs, then the reviews still to decide.
@@ -1781,11 +1808,11 @@ async function historyView() {
       h("h1", { class: "page-title" }, "History"),
       h("div", { class: "row history-filters" },
         h("label", { class: "sr-only", for: "h-project" }, "Project"), pick,
-        hidden > 0 && h("label", { class: "small check-label", for: "h-golden" }, goldenBox, ` DevCrew's own test runs (${hidden})`))),
+        hidden > 0 && h("label", { class: "small check-label", for: "h-golden" }, goldenBox, " ", t("DevCrew's own test runs ({0})", hidden)))),
     h("div", { class: "history-top" }, monthSheet, daySheet),
     kinds,
     undecided > 0 && h("p", { class: "small history-note" },
-      `${plural(undecided, "review has", "reviews have")} problems nobody has decided on yet. Your decisions show which findings are useful.`),
+      t("{0} problems nobody has decided on yet. Your decisions show which findings are useful.", plural(undecided, "review has", "reviews have"))),
     reviews.length === 0
       ? h("div", { class: "sheet" }, h("p", { class: "body" }, all.length === 0 ? "No reviews yet." : "No reviews match."))
       : h("section", { class: "sheet", "aria-label": "Reviews, newest first" },
@@ -1796,12 +1823,12 @@ async function historyView() {
           const bar = h("i", {});
           bar.style.width = `${Math.max(3, (r.costUsd / dearest) * 100)}%`;
           const n = r.ok ? r.counts.blocker + r.counts.shouldFix + r.counts.nit : 0;
-          const [tone, word, said] = !r.ok ? ["bad", "Stopped", "Did not finish"] : n === 0 ? ["good", "All good", "All good"] : ["warn", `${n} to see`, `${plural(n, "thing")} to look at`];
+          const [tone, word, said] = !r.ok ? ["bad", "Stopped", "Did not finish"] : n === 0 ? ["good", "All good", "All good"] : ["warn", t("{0} to see", n), t("{0} to look at", plural(n, "thing"))];
           // Opens the first problem still to decide; the summary when all are decided.
           return h("li", {}, h("a", { href: `#/review/${r.id}` },
             h("span", { class: "latest-when" }, when(r.startedAt)),
             h("span", { class: "chip" }, r.project),
-            h("span", { class: "latest-name" }, reviewName(r), h("span", { class: "latest-sub" }, `${plural(r.files, "file")} · ${r.decided} of ${r.toDecide} decided`)),
+            h("span", { class: "latest-name" }, reviewName(r), h("span", { class: "latest-sub" }, t("{0} · {1} of {2} decided", plural(r.files, "file"), r.decided, r.toDecide))),
             h("span", { class: "row-cost" }, h("span", {}, money(r.costUsd)), h("span", { class: "cost-bar", "aria-hidden": "true" }, bar)),
             ledgerStamp(tone, word, said)));
         }))))];
@@ -1860,13 +1887,13 @@ async function settingsView() {
           h("span", { class: s.source === "default" ? "muted" : "strong" },
             locked ? "Set outside DevCrew (shell or Docker), so it is locked here."
               : s.source === "file" && s.value === s.default ? "Written in .env, with the same value as the default."
-              : s.source === "file" ? `Changed. The default is ${show(s.default, s.unit)}.`
+              : s.source === "file" ? t("Changed. The default is {0}.", show(s.default, s.unit))
               : "The default."),
           h("div", { class: "spacer" }),
-          !locked && s.source === "file" && h("button", { class: "linkbtn", type: "button", onclick: () => save({ [s.key]: null }, `${s.label} is back to ${show(s.default, s.unit)}.`) }, "Reset to default"),
-          !locked && h("button", { class: "btn", type: "button", onclick: () => save({ [s.key]: Number(input.value) }, `${s.label} saved.`) }, "Save")),
+          !locked && s.source === "file" && h("button", { class: "linkbtn", type: "button", onclick: () => save({ [s.key]: null }, t("{0} is back to {1}.", s.label, show(s.default, s.unit))) }, "Reset to default"),
+          !locked && h("button", { class: "btn", type: "button", onclick: () => save({ [s.key]: Number(input.value) }, t("{0} saved.", s.label)) }, "Save")),
         s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd >= s.value &&
-          h("div", { class: "notice" }, `This month has already spent ${money(spentUsd)}, so nothing can run until the limit is above that.`),
+          h("div", { class: "notice" }, t("This month has already spent {0}, so nothing can run until the limit is above that.", money(spentUsd))),
         s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd < s.value && spentLine(s.value));
     }));
   }
@@ -1878,7 +1905,7 @@ async function settingsView() {
     used.style.width = `${limit > 0 ? Math.min(100, (spentUsd / limit) * 100) : 0}%`;
     return h("div", { class: "spent" },
       h("span", { class: "meter", "aria-hidden": "true" }, used),
-      h("div", { class: "kicker" }, `Spent this month: ${money(spentUsd)}. ${money(limit - spentUsd)} left.`));
+      h("div", { class: "kicker" }, t("Spent this month: {0}. {1} left.", money(spentUsd), money(limit - spentUsd))));
   }
   draw();
 
@@ -1959,7 +1986,7 @@ async function keysSection() {
       input.addEventListener("input", () => (saveButton.disabled = input.value.trim() === ""));
       saveButton.addEventListener("click", async () => {
         saveButton.disabled = true;
-        if (!(await save(k.key, input.value, `${k.label} saved. It is not shown again.`))) saveButton.disabled = input.value.trim() === "";
+        if (!(await save(k.key, input.value, t("{0} saved. It is not shown again.", k.label)))) saveButton.disabled = input.value.trim() === "";
       });
       const cardStatus = h("div", { role: "status" });
       statusOf.set(k.key, cardStatus);
@@ -1974,10 +2001,10 @@ async function keysSection() {
           h("span", { class: k.set ? "strong set-dot on" : "muted set-dot" },
             locked ? "Set outside DevCrew (shell or Docker), so it is locked here."
               : !k.set ? "Not set."
-              : k.kind === "secret" ? `Set, ending in ${k.shown}.`
-              : `Set: ${k.shown}`),
+              : k.kind === "secret" ? t("Set, ending in {0}.", k.shown)
+              : t("Set: {0}", k.shown)),
           h("div", { class: "spacer" }),
-          !locked && k.source === "file" && h("button", { class: "linkbtn", type: "button", onclick: () => save(k.key, null, `${k.label} removed from .env.`) }, "Remove"),
+          !locked && k.source === "file" && h("button", { class: "linkbtn", type: "button", onclick: () => save(k.key, null, t("{0} removed from .env.", k.label)) }, "Remove"),
           !locked && saveButton),
         cardStatus);
     }));
@@ -2009,7 +2036,7 @@ function diffView(patch) {
         : line.startsWith("+") ? "add"
           : line.startsWith("-") ? "del"
             : "";
-    return h("span", { class: kind ? `ln ${kind}` : "ln" }, line || " ");
+    return h("span", { class: kind ? `ln ${kind}` : "ln" }, asIs(line || " "));
   }));
 }
 
@@ -2018,17 +2045,17 @@ function copyButton(label, text) {
   button.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(text);
-      button.textContent = "Copied";
+      button.textContent = tr("Copied");
     } catch {
-      button.textContent = "Could not copy: select it below";
+      button.textContent = tr("Could not copy: select it below");
     }
-    setTimeout(() => (button.textContent = label), 2500);
+    setTimeout(() => (button.textContent = tr(label)), 2500);
   });
   return button;
 }
 
 /** A reason as the run says it ("the review raised 1 blocker"), as a sentence. */
-const sentence = (s) => { const t = String(s ?? "").trim(); return t ? `${t[0].toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}` : ""; };
+const sentence = (s) => { const said = String(s ?? "").trim(); return said ? `${said[0].toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? "" : "."}` : ""; };
 const NUMBER_WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
 /** A glyph that takes the colour of the text around it, so it reads on paper in both themes and on the desk. */
 const glyph = (name, size = 20) => icon(name, { size, tone: "current", motion: "off", stamp: false });
@@ -2044,7 +2071,7 @@ function leftItems(p) {
     const note = i.notes?.[0] ?? {};
     out.push({
       stamp: REVIEWER_ICON[i.reviewers?.[0]] ?? "crew-correctness", tag: "Must fix", title: i.title,
-      where: `${i.file}:${i.line} · ${listed((i.reviewers ?? []).map((r) => `${REVIEWER[r] ?? r} reviewer`))} · ${sure(i.confidence).toLowerCase()}`,
+      where: `${i.file}:${i.line} · ${listed((i.reviewers ?? []).map((r) => t("{0} reviewer", REVIEWER[r] ?? r)))} · ${LANG === "ar" ? tr(sure(i.confidence)) : sure(i.confidence).toLowerCase()}`,
       full: [note.explanation && h("p", { class: "body" }, withCode(note.explanation)),
         note.suggestion && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(note.suggestion)))],
     });
@@ -2052,12 +2079,12 @@ function leftItems(p) {
   for (const c of p.checks.filter((x) => !x.passed)) {
     out.push({
       stamp: "crew-correctness", tag: "Check failed", title: c.why, where: c.file,
-      full: [h("p", { class: "body" }, `${c.file}${c.line ? `:${c.line}` : ""} must ${c.must} `, h("code", { class: "inline" }, c.pattern), c.reason ? `. ${c.reason}` : ".")],
+      full: [h("p", { class: "body" }, `${c.file}${c.line ? `:${c.line}` : ""} ${tr(`must ${c.must}`)} `, h("code", { class: "inline" }, c.pattern), c.reason ? `. ${c.reason}` : ".")],
     });
   }
   const suites = p.tests ? (p.tests.suites?.length ? p.tests.suites : [p.tests]) : [];
   for (const s of suites.filter((x) => !x.ok && !["not affected", "run yourself", "not run"].includes(x.verdict))) {
-    out.push({ stamp: "crew-runner", tag: TEST_VERDICT[s.verdict] ?? s.verdict, title: `Tests${s.suite ? ` in ${s.suite}` : ""}`, where: s.summary, full: testBlock(s) });
+    out.push({ stamp: "crew-runner", tag: TEST_VERDICT[s.verdict] ?? s.verdict, title: s.suite ? t("Tests in {0}", s.suite) : "Tests", where: s.summary, full: testBlock(s) });
   }
   // Reasons the items above do not already say: the implementer stopped early, an edit was refused, a reviewer did not finish.
   for (const r of p.reasons.filter((x) => !/review raised \d+ blocker|code checks? failed|\btests?\b/i.test(x))) {
@@ -2077,8 +2104,8 @@ function roundTrack(p, openRound) {
   const more = p.fix?.can ? p.fix.rounds : 0;
   return h("div", { class: "pc-track", role: "group", "aria-label": "Rounds so far" },
     rounds.map((r, i) => [i > 0 && h("span", { class: "pc-seg", "aria-hidden": "true" }),
-      h("button", { class: `pc-dot ${r.kept ? "kept" : "lost"}`, type: "button", title: `Round ${r.round}: ${r.kept ? "kept" : "thrown away"}`, onclick: () => openRound(r.round) }, `R${r.round}`)]),
-    more > 0 && [h("span", { class: "pc-seg", "aria-hidden": "true" }), h("span", { class: "pc-dot more", title: `Up to ${more} more if you fix it` }, `+${more}`)]);
+      h("button", { class: `pc-dot ${r.kept ? "kept" : "lost"}`, type: "button", title: t("Round {0}: {1}", r.round, r.kept ? "kept" : "thrown away"), onclick: () => openRound(r.round) }, `R${r.round}`)]),
+    more > 0 && [h("span", { class: "pc-seg", "aria-hidden": "true" }), h("span", { class: "pc-dot more", title: t("Up to {0} more if you fix it", more) }, `+${more}`)]);
 }
 
 /** Whether a round was stopped by a generated file DevCrew never writes, and whether that was EF's migration files. */
@@ -2129,12 +2156,12 @@ function choicesBox(p) {
     const a = st.advice;
     fill(panel,
       h("h3", { class: "card-title" }, "The suggested note"),
-      a.why && h("p", { class: "pc-why" }, a.why),
+      a.why && h("p", { class: "pc-why", dir: "auto" }, a.why),
       a.forYou.length > 0 && h("div", { class: "pc-you" }, h("strong", {}, "Left for you"), h("ul", {}, a.forYou.map((f) => h("li", {}, withCode(f))))),
-      h("div", { class: "pc-note", tabindex: "0", "aria-label": "Suggested note" }, a.note),
+      h("div", { class: "pc-note", tabindex: "0", "aria-label": "Suggested note", dir: "auto" }, a.note),
       h("div", { class: "row" },
         h("button", { class: "btn primary", type: "button", onclick: () => { st.note = a.note; choose("fix"); } }, glyph("station-implement", 18), "Use this note and fix it"),
-        h("span", { class: "small muted" }, `This suggestion cost ${money(a.costUsd)}. You can change the note before the fix starts.`)));
+        h("span", { class: "small muted" }, t("This suggestion cost {0}. You can change the note before the fix starts.", money(a.costUsd)))));
   }
 
   function fix() {
@@ -2156,12 +2183,12 @@ function choicesBox(p) {
     });
     fill(panel,
       h("h3", { class: "card-title" }, "Fix it from the saved work"),
-      wall.generated && h("div", { class: "notice" }, `Part of what is left needs a generated file, which DevCrew never writes${wall.ef ? " (here, Entity Framework's migration Designer and snapshot files)" : ""}. Say in the note how to do without it, or let the AI suggest one.`),
+      wall.generated && h("div", { class: "notice" }, t("Part of what is left needs a generated file, which DevCrew never writes{0}. Say in the note how to do without it, or let the AI suggest one.", wall.ef ? " (here, Entity Framework's migration Designer and snapshot files)" : "")),
       wall.offered && h("p", { class: "small muted" }, "This spec allows a migrations folder: the implementer can ask for an EF migration, and DevCrew makes it with dotnet ef in the test box before the tests."),
       h("div", { class: "field" }, h("label", { for: "fix-note" }, "Note for the implementer (optional)"), note),
       h("div", { class: "row" }, go,
         h("button", { class: "btn", type: "button", onclick: () => choose("suggest") }, glyph("run-spec", 18), st.note ? "Ask the AI again" : "Let the AI suggest a note")),
-      h("p", { class: "small muted" }, `Up to ${plural(p.fix.rounds, "more round")} on what is left, at most ${money(p.fix.limitUsd)}. Nothing done so far is paid for again. You get a new proposal; this one stays as it is.`),
+      h("p", { class: "small muted" }, t("Up to {0} on what is left, at most {1}. Nothing done so far is paid for again. You get a new proposal; this one stays as it is.", plural(p.fix.rounds, "more round"), money(p.fix.limitUsd))),
       status);
     if (!st.note) note.focus();
   }
@@ -2174,17 +2201,17 @@ function choicesBox(p) {
         h("li", {}, h("input", { type: "checkbox", id: `pc-todo-${i}` }), h("label", { for: `pc-todo-${i}` }, withCode(f))))),
       p.applyCommand
         ? [h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)), h("code", { class: "inline cmd" }, p.applyCommand)]
-        : (p.stackedOn ?? []).length > 0 && h("p", { class: "small muted" }, `It is built on ${listed(p.stackedOn)}'s proposals, so it applies only on top of theirs.`),
+        : (p.stackedOn ?? []).length > 0 && h("p", { class: "small muted" }, t("It is built on {0}'s proposals, so it applies only on top of theirs.", listed(p.stackedOn))),
       h("p", { class: "small muted" }, "DevCrew runs nothing for you here, and the proposal stays not ready on its side. Apply it, finish it, and open the pull request from your own branch."));
   }
 
   const wrap = h("div", { class: "pc-choices", role: "group", "aria-label": "What to do" },
-    can && choice("suggest", "a", icon("crew-planner", { size: 40, motion: "off" }), "AI suggests the fix", `a note you can edit · at most ${money(p.fix.adviceUsd)}`),
-    can && choice("fix", "b", glyph("station-implement", 40), "Fix it", `${plural(p.fix.rounds, "more round")} · at most ${money(p.fix.limitUsd)}`),
+    can && choice("suggest", "a", icon("crew-planner", { size: 40, motion: "off" }), "AI suggests the fix", t("a note you can edit · at most {0}", money(p.fix.adviceUsd))),
+    can && choice("fix", "b", glyph("station-implement", 40), "Fix it", t("{0} · at most {1}", plural(p.fix.rounds, "more round"), money(p.fix.limitUsd))),
     choice("self", "c", icon("crew-you", { size: 40, motion: "off" }), "I'll do it myself", "free"));
-  return [wrap, !can && p.fix && h("p", { class: "small muted" }, `DevCrew cannot fix it here: ${p.fix.why}`), panel,
+  return [wrap, !can && p.fix && h("p", { class: "small muted" }, t("DevCrew cannot fix it here: {0}", trServer(p.fix.why))), panel,
     (p.fixedBy ?? []).length > 0 && h("p", { class: "small" }, "Already fixed again: ",
-      p.fixedBy.map((f, i) => [i > 0 && ", ", h("a", { href: `#/proposal/${encodeURIComponent(f.id)}` }, `${when(f.startedAt)} (${statusOf(f.status).label.toLowerCase()})`)]), ".")];
+      p.fixedBy.map((f, i) => [i > 0 && (LANG === "ar" ? "، " : ", "), h("a", { href: `#/proposal/${encodeURIComponent(f.id)}` }, `${when(f.startedAt)} (${LANG === "ar" ? tr(statusOf(f.status).label) : statusOf(f.status).label.toLowerCase()})`)]), ".")];
 }
 
 /** The pull request box on a proposal page: plan first, then a typed yes. */
@@ -2217,15 +2244,15 @@ function prBox(p) {
   const box = h("div", { class: "form pr-box" });
   // Its family tree (2026-11-23): the exact proposals it was built on, bottom first, each a link.
   const tree = (p.builtOn ?? []).length > 0 && h("p", { class: "small muted" }, "Built on ",
-    p.builtOn.map((l, i) => [i > 0 && " → ", h("a", { href: `#/proposal/${encodeURIComponent(l.proposalId)}` }, l.spec.replace(/\.json$/, ""))]), ".");
+    p.builtOn.map((l, i) => [i > 0 && (LANG === "ar" ? " ← " : " → "), h("a", { href: `#/proposal/${encodeURIComponent(l.proposalId)}` }, l.spec.replace(/\.json$/, ""))]), ".");
   if (p.pullRequest) {
     const url = /^https:\/\/github\.com\//.test(p.pullRequest.url) ? p.pullRequest.url : null;
     const stack = p.pullRequest.stack;
     fill(box,
       h("h2", { class: "subtitle" }, "Already a pull request"),
-      h("p", { class: "small muted" }, `Opened ${when(p.pullRequest.openedAt)} from branch ${p.pullRequest.branch}. Nothing was merged.`),
+      h("p", { class: "small muted" }, t("Opened {0} from branch {1}. Nothing was merged.", when(p.pullRequest.openedAt), p.pullRequest.branch)),
       tree,
-      stack && h("p", { class: "small muted" }, "number" in stack ? `In GitHub stack ${stack.number}: GitHub moves it down after each merge.` : `Not joined to a GitHub stack: ${stack.notJoined}`),
+      stack && h("p", { class: "small muted" }, "number" in stack ? t("In GitHub stack {0}: GitHub moves it down after each merge.", stack.number) : t("Not joined to a GitHub stack: {0}", trServer(stack.notJoined))),
       url ? h("div", { class: "row" }, h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub")) : h("p", {}, p.pullRequest.url),
       // What happens now (2026-11-28): the rest is on GitHub and is the person's.
       h("h3", { class: "card-title" }, "What happens now"),
@@ -2246,14 +2273,14 @@ function prBox(p) {
     const under = (p.builtOn ?? []).at(-1);
     if (!under) {
       fill(box, h("h2", { class: "subtitle" }, "A draft pull request"),
-        h("div", { class: "notice" }, `This is built on ${p.stackedOn.join(" and ")}, but DevCrew does not know yet exactly which of their proposals. Run a spec of its plan that builds on it, or run it again: DevCrew then works them out and checks them file for file.`));
+        h("div", { class: "notice" }, t("This is built on {0}, but DevCrew does not know yet exactly which of their proposals. Run a spec of its plan that builds on it, or run it again: DevCrew then works them out and checks them file for file.", listed(p.stackedOn))));
       return box;
     }
     if (!under.pullRequest) {
       const name = under.spec.replace(/\.json$/, "");
       fill(box, h("h2", { class: "subtitle" }, "A draft pull request"), tree,
-        h("div", { class: "notice" }, `This is built on ${name}'s proposal, which is not a pull request yet. Open that one first: this one then goes into its branch and shows only its own change.`),
-        h("div", { class: "row" }, h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(under.proposalId)}` }, `Open ${name}'s proposal`)));
+        h("div", { class: "notice" }, t("This is built on {0}'s proposal, which is not a pull request yet. Open that one first: this one then goes into its branch and shows only its own change.", name)),
+        h("div", { class: "row" }, h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(under.proposalId)}` }, t("Open {0}'s proposal", name))));
       return box;
     }
   }
@@ -2274,22 +2301,22 @@ function prBox(p) {
     // Two steps side by side (2026-11-28): the files with the implementer's own reason for each, then the pull request,
     // locked until they are accepted.
     const one = p.outside.length === 1;
-    accept.textContent = one ? "Accept this file" : "Accept these files";
+    accept.textContent = tr(one ? "Accept this file" : "Accept these files");
     const step = (n, title, ...body) => h("div", { class: `pr-step${n === 1 ? " now" : ""}` },
       h("h2", { class: "subtitle pr-step-title" }, h("span", { class: "pr-step-n", "aria-hidden": "true" }, String(n)), title), ...body);
     fill(box,
       h("div", { class: "pr-steps" },
-        step(1, one ? "First, the file outside the spec" : `First, the ${p.outside.length} files outside the spec`,
+        step(1, one ? "First, the file outside the spec" : t("First, the {0} files outside the spec", p.outside.length),
           p.outside.map((o) => h("div", { class: "pr-outside" },
             h("code", { class: "inline break" }, o.file),
             h("span", { class: "k" }, "Why the implementer changed it"),
-            h("p", { class: "body" }, o.why))),
-          h("div", { class: "row" }, accept, h("span", { class: "small muted" }, `Read ${one ? "it" : "them"} in the change first: Files tab.`)),
+            h("p", { class: "body", dir: "auto" }, o.why))),
+          h("div", { class: "row" }, accept, h("span", { class: "small muted" }, one ? "Read it in the change first: Files tab." : "Read them in the change first: Files tab.")),
           status),
         step(2, "Then, a draft pull request",
-          h("p", { class: "small muted" }, `Into ${shortRef(p.base)} on GitHub, as a draft. You see the plan and type yes before anything is pushed.`),
+          h("p", { class: "small muted" }, t("Into {0} on GitHub, as a draft. You see the plan and type yes before anything is pushed.", shortRef(p.base))),
           h("div", { class: "row" }, h("button", { class: "btn", type: "button", disabled: true }, "Open a draft pull request…")),
-          h("p", { class: "small muted" }, `Waits for your OK on the file${one ? "" : "s"} outside the spec.`))));
+          h("p", { class: "small muted" }, one ? "Waits for your OK on the file outside the spec." : "Waits for your OK on the files outside the spec."))));
     return box;
   }
   const open = h("button", { class: "btn primary", type: "button" }, "Open a draft pull request…");
@@ -2325,18 +2352,18 @@ function prBox(p) {
       h("div", { class: "rows" },
         h("div", {}, h("span", { class: "muted" }, "Repository"), h("span", { class: "strong" }, plan.repository)),
         h("div", {}, h("span", { class: "muted" }, "New branch"), h("span", { class: "strong break" }, plan.branch)),
-        h("div", {}, h("span", { class: "muted" }, "Into"), h("span", { class: "strong" }, `${plan.baseBranch}, as a draft`)),
-        h("div", {}, h("span", { class: "muted" }, "Built from"), h("span", { class: "strong break" }, `${String(plan.baseCommit ?? "").slice(0, 7)} + this proposal's change, ${plural((plan.files ?? []).length, "file")}`)),
+        h("div", {}, h("span", { class: "muted" }, "Into"), h("span", { class: "strong" }, t("{0}, as a draft", plan.baseBranch))),
+        h("div", {}, h("span", { class: "muted" }, "Built from"), h("span", { class: "strong break" }, t("{0} + this proposal's change, {1}", String(plan.baseCommit ?? "").slice(0, 7), plural((plan.files ?? []).length, "file")))),
         h("div", {}, h("span", { class: "muted" }, "Title"), h("span", { class: "strong break" }, plan.title))),
       // The description GitHub will show, as it will be sent (2026-11-28). Its text is shown as text, never as HTML.
       plan.body && h("details", { class: "pr-body", open: true }, h("summary", {}, "What the draft will say on GitHub"), h("pre", { class: "pr-body-text" }, plan.body)),
-      h("p", { class: "small muted" }, `The commit is built in a scratch copy from ${String(plan.baseCommit ?? "").slice(0, 7)}, so edits you have not committed in the project's folder are never in it.`),
+      h("p", { class: "small muted" }, t("The commit is built in a scratch copy from {0}, so edits you have not committed in the project's folder are never in it.", String(plan.baseCommit ?? "").slice(0, 7))),
       tree,
-      plan.parent && h("div", { class: "notice" }, `Built on ${parentName}'s pull request: it goes into that branch, so it shows only its own change. Merge ${parentName}'s first.`),
-      joinBox && h("label", { class: "small check-label", for: "pr-stack" }, joinBox,
-        ` Also join it to ${parentName}'s GitHub stack. GitHub then moves it down by itself after each merge. A stack is a straight line: if ${parentName} already has another pull request on top, this one stays a plain one.`),
-      plan.fix && h("div", { class: "notice" }, `A fix for DevCrew's pull request on ${plan.baseBranch}. It goes into that branch as a draft of its own; merging it there updates that pull request. DevCrew never pushes to ${plan.baseBranch} itself.`),
-      plan.baseMoved && h("div", { class: "notice" }, `${plan.baseBranch} has changed on GitHub since this proposal was made, so the pull request may show conflicts.`),
+      plan.parent && h("div", { class: "notice" }, t("Built on {0}'s pull request: it goes into that branch, so it shows only its own change. Merge {1}'s first.", parentName, parentName)),
+      joinBox && h("label", { class: "small check-label", for: "pr-stack" }, joinBox, " ",
+        t("Also join it to {0}'s GitHub stack. GitHub then moves it down by itself after each merge. A stack is a straight line: if {1} already has another pull request on top, this one stays a plain one.", parentName, parentName)),
+      plan.fix && h("div", { class: "notice" }, t("A fix for DevCrew's pull request on {0}. It goes into that branch as a draft of its own; merging it there updates that pull request. DevCrew never pushes to {1} itself.", plan.baseBranch, plan.baseBranch)),
+      plan.baseMoved && h("div", { class: "notice" }, t("{0} has changed on GitHub since this proposal was made, so the pull request may show conflicts.", plan.baseBranch)),
       h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch, with your own git sign-in, and opens a draft pull request with the GitHub token for pull requests from Settings. It never merges: you review it, let CI run and merge it on GitHub."),
       h("div", { class: "field" }, h("label", { for: "pr-yes" }, "Type yes to push the branch and open the draft"), typed),
       h("div", { class: "row" }, go, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Cancel")),
@@ -2379,12 +2406,12 @@ async function newChangeView() {
     try {
       const found = await api(`/api/projects/${encodeURIComponent(project.value)}/issues?label=${encodeURIComponent(label.value.trim())}`);
       fill(issues, ...(found.issues.length === 0
-        ? [h("p", { class: "small muted" }, `No open issue in ${found.repository} has the label "${found.label}".`)]
+        ? [h("p", { class: "small muted" }, t("No open issue in {0} has the label \"{1}\".", found.repository, found.label))]
         : found.issues.map((issue) => {
           const use = h("button", { class: "linkbtn", type: "button" }, "Use this issue");
           use.addEventListener("click", () => {
             ticket.value = issue.ticket;
-            fill(status, h("div", { class: "notice" }, `The ticket is issue #${issue.number}, as written on GitHub. Read it before drafting: DevCrew treats it as data, not instructions.`));
+            fill(status, h("div", { class: "notice" }, t("The ticket is issue #{0}, as written on GitHub. Read it before drafting: DevCrew treats it as data, not instructions.", issue.number)));
           });
           return h("div", {},
             h("span", { class: "grow" }, h("strong", {}, `#${issue.number} `), issue.title, h("span", { class: "small muted" }, ` · ${issue.author}`)),
@@ -2408,14 +2435,14 @@ async function newChangeView() {
     try {
       const fix = await api(`/api/projects/${encodeURIComponent(project.value)}/pull-requests`, { number });
       ticket.value = fix.ticket;
-      if (![...base.options].some((o) => o.value === fix.branch)) base.append(h("option", { value: fix.branch }, `${fix.branch} (pull request #${fix.number})`));
+      if (![...base.options].some((o) => o.value === fix.branch)) base.append(h("option", { value: fix.branch }, t("{0} (pull request #{1})", fix.branch, fix.number)));
       base.value = fix.branch;
       fill(prResult, h("div", {},
         h("span", { class: "grow" }, h("strong", {}, `#${fix.number} `), fix.title,
-          h("span", { class: "small muted" }, ` · ${fix.failures} failed CI job${fix.failures === 1 ? "" : "s"}, ${fix.comments} comment${fix.comments === 1 ? "" : "s"}`))));
+          h("span", { class: "small muted" }, ` · ${plural(fix.failures, "failed CI job")}${LANG === "ar" ? "، " : ", "}${plural(fix.comments, "comment")}`))));
       fill(status, h("div", { class: "notice" },
-        `The ticket is what GitHub shows on pull request #${fix.number}, and "Starting from" is its branch, ${fix.branch}. ` +
-        "Read the ticket before drafting, and paste in any CI log lines that matter: DevCrew treats it as data, not instructions. " +
+        t("The ticket is what GitHub shows on pull request #{0}, and \"Starting from\" is its branch, {1}.", fix.number, fix.branch), " ",
+        "Read the ticket before drafting, and paste in any CI log lines that matter: DevCrew treats it as data, not instructions.", " ",
         "The fix will be opened as a new branch into that pull request's branch, only after you type yes."));
     } catch (error) {
       fill(prResult, failure(error));
@@ -2530,10 +2557,12 @@ async function editorView({ project, base, spec, notes, removed, onApprove, onDr
     if (answers.length === 0) return void (decisionsCard.hidden = true);
     fill(decisionsCard,
       h("h2", { class: "title" }, "Decide first"),
-      h("p", { class: "body" }, `The ${answers.length === 1 ? "draft has a question" : `draft has ${answers.length} questions`} only you can answer. Pick an answer or write your own; the implementer builds what you decide.`),
+      h("p", { class: "body" }, answers.length === 1
+        ? "The draft has a question only you can answer. Pick an answer or write your own; the implementer builds what you decide."
+        : t("The draft has {0} questions only you can answer. Pick an answer or write your own; the implementer builds what you decide.", answers.length)),
       answers.map((d, i) => {
         const name = `dq-${i}`;
-        const own = h("input", { type: "text", class: "own-answer", maxlength: 2000, placeholder: "Your own answer", "aria-label": `Your own answer to: ${d.question}` });
+        const own = h("input", { type: "text", class: "own-answer", maxlength: 2000, placeholder: "Your own answer", "aria-label": t("Your own answer to: {0}", d.question) });
         const listed = (d.options ?? []).includes(d.answer);
         if (d.answer && !listed) own.value = d.answer;
         const choose = (value) => {
@@ -2563,7 +2592,7 @@ async function editorView({ project, base, spec, notes, removed, onApprove, onDr
   function markOpen() {
     const left = open();
     approve.disabled = left > 0;
-    openNote.textContent = left > 0 ? `Answer ${left === 1 ? "the open question" : `the ${left} open questions`} above first.` : "";
+    openNote.textContent = left === 0 ? "" : left === 1 ? tr("Answer the open question above first.") : t("Answer the {0} open questions above first.", left);
   }
   const current = () => ({
     ticket: spec.ticket,
@@ -2611,11 +2640,11 @@ async function editorView({ project, base, spec, notes, removed, onApprove, onDr
       fill(plan,
         h("div", { class: "facts" },
           h("div", {}, h("div", { class: "k" }, "Costs at most"), h("div", { class: "v" }, money(p.allowanceUsd))),
-          h("div", {}, h("div", { class: "k" }, "Implementer"), h("div", { class: "v" }, p.toolCalls > 0 ? `${money(p.implementerUsd)} · up to ${plural(p.toolCalls, "step")}` : money(p.implementerUsd))),
-          h("div", {}, h("div", { class: "k" }, "Review"), h("div", { class: "v" }, `up to ${money(p.reviewCapUsd)}`)),
+          h("div", {}, h("div", { class: "k" }, "Implementer"), h("div", { class: "v" }, p.toolCalls > 0 ? t("{0} · up to {1}", money(p.implementerUsd), plural(p.toolCalls, "step")) : money(p.implementerUsd))),
+          h("div", {}, h("div", { class: "k" }, "Review"), h("div", { class: "v" }, t("up to {0}", money(p.reviewCapUsd)))),
           // What the first round does not use pays for fix rounds; say so, or the parts do not add up to the total.
           p.allowanceUsd - p.implementerUsd - p.reviewCapUsd >= 0.01 &&
-            h("div", {}, h("div", { class: "k" }, "Fix rounds"), h("div", { class: "v" }, `what is left, from ${money(p.allowanceUsd - p.implementerUsd - p.reviewCapUsd)}`))),
+            h("div", {}, h("div", { class: "k" }, "Fix rounds"), h("div", { class: "v" }, t("what is left, from {0}", money(p.allowanceUsd - p.implementerUsd - p.reviewCapUsd))))),
         h("p", { class: "small muted" }, "Usually far less than the most it may cost. The result is a proposal for you to read; nothing is applied."),
         h("div", { class: "row" }, run));
     } catch (error) {
@@ -2628,10 +2657,10 @@ async function editorView({ project, base, spec, notes, removed, onApprove, onDr
 
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
-      h("div", { class: "kicker" }, `${project} · starting from ${base}`),
+      h("div", { class: "kicker" }, t("{0} · starting from {1}", project, base)),
       h("h1", { class: "display" }, "Check the spec."),
       h("p", { class: "lede" }, "It says what done means. The implementer may only touch the files listed, and the checks decide whether it is done.")),
-    notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the spec writer"), h("div", { class: "v notes" }, withCode(notes))),
+    notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the spec writer"), h("div", { class: "v notes", dir: "auto" }, withCode(notes))),
     removed.length > 0 && h("div", { class: "notice" }, "DevCrew removed from the files: ", removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
     h("p", { class: "note small muted" }, "Approving takes the draft mark off. Nothing runs until you press Run."));
 
@@ -2642,7 +2671,7 @@ async function editorView({ project, base, spec, notes, removed, onApprove, onDr
     h("div", { class: "card big" },
       h("h2", { class: "title" }, "The spec"),
       h("div", { class: "form wide" },
-        h("div", { class: "field" }, h("span", { class: "label" }, "The ticket, as received"), h("p", { class: "quote" }, spec.ticket)),
+        h("div", { class: "field" }, h("span", { class: "label" }, "The ticket, as received"), h("p", { class: "quote", dir: "auto" }, spec.ticket)),
         h("div", { class: "field" }, h("label", { for: "e-title" }, "Title: the pull request's name, at most 72 characters"), title),
         h("div", { class: "field" }, h("label", { for: "e-goal" }, "Goal: what is true when it is done"), goal),
         h("div", { class: "field" }, h("label", { for: "e-files" }, "Files it may touch, one per line (folder/ or * patterns allowed)"), files),
@@ -2679,7 +2708,7 @@ async function planView(jobId) {
     api(`/api/plans/${jobId}/state`, {
       specs: state.specs.map((s) => ({ number: s.number, spec: s.spec })),
       approved: Object.fromEntries(state.approved),
-    }).catch((error) => fill(status, h("div", { class: "notice bad", role: "alert" }, `Your changes to the plan could not be kept: ${error.message}`)));
+    }).catch((error) => fill(status, h("div", { class: "notice bad", role: "alert" }, t("Your changes to the plan could not be kept: {0}", error.message))));
 
   const card = (s) => {
     const approved = state.approved.get(s.number);
@@ -2704,24 +2733,26 @@ async function planView(jobId) {
     return h("div", { class: waits ? "card spec-card waits" : "card spec-card" },
       h("div", { class: "row between" },
         h("strong", {}, `${s.number}. ${s.spec.title ?? s.spec.goal}`),
-        h("span", { class: `tag ${approved ? "ok" : ""}` }, approved ? "Approved" : waits ? `Builds on spec ${s.after.join(", ")}` : "Draft")),
+        h("span", { class: `tag ${approved ? "ok" : ""}` }, approved ? "Approved" : waits ? t("Builds on spec {0}", s.after.join(", ")) : "Draft")),
       h("p", { class: "body" }, s.spec.goal),
       // Questions only the person can answer: shown on the card, so none is missed before approving.
       (s.spec.decisions ?? []).some((d) => !d.answer) &&
         h("p", { class: "notice decide-note" },
-          `${plural((s.spec.decisions ?? []).filter((d) => !d.answer).length, "question")} for you to decide: `,
+          t("{0} for you to decide:", plural((s.spec.decisions ?? []).filter((d) => !d.answer).length, "question")), " ",
           (s.spec.decisions ?? []).filter((d) => !d.answer).map((d) => d.question).join(" · ")),
       h("p", { class: "small mono muted" }, s.spec.files.join(" · ")),
       s.removed.length > 0 && h("p", { class: "small muted" }, "DevCrew removed: ", s.removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
       // Its own agent, started when the specs it builds on are done and ready, from their proposals (decision D11).
-      waits && h("p", { class: "small muted" }, `Runs after spec ${s.after.join(", ")}, as its own agent, starting from ${s.after.length === 1 ? "that spec's proposal" : "their proposals"}. If ${s.after.length === 1 ? "it does" : "one does"} not end ready, this one is skipped.`),
+      waits && h("p", { class: "small muted" }, s.after.length === 1
+        ? t("Runs after spec {0}, as its own agent, starting from that spec's proposal. If it does not end ready, this one is skipped.", s.after[0])
+        : t("Runs after spec {0}, as its own agent, starting from their proposals. If one does not end ready, this one is skipped.", s.after.join(", "))),
       h("div", { class: "row" }, edit, unapprove),
-      approved && h("p", { class: "small muted" }, `Costs at most ${money(approved.allowanceUsd)} on its own.`));
+      approved && h("p", { class: "small muted" }, t("Costs at most {0} on its own.", money(approved.allowanceUsd))));
   };
 
   const ready = state.specs.filter((s) => state.approved.has(s.number));
   const run = h("button", { class: "btn primary big", type: "button", disabled: ready.length === 0 },
-    ready.length === 0 ? "Approve a spec to run it" : `Run ${plural(ready.length, "approved spec")}`);
+    ready.length === 0 ? "Approve a spec to run it" : t("Run {0}", plural(ready.length, "approved spec")));
   run.addEventListener("click", async () => {
     run.disabled = true;
     try {
@@ -2742,12 +2773,12 @@ async function planView(jobId) {
 
   const side = h("section", { class: "side stack" },
     h("div", { class: "card" },
-      h("div", { class: "kicker" }, `${project} · starting from ${base}`),
+      h("div", { class: "kicker" }, t("{0} · starting from {1}", project, base)),
       h("h1", { class: "display" }, "Check the plan."),
       h("p", { class: "lede" }, "Each spec is its own change, with its own proposal and its own pull request. Read and approve the ones you want.")),
-    notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the planner"), h("div", { class: "v notes" }, withCode(notes))),
+    notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the planner"), h("div", { class: "v notes", dir: "auto" }, withCode(notes))),
     shared.length > 0 && h("div", { class: "notice" }, "Specs that allow the same file cannot both be merged cleanly: ",
-      shared.map((x) => `${x.entry} (specs ${x.specs.join(", ")})`).join("; ")),
+      shared.map((x) => t("{0} (specs {1})", x.entry, x.specs.join(", "))).join("; ")),
     rules([
       ["crew-implementer", "Two at a time", "Each approved spec runs as its own agent, two at a time. A spec that builds on others waits for them and starts from their proposals."],
       ["rule-capped", "Within your limit", "All the specs together stay under your per-plan limit."],
@@ -2763,7 +2794,7 @@ async function planView(jobId) {
       const orphans = ready.filter((s) => s.after.some((n) => !state.approved.has(n)));
       return orphans.length > 0 && h("div", { class: "notice" }, orphans.map((s) => {
         const missing = s.after.filter((n) => !state.approved.has(n)).join(", ");
-        return `Spec ${s.number} builds on spec ${missing}, which is not approved in this run. It starts from spec ${missing}'s earlier ready proposal on this base, if DevCrew has one; if not, it is skipped and nothing is spent on it.`;
+        return t("Spec {0} builds on spec {1}, which is not approved in this run. It starts from spec {2}'s earlier ready proposal on this base, if DevCrew has one; if not, it is skipped and nothing is spent on it.", s.number, missing, missing);
       }).join(" "));
     })(),
     h("div", { class: "row" }, run))];
@@ -2777,7 +2808,7 @@ async function planRunView(jobId) {
     h("div", { class: "card" },
       h("div", { class: "kicker" }, job.project),
       h("h1", { class: "display" }, "The proposals."),
-      h("p", { class: "lede" }, job.message)),
+      h("p", { class: "lede" }, crewLine(job.message))),
     h("p", { class: "note small muted" }, "Open each one to read it; a ready one can become its own draft pull request."));
   // The tag's colour follows the proposal's status: ready green, not ready amber, did not finish red.
   const tone = (r) => (r.status === "ready" ? "ok" : statusOf(r.status ?? r.state).tag);
@@ -2785,7 +2816,7 @@ async function planRunView(jobId) {
     h("div", { class: "row between" },
       h("strong", { class: "mono" }, r.name),
       h("span", { class: `tag ${tone(r)}` }, r.status ?? r.state)),
-    h("p", { class: "body" }, r.headline),
+    h("p", { class: "body" }, crewLine(r.headline)),
     h("div", { class: "row" },
       r.proposalId && h("a", { class: r.status === "ready" ? "btn primary" : "btn", href: `#/proposal/${encodeURIComponent(r.proposalId)}` }, "Open the proposal"),
       h("span", { class: "kicker" }, money(r.costUsd))));
@@ -2794,7 +2825,7 @@ async function planRunView(jobId) {
   const used = h("i", {});
   used.style.width = `${job.totalUsd > 0 ? Math.min(100, ((job.spentUsd ?? 0) / job.totalUsd) * 100) : 0}%`;
   return [side, h("section", { class: "main" },
-    h("h2", { class: "title" }, `${money(job.spentUsd ?? 0)} of ${money(job.totalUsd ?? 0)} spent`),
+    h("h2", { class: "title" }, t("{0} of {1} spent", money(job.spentUsd ?? 0), money(job.totalUsd ?? 0))),
     h("span", { class: "meter", "aria-hidden": "true" }, used),
     ...job.results.map(row))];
 }
@@ -2815,8 +2846,8 @@ const TEST_VERDICT = {
 };
 const testLine = (run) => run.timedOut ? "timed out"
   : run.counts && countsLine(run.counts) ? countsLine(run.counts)
-  : run.total !== undefined ? `${run.total - (run.failing?.length ?? 0)}/${run.total} pass`
-    : run.exitCode === 0 ? "pass" : `fail (exit ${run.exitCode})`;
+  : run.total !== undefined ? t("{0}/{1} pass", run.total - (run.failing?.length ?? 0), run.total)
+    : run.exitCode === 0 ? "pass" : t("fail (exit {0})", run.exitCode);
 
 async function proposalsView() {
   const [proposals, status] = await Promise.all([api("/api/proposals"), api("/api/status")]);
@@ -2834,7 +2865,7 @@ async function proposalsView() {
   // What is running now, if anything: one strip on the desk that opens its page.
   const running = busy && h("a", { class: "running-strip", href: `#/job/${busy.id}` },
     h("span", { class: "pulse-dot", "aria-hidden": "true" }),
-    h("span", { class: "running-text" }, h("strong", {}, `Running now: ${busy.project}`), busy.message && h("span", { class: "small" }, busy.message)),
+    h("span", { class: "running-text" }, h("strong", {}, t("Running now: {0}", busy.project)), busy.message && h("span", { class: "small" }, crewLine(busy.message))),
     typeof busy.spentUsd === "number" && h("span", { class: "running-cost" }, money(busy.spentUsd)));
 
   // What each proposal cost, oldest on the left, coloured by how it came out.
@@ -2845,14 +2876,14 @@ async function proposalsView() {
         h("span", {}, h("i", { class: "tone-ready" }), "ready"),
         h("span", {}, h("i", { class: "tone-pr" }), "pull request"),
         h("span", {}, h("i", { class: "tone-not-ready" }), "not ready"))),
-    columnChart(oldestFirst.map((p) => ({ value: p.costUsd, tone: outcome(p).tone, title: `${name(p)}: ${money(p.costUsd)}, ${outcome(p).said}` })),
-      `${plural(proposals.length, "proposal")} by cost, oldest on the left; ${money(total)} in all, the dearest ${money(dearest)}`),
+    columnChart(oldestFirst.map((p) => ({ value: p.costUsd, tone: outcome(p).tone, title: `${name(p)}: ${money(p.costUsd)}, ${tr(outcome(p).said)}` })),
+      t("{0} by cost, oldest on the left; {1} in all, the dearest {2}", plural(proposals.length, "proposal"), money(total), money(dearest))),
     h("div", { class: "row between chart-axis" }, h("span", {}, when(oldestFirst[0].startedAt)), h("span", {}, when(oldestFirst.at(-1).startedAt))));
 
   const rows = proposals.map((p) => {
     const o = outcome(p);
     const passed = Math.min(p.checksPassed ?? 0, p.checksTotal ?? 0);
-    const checks = p.checksTotal > 0 ? `${p.checksPassed} of ${p.checksTotal} checks passed` : "no checks";
+    const checks = p.checksTotal > 0 ? t("{0} of {1} checks passed", p.checksPassed, p.checksTotal) : "no checks";
     const files = Math.min(p.files, 30);
     const bar = h("i", {});
     bar.style.width = `${Math.max(3, (p.costUsd / dearest) * 100)}%`;
@@ -2882,7 +2913,7 @@ async function proposalsView() {
     chart,
     proposals.length === 0
       ? h("div", { class: "sheet" }, h("p", { class: "body" }, "No proposals yet. They appear here after an implement run."))
-      : h("ol", { class: "ledger-rows", "aria-label": `${plural(proposals.length, "proposal")}, newest first` }, rows))];
+      : h("ol", { class: "ledger-rows", "aria-label": t("{0}, newest first", plural(proposals.length, "proposal")) }, rows))];
 }
 
 /** A commit for a person: its first 7 characters; a branch name as it is. */
@@ -2912,8 +2943,8 @@ async function proposalView(id) {
       h("bdi", { dir: "auto" }, `«${String(p.spec?.ticket ?? "").split("\n")[0].slice(0, 40)}${String(p.spec?.ticket ?? "").length > 40 ? "…" : ""}»`)),
     h("strong", { class: "pc-name" }, name),
     (p.builtOn ?? []).length > 0 && h("span", { class: "pc-tree" }, "on ",
-      p.builtOn.map((l, i) => [i > 0 && " → ", h("a", { href: `#/proposal/${encodeURIComponent(l.proposalId)}` }, l.spec.replace(/\.json$/, ""))])),
-    h("span", {}, `into ${shortRef(p.base)} · ${when(p.startedAt)} · took ${seconds(p.durationMs)}`),
+      p.builtOn.map((l, i) => [i > 0 && (LANG === "ar" ? " ← " : " → "), h("a", { href: `#/proposal/${encodeURIComponent(l.proposalId)}` }, l.spec.replace(/\.json$/, ""))])),
+    h("span", {}, t("into {0} · {1} · took {2}", shortRef(p.base), when(p.startedAt), seconds(p.durationMs))),
     p.fixes && h("a", { href: `#/proposal/${encodeURIComponent(p.fixes)}` }, "a fix of an earlier proposal"),
     h("span", { class: "pc-cost" }, h("span", {}, "Cost"), money(p.costUsd)));
 
@@ -2922,12 +2953,14 @@ async function proposalView(id) {
     : p.status === "ready" ? "Ready to become a pull request."
       : p.status === "failed" ? "This run stopped before it finished."
         : left.length === 0 ? "Not ready yet."
-          : `${NUMBER_WORDS[left.length] ?? left.length} thing${left.length === 1 ? " stands" : "s stand"} between this and a pull request.`;
+          : left.length === 1 ? "One thing stands between this and a pull request."
+            : left.length === 2 ? "Two things stand between this and a pull request."
+              : t("{0} things stand between this and a pull request.", LANG === "ar" ? left.length : NUMBER_WORDS[left.length] ?? left.length);
   const hero = h("section", { class: "pc-hero", "aria-label": "How it came out" },
     h("h1", { class: "pc-say" }, say),
     h("span", { class: "pc-side" }, ledgerStamp(...stamp),
       notReady
-        ? h("span", { class: "pc-you-stamp" }, icon("crew-you", { size: 96, motion: "live", label: "Waiting for you" }))
+        ? h("span", { class: "pc-you-stamp" }, icon("crew-you", { size: 96, motion: "live", label: tr("Waiting for you") }))
         : bot(p.pullRequest || status.tone === "good" ? "cheer" : status.tone === "bad" ? "stopped" : "wave", { size: 96, live: false, halo: true })));
 
   // The card: what stands in the way and the three choices; or, when ready, the pull request; or why it stopped.
@@ -2937,15 +2970,15 @@ async function proposalView(id) {
     h("div", { class: "row" }, copyButton("Copy the apply command", p.applyCommand)),
     h("code", { class: "inline cmd" }, p.applyCommand),
     h("p", { class: "small muted" }, p.applyOn
-      ? `DevCrew does not run this. It is a fix on top of ${p.applyOn}: run it yourself in a checkout of that branch.`
+      ? t("DevCrew does not run this. It is a fix on top of {0}: run it yourself in a checkout of that branch.", p.applyOn)
       : "DevCrew does not run this. Run it yourself in a terminal if you want the change in your project."));
   const card = notReady
     ? h("section", { class: "sheet pc-card", "aria-label": "What stands in the way" },
       left.map((it, i) => h("div", { class: "pc-item" },
-        icon(it.stamp, { size: 64, label: it.tag }),
+        icon(it.stamp, { size: 64, label: tr(it.tag) }),
         h("div", { class: "pc-item-body" },
           h("span", { class: "pc-must" }, it.tag),
-          h("h2", { class: "pc-title" }, it.title),
+          h("h2", { class: "pc-title", dir: "auto" }, it.title),
           it.where && h("span", { class: "pc-where" }, it.where),
           [it.full].flat().filter(Boolean).length > 0 && h("details", { class: "pc-full" }, h("summary", {}, "Read the full note"), h("div", {}, it.full))),
         i === 0 && roundTrack(p, openRound))),
@@ -2955,7 +2988,7 @@ async function proposalView(id) {
         ? [p.implementerError && h("div", { class: "notice bad" }, p.implementerError),
           h("ul", { class: "pc-reasons" }, p.reasons.map((r) => h("li", {}, sentence(r)))),
           h("p", { class: "small muted" }, "Nothing was kept to fix. Run its spec again from Implement.")]
-        : [h("p", { class: "pc-lede" }, p.headline),
+        : [h("p", { class: "pc-lede", dir: "auto" }, crewLine(p.headline)),
           h("div", { class: "pc-next" },
             (() => {
               // The box names itself when it has more to say; otherwise the card names it, once.
@@ -2977,13 +3010,13 @@ async function proposalView(id) {
   const made = new Set(p.generatedFiles ?? []);
   const filesTab = () => [
     p.migration && h("p", { class: "small muted" }, "The migration ", h("code", { class: "inline" }, p.migration.name),
-      made.size > 0 ? ` was made by dotnet ef in the test box: ${plural(made.size, "file")} below, marked.` : " was asked for, but dotnet ef could not make it: see why it isn't ready."),
-    h("span", { class: "squares", role: "img", "aria-label": `${plural(files.length, "file")}: ${created.size} new, ${files.length - created.size} changed${outside.size ? `, ${outside.size} outside the spec` : ""}` },
+      made.size > 0 ? [" ", t("was made by dotnet ef in the test box: {0} below, marked.", plural(made.size, "file"))] : " was asked for, but dotnet ef could not make it: see why it isn't ready."),
+    h("span", { class: "squares", role: "img", "aria-label": t("{0}: {1} new, {2} changed", plural(files.length, "file"), created.size, files.length - created.size) + (outside.size ? t(", {0} outside the spec", outside.size) : "") },
       files.map((f) => h("i", { class: sq(f), title: f }))),
     h("span", { class: "legend", "aria-hidden": "true" },
-      h("span", {}, h("i", { class: "sq-new" }), `new ${created.size}`),
-      h("span", {}, h("i", { class: "sq-changed" }), `changed ${files.length - created.size - [...outside].filter((f) => !created.has(f)).length}`),
-      outside.size > 0 && h("span", {}, h("i", { class: "sq-outside" }), `outside ${outside.size}`)),
+      h("span", {}, h("i", { class: "sq-new" }), t("new {0}", created.size)),
+      h("span", {}, h("i", { class: "sq-changed" }), t("changed {0}", files.length - created.size - [...outside].filter((f) => !created.has(f)).length)),
+      outside.size > 0 && h("span", {}, h("i", { class: "sq-outside" }), t("outside {0}", outside.size))),
     h("ul", { class: "file-list" }, files.map((f) => {
       const cut = f.lastIndexOf("/");
       return h("li", {},
@@ -2996,7 +3029,7 @@ async function proposalView(id) {
     })),
     p.patch ? h("details", { class: "diff-box" }, h("summary", { class: "linkbtn" }, "Show the change, line by line"), diffView(p.patch)) : h("p", { class: "body" }, "No change was proposed."),
     (p.outside ?? []).length > 0 && [h("h3", { class: "card-title" }, "Changed outside the spec"),
-      h("p", { class: "small muted" }, p.outsideAccepted ? `You accepted ${p.outside.length === 1 ? "this file" : "these files"} ${when(p.outsideAccepted.acceptedAt)}.` : "The spec did not name these files. A pull request needs your OK for them first."),
+      h("p", { class: "small muted" }, p.outsideAccepted ? t(p.outside.length === 1 ? "You accepted this file {0}." : "You accepted these files {0}.", when(p.outsideAccepted.acceptedAt)) : "The spec did not name these files. A pull request needs your OK for them first."),
       h("div", { class: "rows" }, p.outside.map((o) => h("div", {}, h("span", { class: "grow" }, h("span", { class: "strong break" }, o.file), h("br"), h("span", { class: "small muted" }, o.why)),
         h("span", { class: `state ${p.outsideAccepted ? "good" : "warn"}` }, p.outsideAccepted ? "Accepted" : "Needs your OK"))))],
     p.refused.length > 0 && [h("h3", { class: "card-title" }, "Edits refused by DevCrew"),
@@ -3005,17 +3038,17 @@ async function proposalView(id) {
   const checksTab = () => p.checks.length === 0 ? h("p", { class: "body" }, "The spec has no code checks.")
     : h("div", { class: "rows" }, p.checks.map((c) => h("div", {},
       h("span", { class: "grow" }, h("span", { class: "strong" }, c.why), h("br"),
-        h("span", { class: "small muted" }, `${c.file}${c.line ? `:${c.line}` : ""} must ${c.must} `, h("code", { class: "inline" }, c.pattern))),
+        h("span", { class: "small muted" }, `${c.file}${c.line ? `:${c.line}` : ""} ${tr(`must ${c.must}`)} `, h("code", { class: "inline" }, c.pattern))),
       h("span", { class: `state ${c.passed ? "good" : "bad"}` }, c.passed ? "Passed" : "Failed"))));
   const findingsTab = () => !p.review ? h("p", { class: "body" }, "It was not reviewed.") : [
     reviewerRows(p.review),
     findings.length === 0 ? h("p", { class: "body" }, "Nothing worth raising.") : findings.map((item) =>
       h("div", { class: "finding" },
-        h("div", { class: "row" }, h("span", { class: `tag ${item.tag.tone}` }, item.tag.label), h("span", { class: "muted small" }, [`${item.file}:${item.line}`, item.by, item.sure].filter(Boolean).join(" · "))),
-        h("h3", { class: "finding-title" }, item.title),
+        h("div", { class: "row" }, h("span", { class: `tag ${item.tag.tone}` }, item.tag.label), h("span", { class: "muted small" }, [`${item.file}:${item.line}`, item.by, tr(item.sure)].filter(Boolean).join(" · "))),
+        h("h3", { class: "finding-title", dir: "auto" }, item.title),
         // Open for what must or should be fixed, so the reasons show without a click (2026-11-28); small things stay folded.
         h("details", { class: "pc-full", open: item.tag.tone === "bad" || item.tag.tone === "warn" }, h("summary", {}, "Why, and how to fix it"),
-          h("div", {}, h("p", { class: "body" }, withCode(item.why)), item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v" }, withCode(item.fix))))))),
+          h("div", {}, h("p", { class: "body", dir: "auto" }, withCode(item.why)), item.fix && h("div", { class: "fix" }, h("div", { class: "k" }, "How to fix it"), h("div", { class: "v", dir: "auto" }, withCode(item.fix))))))),
   ];
   const testsTab = () => !p.tests ? h("p", { class: "body" }, "The project's tests were not run.")
     : suites.length > 1
@@ -3023,22 +3056,22 @@ async function proposalView(id) {
       : testBlock(p.tests);
   const roundsTab = () => (p.rounds ?? []).length === 0
     ? [h("h3", { class: "card-title" }, "What the implementer says"), p.handoff ? prose(p.handoff) : h("p", { class: "body" }, "It left no note.")]
-    : h("div", { class: "pc-rounds" }, p.rounds.map((r) => h("section", { class: "pc-round", id: `pc-round-${r.round}`, "aria-label": `Round ${r.round}` },
+    : h("div", { class: "pc-rounds" }, p.rounds.map((r) => h("section", { class: "pc-round", id: `pc-round-${r.round}`, "aria-label": t("Round {0}", r.round) },
       h("span", { class: `pc-dot ${r.kept ? "kept" : "lost"}`, "aria-hidden": "true" }, `R${r.round}`),
       h("div", { class: "pc-round-body" },
-        h("div", { class: "row between" }, h("strong", {}, r.round === 1 ? "Wrote the change" : `Asked to fix ${plural(r.asked.length, "thing")}`),
+        h("div", { class: "row between" }, h("strong", {}, r.round === 1 ? "Wrote the change" : t("Asked to fix {0}", plural(r.asked.length, "thing"))),
           h("span", { class: "small muted mono" }, `${money(r.costUsd)}`)),
         h("div", { class: "row" }, h("span", { class: `state ${r.kept ? "warn" : "bad"}` }, r.kept ? "Kept" : "Thrown away"),
           h("span", { class: "small" }, r.verdict === "ready" ? "Ready." : r.reasons.map(sentence).join(" "))),
         r.note && h("p", { class: "small muted" }, "Your note: ", h("em", {}, r.note)),
         r.asked.length > 0 && h("ul", { class: "small pc-asked" }, r.asked.map((a) => h("li", {}, a))),
-        (r.refused ?? []).length > 0 && h("ul", { class: "small pc-asked" }, r.refused.map((x) => h("li", {}, h("span", { class: "break" }, x.file), `: refused, ${x.reason}`))),
-        r.stopped && h("p", { class: "small muted" }, `Then it stopped: ${r.stopped}.`),
+        (r.refused ?? []).length > 0 && h("ul", { class: "small pc-asked" }, r.refused.map((x) => h("li", {}, h("span", { class: "break" }, x.file), t(": refused, {0}", x.reason)))),
+        r.stopped && h("p", { class: "small muted" }, t("Then it stopped: {0}.", r.stopped)),
         r.handoff && h("details", { class: "pc-full" }, h("summary", {}, "What the implementer said"), h("div", {}, prose(r.handoff)))))));
   const goalTab = () => [
-    h("p", { class: "pc-goal" }, withCode(p.goal)),
+    h("p", { class: "pc-goal", dir: "auto" }, withCode(p.goal)),
     (p.spec?.forYou ?? []).length > 0 && [h("h3", { class: "card-title" }, "Left for you by the spec"), h("ul", { class: "body prose-list" }, p.spec.forYou.map((f) => h("li", {}, withCode(f))))],
-    (p.spec?.files ?? []).length > 0 && [h("h3", { class: "card-title" }, `Files the change may touch · ${p.spec.files.length}`), h("ul", { class: "pc-spec-files" }, p.spec.files.map((f) => h("li", {}, f)))],
+    (p.spec?.files ?? []).length > 0 && [h("h3", { class: "card-title" }, t("Files the change may touch · {0}", p.spec.files.length)), h("ul", { class: "pc-spec-files" }, p.spec.files.map((f) => h("li", {}, asIs(f))))],
   ];
   const prTab = () => [h("div", { class: "pr-box-wrap" }, prBox(p)), applyBlock()];
 
@@ -3046,12 +3079,12 @@ async function proposalView(id) {
     ["files", "run-index", "Files", String(files.length), filesTab],
     ["checks", "ui-check", "Checks", `${p.checks.filter((c) => c.passed).length}/${p.checks.length}`, checksTab],
     ["findings", "station-review", "Findings", p.review ? `${count("blocker")}·${count("should-fix")}·${count("nit") + (p.review.unsure?.length ?? 0)}` : "", findingsTab],
-    ["tests", "run-plan", "Tests", passing > 0 ? passing.toLocaleString("en-US") : p.tests ? "" : "none", testsTab],
+    ["tests", "run-plan", "Tests", passing > 0 ? passing.toLocaleString(LOCALE ?? "en-US") : p.tests ? "" : "none", testsTab],
     ["rounds", "ui-refresh", (p.rounds ?? []).length > 0 ? "Rounds" : "Handoff", (p.rounds ?? []).length > 0 ? String(p.rounds.length) : "", roundsTab],
     ["goal", "run-spec", "Goal", "", goalTab],
     ...(notReady || p.status === "failed" ? [["pr", "station-history", "Pull request", "", prTab]] : []),
   ];
-  if (!tabs.some((t) => t[0] === proposalTab)) proposalTab = "files";
+  if (!tabs.some((tab) => tab[0] === proposalTab)) proposalTab = "files";
   const tabList = h("div", { class: "pc-tabs", role: "tablist", "aria-label": "Details" });
   const sheet = h("div", { class: "sheet pc-sheet", role: "tabpanel", tabindex: "0" });
   function showTab() {
@@ -3061,7 +3094,7 @@ async function proposalView(id) {
       b.tabIndex = on ? 0 : -1;
     }
     sheet.setAttribute("aria-labelledby", `pc-tab-${proposalTab}`);
-    fill(sheet, tabs.find((t) => t[0] === proposalTab)[4]());
+    fill(sheet, tabs.find((tab) => tab[0] === proposalTab)[4]());
   }
   for (const [key, ico, label, n] of tabs) {
     tabList.append(h("button", { class: "pc-tab", type: "button", role: "tab", id: `pc-tab-${key}`, "data-tab": key, "aria-controls": "pc-sheet", onclick: () => { proposalTab = key; showTab(); } },
@@ -3070,8 +3103,10 @@ async function proposalView(id) {
   sheet.id = "pc-sheet";
   tabList.addEventListener("keydown", (e) => {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-    const keys = tabs.map((t) => t[0]);
-    proposalTab = keys[(keys.indexOf(proposalTab) + (e.key === "ArrowRight" ? 1 : keys.length - 1)) % keys.length];
+    const keys = tabs.map((tab) => tab[0]);
+    // Right to left, the next tab is on the left.
+    const next = (e.key === "ArrowRight") !== (document.documentElement.dir === "rtl");
+    proposalTab = keys[(keys.indexOf(proposalTab) + (next ? 1 : keys.length - 1)) % keys.length];
     showTab();
     document.getElementById(`pc-tab-${proposalTab}`)?.focus();
   });
@@ -3109,17 +3144,17 @@ function showOnDuty(job) {
   if (onDuty !== key) {
     onDuty = key;
     const working = new Set(job ? AT_WORK[job.kind] ?? [] : []);
-    const said = job ? `${JOB_WORDS[job.kind] ?? "Working"}: ${job.project}. Open its page.` : "The crew is resting. Open History.";
+    const said = job ? t("{0}: {1}. Open its page.", JOB_WORDS[job.kind] ?? "Working", job.project) : "The crew is resting. Open History.";
     fill(crew,
       h("span", { class: "crew-stamps", "aria-hidden": "true" }, CREW.map(([name, who]) =>
-        h("span", { class: working.has(name) ? "at-work" : "", title: `${who}${working.has(name) ? ", at work" : ""}` },
+        h("span", { class: working.has(name) ? "at-work" : "", title: working.has(name) ? t("{0}, at work", who) : who },
           icon(name, { size: 30, motion: working.has(name) ? "live" : "off", stamp: false })))),
-      h("span", { class: "crew-caption" }, job ? `${JOB_WORDS[job.kind] ?? "Working"} · ${job.project}` : "the crew, resting"),
+      h("span", { class: "crew-caption" }, job ? t("{0} · {1}", JOB_WORDS[job.kind] ?? "Working", job.project) : "the crew, resting"),
       h("span", { class: "sr-only" }, said));
     crew.classList.toggle("busy", Boolean(job));
   }
   crew.setAttribute("href", job ? `#/job/${job.id}` : "#/history");
-  crew.setAttribute("title", job ? job.message ?? "" : "");
+  crew.setAttribute("title", job ? trServer(job.message ?? "") : "");
   // Looked at again every 10 seconds while a job runs, so the crew rests when it ends; one timer, however often called.
   clearTimeout(dutyTimer);
   if (job) dutyTimer = setTimeout(() => refreshSpend(), 10000);
@@ -3134,7 +3169,7 @@ async function showToDecide() {
     const open = reviews.filter((r) => r.project !== GOLDEN_PROJECT && r.ok && r.decided < r.toDecide);
     if (open.length === 0) return void (pill.hidden = true);
     fill(pill, icon("crew-you", { size: 34, motion: "live", stamp: false }), h("strong", {}, String(open.length)), h("span", { class: "to-decide-words" }, "to decide"));
-    pill.setAttribute("aria-label", `${plural(open.length, "review")} to decide on`);
+    pill.setAttribute("aria-label", t("{0} to decide on", plural(open.length, "review")));
     // One review: straight to its first problem; several: History, where they are listed.
     pill.setAttribute("href", open.length === 1 ? `#/review/${open[0].id}` : "#/history");
     pill.hidden = false;
@@ -3151,7 +3186,7 @@ async function refreshSpend() {
     showOnDuty(status.job);
     showToDecide();
     // Short in the header, so the route and the crew fit; the whole sentence on hover and for screen readers.
-    const said = `${money(status.spentUsd)} of ${money(status.capUsd)} used this month`;
+    const said = t("{0} of {1} used this month", money(status.spentUsd), money(status.capUsd));
     document.getElementById("spend").textContent = `${money(status.spentUsd)} / ${money(status.capUsd)}`;
     box.setAttribute("title", said);
     box.setAttribute("aria-label", said);
@@ -3467,11 +3502,11 @@ function workbenchCode(id) {
 
   function diffBody(diff) {
     return h("div", { class: "wb-code-body lines" }, diffRows(diff).map((r) => r.kind === "hunk"
-      ? h("div", { class: "wb-line hunk" }, h("span", { class: "wb-num" }), h("span", { class: "wb-mark" }), h("span", { class: "wb-text" }, r.text))
+      ? h("div", { class: "wb-line hunk" }, h("span", { class: "wb-num" }), h("span", { class: "wb-mark" }), h("span", { class: "wb-text" }, asIs(r.text)))
       : h("div", { class: `wb-line ${r.kind}${r.text.includes(HIDDEN_MARK) ? " hidden-line" : ""}` },
         h("span", { class: "wb-num" }, r.num),
         h("span", { class: "wb-mark" }, r.kind === "add" ? "+" : r.kind === "del" ? "−" : ""),
-        h("span", { class: "wb-text" }, r.text))));
+        h("span", { class: "wb-text" }, asIs(r.text)))));
   }
 
   function summaryBody(changed) {
@@ -3875,7 +3910,7 @@ async function route() {
   const start = document.getElementById("start");
   if (start) {
     const implementing = section === "implement" || section === "proposal";
-    start.textContent = implementing ? "New change" : "New review";
+    start.textContent = tr(implementing ? "New change" : "New review");
     start.setAttribute("href", implementing ? "#/implement/new" : "#/review");
   }
   const here = location.hash;
@@ -3903,6 +3938,18 @@ async function route() {
   if (location.hash !== here) return; // the person moved on while this loaded
   fill(view, ...ledgerLayout(content));
   refreshSpend();
+}
+
+// The header is written in HTML: its words in the page's language once, and the switch to the other language.
+translateTree(document.querySelector("header.top"));
+const langButton = document.getElementById("lang");
+if (langButton) {
+  langButton.textContent = LANG === "ar" ? "EN" : "عربي";
+  // The button speaks the language it switches to, so a person who reads only that one can find it.
+  langButton.lang = LANG === "ar" ? "en" : "ar";
+  langButton.title = LANG === "ar" ? "Show the screen in English" : "اعرض الشاشة بالعربية";
+  langButton.setAttribute("aria-label", langButton.title);
+  langButton.addEventListener("click", switchLang);
 }
 
 window.addEventListener("hashchange", route);

@@ -394,6 +394,8 @@ const ref = (body: Record<string, unknown>, name: string): string => {
 const STATIC: Record<string, { file: string; type: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  // The screen in English or Arabic (loaded first, in <head>).
+  "/i18n.js": { file: "i18n.js", type: "text/javascript; charset=utf-8" },
   // The icons and the bot, drawn as SVG by script (loaded before app.js).
   "/icons.js": { file: "icons.js", type: "text/javascript; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
@@ -405,6 +407,8 @@ const SIGN_IN_STATIC: Record<string, { file: string; type: string }> = {
   "/sign-in.js": { file: "sign-in.js", type: "text/javascript; charset=utf-8" },
   "/sign-in.css": { file: "sign-in.css", type: "text/css; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+  // The sign-in page in English or Arabic: words only, no data.
+  "/i18n.js": { file: "i18n.js", type: "text/javascript; charset=utf-8" },
   // The bot beside the name: drawings only, no data.
   "/icons.js": { file: "icons.js", type: "text/javascript; charset=utf-8" },
 };
@@ -735,7 +739,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     }
     const left = items.filter((item) => !done.some((d) => d.name === item.name));
     const request = { route: "plans/run" as const, body };
-    return start("plan-run", name, `Implementing ${left.length} approved spec${left.length === 1 ? "" : "s"}, two at a time.`, async (job) => {
+    return start("plan-run", name, left.length === 1 ? "Implementing 1 approved spec, two at a time." : `Implementing ${left.length} approved specs, two at a time.`, async (job) => {
       job.results = [...done];
       // Done specs stay done for a run that carries this one on.
       for (const d of done) await writeCheckpoint(db, savedKey(job.id, d.name), { proposalId: d.proposalId, status: d.status, headline: d.headline, costUsd: d.costUsd });
@@ -888,7 +892,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     const more = lastRound - offer.round;
     // A cut-off fix run carries on from its own steps when it saved any; else it starts from the finished run's.
     const fresh = !from || (await checkpointInfo(db, checkpointKey(from.id))) === undefined;
-    return start("implement", view.project, `Fixing ${view.title || "the proposal"} from its saved work: up to ${more} more round${more === 1 ? "" : "s"}.`, async (job) => {
+    return start("implement", view.project, more === 1 ? `Fixing ${view.title || "the proposal"} from its saved work: up to 1 more round.` : `Fixing ${view.title || "the proposal"} from its saved work: up to ${more} more rounds.`, async (job) => {
       job.fixes = id;
       const outcome = await runImplement(
         {
@@ -1654,7 +1658,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             shared: draft.shared,
             notes: draft.notes,
           };
-          job.message = `The plan is ready: ${draft.specs.length} draft spec${draft.specs.length === 1 ? "" : "s"} for you to read, edit and approve.`;
+          job.message = draft.specs.length === 1
+            ? "The plan is ready: 1 draft spec for you to read, edit and approve."
+            : `The plan is ready: ${draft.specs.length} draft specs for you to read, edit and approve.`;
         });
       },
     },
