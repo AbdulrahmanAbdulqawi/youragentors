@@ -253,8 +253,26 @@ test("one GitHub token for everything, and it reaches git only as a header from 
   const calls = files.flatMap((f) => [...f.source.matchAll(/gitHubPullRequests\(\{([^}]*)\}/g)].map((m) => ({ path: f.path, args: m[1]! })));
   assert.ok(calls.length >= 2, "the screen and the command line both open pull requests through gitHubPullRequests");
   for (const call of calls) {
-    assert.match(call.args, /\btoken:\s*config\.github\.token\b/, `${call.path} must give gitHubPullRequests config.github.token`);
+    // The screen gives the token gitHubFor chose (D19, G7): the owner's DEVCREW_GITHUB_TOKEN, or a person's own.
+    if (call.path === "src/web.ts") assert.match(call.args, /\btoken\s*\}?$/, "src/web.ts gives gitHubPullRequests the token gitHubFor chose");
+    else assert.match(call.args, /\btoken:\s*config\.github\.token\b/, `${call.path} must give gitHubPullRequests config.github.token`);
   }
+  // On the screen (decision D19, G7): DEVCREW_GITHUB_TOKEN is read in one place, gitHubFor, for the owner's work only,
+  // and every GitHub client and branch fetch is made there, so a person's work can never be handed the owner's token.
+  const web = files.find((f) => f.path === "src/web.ts")!.source;
+  assert.equal([...web.matchAll(/config\.github\.token\b/g)].length, 1, "src/web.ts reads config.github.token only in gitHubFor");
+  assert.match(web, /if \(who\.kind === "owner"\) \{\s*token = config\.github\.token;/, "and only for the owner's work");
+  for (const [made, what] of [
+    [/createGitHubReader\(/g, "createGitHubReader"],
+    [/gitHubPullRequests\(/g, "gitHubPullRequests"],
+    [/deps\.github\b/g, "deps.github"],
+    [/deps\.pullRequests\b/g, "deps.pullRequests"],
+  ] as const) {
+    assert.equal([...web.matchAll(made)].length, 1, `src/web.ts uses ${what} only in gitHubFor`);
+  }
+  const fetches = [...web.matchAll(/fetchPrBranch\(([^)]*)\)/g)].map((m) => m[1]!.trim());
+  assert.ok(fetches.length >= 1, "the screen fetches DevCrew's pull request branches");
+  for (const args of fetches) assert.match(args, /,\s*gh\.prBranches$/, `src/web.ts fetches a branch only with gitHubFor's options: fetchPrBranch(${args})`);
   for (const f of files) assert.doesNotMatch(f.source, /prToken|DEVCREW_GITHUB_PR_TOKEN/, `${f.path}: there is no second GitHub token any more`);
   // The token goes to git as a header for one command, built in one place: never in a URL or a repository's settings.
   const headers = files.filter((f) => /extraheader/i.test(f.source)).map((f) => f.path);

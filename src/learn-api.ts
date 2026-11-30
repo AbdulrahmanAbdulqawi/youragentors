@@ -74,8 +74,8 @@ export interface LearnDeps {
   practiceCopies?: string;
   /** Where the Implement page keeps its proposals: a finished lesson on a project can be sent there. Defaults to proposals/. */
   proposalsDir?: string;
-  /** Where DevCrew keeps its copies of its pull requests' branches, for a lesson that starts from one; tests give their own. */
-  prBranches?: PrBranchOptions;
+  /** Where DevCrew keeps its copies of its pull requests' branches, with who's own GitHub access to fetch one (G7). */
+  prBranchesFor?: (who: Who) => Promise<PrBranchOptions | undefined>;
   /** How a lesson's implement run is made; the real pipeline unless a test gives a fake. */
   implement?: (args: ImplementArgs) => Promise<ImplementRun>;
   /** How a project lesson's plan is drafted; the real spec writer unless a test gives a fake. */
@@ -329,14 +329,11 @@ export function createLearnApi(deps: LearnDeps): { routes: LearnRoute[]; ready: 
           if (typeof body.project !== "string" || !(await deps.isMine(who, body.project))) {
             throw new LearnError(404, `There is no project called "${String(body.project).slice(0, 100)}".`);
           }
-          if (who.kind === "person" && typeof body.branch === "string" && body.branch.startsWith("devcrew/")) {
-            throw new LearnError(403, "A lesson on a pull request's branch needs your own GitHub access, which is not ready on this screen yet.");
-          }
           let source;
           try {
             // A devcrew/* branch is one of DevCrew's pull requests, read from DevCrew's own copy (2026-11-28).
             source = await projectSource(projectsIn(deps.db), { project: body.project, branch: body.branch, ticket: body.ticket }, (root, branch) =>
-              fetchPrBranch(root, branch, deps.prBranches),
+              deps.prBranchesFor ? deps.prBranchesFor(who).then((options) => fetchPrBranch(root, branch, options)) : fetchPrBranch(root, branch),
             );
           } catch (error) {
             refusal(error);

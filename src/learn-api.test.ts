@@ -171,7 +171,7 @@ function shopApi(options: { implement?: (args: ImplementArgs) => Promise<Impleme
     lessonsDir: path.join(dir, `shop-lessons-${++apis}`),
     practiceCopies: path.join(dir, "shop-practice"),
     proposalsDir: options.proposalsDir ?? path.join(dir, `shop-proposals-${apis}`),
-    ...(options.prBranches ? { prBranches: options.prBranches } : {}),
+    ...(options.prBranches ? { prBranchesFor: async () => options.prBranches } : {}),
     writePlan: async (args) => {
       plans.push(args);
       return { spec: { ...spec, ticket: args.ticket }, draftText: JSON.stringify({ draft: "read and OK this plan first", ...spec, ticket: args.ticket }), notes: "", removed: [], costUsd: 0.05 };

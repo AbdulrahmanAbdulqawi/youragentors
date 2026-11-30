@@ -71,7 +71,7 @@ import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
-import { createGitHubSignIn, createTokenKeeper, SignInError } from "./github-sign-in.ts";
+import { createGitHubSignIn, createTokenKeeper, SignInAgainError, SignInError } from "./github-sign-in.ts";
 import { createPersonMoney, PEOPLE_SHARE, spendByPerson, startsAgain } from "./person-money.ts";
 import {
   claimProject,
@@ -91,14 +91,12 @@ import {
 /**
  * A route of the screen's API (G5): whose it is, said on every route. "owner-only": the owner's alone (Settings, keys,
  * limits, folders on the server, uploads, People); a person gets 403. "theirs": anyone signed in, on their own things
- * only; another person's thing answers 404. `gitHub`: it does GitHub work with DEVCREW_GITHUB_TOKEN, so it stays closed
- * to people until their own token is wired in (G7).
+ * only; another person's thing answers 404. GitHub work is done with the asker's own access (gitHubFor, G7).
  */
 export interface Route {
   method: "GET" | "POST";
   pattern: RegExp;
   whose: "owner-only" | "theirs";
-  gitHub?: true;
   run: (match: RegExpMatchArray, request: IncomingMessage, url: URL, who: Who) => Promise<unknown>;
 }
 import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
@@ -126,7 +124,7 @@ export interface WebDeps {
   proposalsDir?: string;
   /** How open-pr runs git; tests give a fake. */
   openPrRunner?: Runner;
-  /** How open-pr checks its token, pushes and opens the draft (decision D18); tests give a fake. Defaults to GitHub with config.github.token. */
+  /** How open-pr checks its token, pushes and opens the draft (decision D18); tests give a fake. Defaults to GitHub with the asker's own access (gitHubFor). */
   pullRequests?: PullRequestApi;
   /** How the sandbox runs a project's tests; tests give a fake. */
   sandboxRun?: (request: SandboxRequest) => Promise<SandboxResult>;
@@ -156,6 +154,8 @@ export interface WebDeps {
   pickFolder?: (startAt: string) => Promise<string | null>;
   /** Copies a GitHub repository into the repos folder; git unless a test gives a fake. */
   copyFromGitHub?: typeof copyFromGitHub;
+  /** Brings one of DevCrew's copies up to date from GitHub; git unless a test gives a fake. */
+  updateCopy?: typeof updateCopy;
   /** Where sign-in with GitHub talks to (decision D19): github.com and config.github.apiUrl unless a test gives a stand-in, and its clock. */
   gitHubSignIn?: { webUrl: string; apiUrl: string; now?: () => number };
 }
@@ -226,9 +226,6 @@ export function cookieValue(cookieHeader: string | undefined, name: string): str
 export function sessionToken(cookieHeader: string | undefined): string | undefined {
   return cookieValue(cookieHeader, SESSION_COOKIE);
 }
-
-/** For a person, GitHub work that would use DEVCREW_GITHUB_TOKEN: closed until their own token is wired in (G7). */
-const NOT_YET_GITHUB = "This needs your own GitHub access, which is not ready on this screen yet.";
 
 /**
  * The cookie that holds a started sign-in with GitHub's `state` for its 10 minutes (decision D19). SameSite=Lax, not
@@ -795,8 +792,39 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     return { ...job, progress: meter.count ? { ...progress, count: meter.count } : progress };
   };
 
-  // DevCrew's own pull-request branches are fetched with the GitHub token when there is one (decision D18); tests give theirs.
-  const prBranches: PrBranchOptions | undefined = deps.prBranches ?? (config.github.token ? { token: config.github.token } : undefined);
+  /** Where DevCrew keeps its copies of its pull requests' branches (item 4.3): only read here; fetching needs gitHubFor. */
+  const branchCopies: PrBranchOptions = { ...(deps.prBranches?.dir ? { dir: deps.prBranches.dir } : {}), ...(deps.prBranches?.fetchUrl ? { fetchUrl: deps.prBranches.fetchUrl } : {}) };
+
+  /**
+   * Whose GitHub access a piece of GitHub work uses (decisions D18 and D19, G7): the owner's work DEVCREW_GITHUB_TOKEN;
+   * a person's their own token, refreshed first when it ends within 5 minutes, and never DEVCREW_GITHUB_TOKEN, or they
+   * could reach the owner's private repositories through it. The reader, open-pr's API and the branch fetch all come
+   * from here, with that one token. The only place the screen reads the owner's token from the settings (src/boundaries.test.ts).
+   */
+  async function gitHubFor(who: Who): Promise<{ token: string | undefined; reader: GitHubReader; pullRequests: PullRequestApi; prBranches: PrBranchOptions }> {
+    let token: string | undefined;
+    if (who.kind === "owner") {
+      token = config.github.token;
+    } else {
+      if (!keeper) throw new HttpError(403, "Sign in with GitHub is not set up on this screen.");
+      try {
+        token = await keeper.tokenFor(who.githubId);
+      } catch (error) {
+        if (error instanceof SignInAgainError) throw new HttpError(401, error.message);
+        throw error;
+      }
+    }
+    return {
+      token,
+      reader: deps.github ?? createGitHubReader({ apiUrl: config.github.apiUrl, ...(token ? { token } : {}) }),
+      pullRequests: deps.pullRequests ?? gitHubPullRequests({ apiUrl: config.github.apiUrl, token }),
+      prBranches: { ...branchCopies, ...(token ? { token } : {}) },
+    };
+  }
+
+  /** The most projects one person may have here, and the biggest repository they may copy, in KB (decision G-D5). */
+  const PERSON_PROJECTS = 3;
+  const PERSON_REPO_MAX_KB = 300 * 1024;
 
   /** For a scan: the indexer's "embedded 640/2270" lines, as a real count of the project read so far. */
   const countFrom = (job: Job, line: string) => {
@@ -834,12 +862,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
 
   /**
    * The repository to read at `base`: the project's folder, or DevCrew's copy when the base is a devcrew/* branch (item
-   * 4.3). Fetching such a branch uses DEVCREW_GITHUB_TOKEN, so for a person it waits for their own token (G7).
+   * 4.3), which was fetched before with the asker's own GitHub access (gitHubFor).
    */
-  const readAt = (root: string, base: string, who: Who): Promise<string> => {
-    if (who.kind === "person" && base.startsWith("devcrew/")) throw new HttpError(403, NOT_YET_GITHUB);
-    return repoForBase(root, base, prBranches);
-  };
+  const readAt = (root: string, base: string, _who: Who): Promise<string> => repoForBase(root, base, branchCopies);
 
   /** A review of one of `who`'s projects; another person's answers as if it did not exist (G5). */
   async function reviewRow(id: string, who: Who): Promise<ReviewRow> {
@@ -1409,7 +1434,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         await claim(name, who);
         return start(who, "refresh", name, "Reading the project for the first time. This can take several minutes.", async (job) => {
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
-          job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
+          job.message = `The project is ready.${await boxesInBackground(name, root, result)}`;
         });
       },
     },
@@ -1482,18 +1507,18 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "POST",
       pattern: /^\/api\/projects\/([^/]+)\/refresh$/,
       whose: "theirs",
-      gitHub: true,
       run: async (match, _request, _url, who) => {
         const { name, root } = await project(decodeURIComponent(match[1]!), who);
+        const gh = isCopy(config.projects.reposDir, root) ? await gitHubFor(who) : undefined;
         return start(who, "refresh", name, "Looking for files that changed.", async (job) => {
           // A copy made from GitHub first takes in its branch's new commits (with the GitHub token); a folder read in place
           // and an uploaded copy are read as they are.
           if (isCopy(config.projects.reposDir, root)) {
             job.message = "Bringing in new commits from GitHub.";
-            await updateCopy({ reposDir: config.projects.reposDir, root, token: config.github.token });
+            await (deps.updateCopy ?? updateCopy)({ reposDir: config.projects.reposDir, root, token: gh?.token });
           }
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
-          job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.${boxesInBackground(name, root, result)}`;
+          job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.${await boxesInBackground(name, root, result)}`;
         });
       },
     },
@@ -1519,10 +1544,16 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "GET",
       pattern: /^\/api\/projects\/github$/,
       whose: "theirs",
-      gitHub: true,
       run: async (_match, _request, _url, who) => {
         try {
-          return { repositories: await (deps.github ?? createGitHubReader(config.github)).repositories() };
+          const { reader } = await gitHubFor(who);
+          if (who.kind === "owner") return { repositories: await reader.repositories() };
+          // A person sees what they gave the App; with none installed, where to install it and pick repositories (G7).
+          const installed = await reader.installedRepositories();
+          return {
+            repositories: installed.repositories,
+            ...(installed.installations === 0 && githubApp ? { install: `https://github.com/apps/${githubApp.slug}/installations/new` } : {}),
+          };
         } catch (error) {
           if (error instanceof GitHubError) throw new HttpError(400, error.message);
           throw error;
@@ -1534,20 +1565,34 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "POST",
       pattern: /^\/api\/projects\/github$/,
       whose: "theirs",
-      gitHub: true,
       run: async (_match, request, _url, who) => {
         const body = await readJson(request);
         const { owner, repo } = parseGitHubRepo(text(body, "repository"));
+        const gh = await gitHubFor(who);
+        if (who.kind === "person") {
+          // A person's limits (decision G-D5): a few projects, none too big, so the server's disk is not filled.
+          const owners = await projectOwners(db);
+          const theirs = (await db.query("SELECT name FROM repos")).rows.filter((row: { name: string }) => ownerOfProject(owners, row.name) === ownerKey(who));
+          if (theirs.length >= PERSON_PROJECTS) throw new HttpError(409, `You have ${PERSON_PROJECTS} projects, the most one person can have here. Remove one first.`);
+          let sizeKb: number;
+          try {
+            sizeKb = await gh.reader.repositorySizeKb(owner, repo);
+          } catch (error) {
+            if (error instanceof GitHubError) throw new HttpError(400, error.message);
+            throw error;
+          }
+          if (sizeKb > PERSON_REPO_MAX_KB) throw new HttpError(409, `${owner}/${repo} is ${Math.round(sizeKb / 1024)} MB on GitHub; a person can copy up to ${PERSON_REPO_MAX_KB / 1024} MB here.`);
+        }
         const name = (typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : repo).toLowerCase();
         if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
         if ((await db.query("SELECT name FROM repos WHERE name = $1", [name])).rowCount) throw new HttpError(409, `There is already a project called "${name}".`);
         const branch = typeof body.branch === "string" && body.branch.trim() !== "" ? body.branch.trim() : undefined;
         await claim(name, who);
         return start(who, "refresh", name, `Copying ${owner}/${repo} from GitHub.`, async (job) => {
-          const root = await (deps.copyFromGitHub ?? copyFromGitHub)({ reposDir: config.projects.reposDir, owner, repo, name, ...(branch ? { branch } : {}), token: config.github.token });
+          const root = await (deps.copyFromGitHub ?? copyFromGitHub)({ reposDir: config.projects.reposDir, owner, repo, name, ...(branch ? { branch } : {}), token: gh.token });
           job.message = "Reading the project for the first time. This can take several minutes.";
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
-          job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
+          job.message = `The project is ready.${await boxesInBackground(name, root, result)}`;
         });
       },
     },
@@ -1587,7 +1632,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           const root = await finishUpload(config.projects.reposDir, match[1]!, name);
           job.message = "Reading the project. This can take several minutes.";
           const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
-          job.message = `The project is ready.${boxesInBackground(name, root, result)}`;
+          job.message = `The project is ready.${await boxesInBackground(name, root, result)}`;
         });
       },
     },
@@ -1630,7 +1675,6 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "GET",
       pattern: /^\/api\/projects\/([^/]+)\/issues$/,
       whose: "theirs",
-      gitHub: true,
       run: async (match, _request, url, who) => {
         const { root } = await project(decodeURIComponent(match[1]!), who);
         const label = url.searchParams.get("label") ?? "devcrew";
@@ -1645,7 +1689,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         } catch (error) {
           throw new HttpError(400, (error as Error).message);
         }
-        const github = deps.github ?? createGitHubReader(config.github);
+        const github = (await gitHubFor(who)).reader;
         try {
           return { repository: `${repo.owner}/${repo.repo}`, label, issues: await issuesForIntake(github, repo, label) };
         } catch (error) {
@@ -1661,7 +1705,6 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "POST",
       pattern: /^\/api\/projects\/([^/]+)\/pull-requests$/,
       whose: "theirs",
-      gitHub: true,
       run: async (match, request, _url, who) => {
         const { root } = await project(decodeURIComponent(match[1]!), who);
         const body = await readJson(request);
@@ -1670,7 +1713,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           throw new HttpError(400, "Give the pull request's number.");
         }
         try {
-          const fix = await preparePrFix(deps.github ?? createGitHubReader(config.github), root, number, prBranches);
+          const gh = await gitHubFor(who);
+          const fix = await preparePrFix(gh.reader, root, number, gh.prBranches);
           return {
             repository: fix.repository,
             number: fix.number,
@@ -2096,7 +2140,6 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "GET",
       pattern: /^\/api\/proposals\/([^/]+)\/pr$/,
       whose: "theirs",
-      gitHub: true,
       run: async (match, _request, _url, who) => {
         const plan = await prPlan(decodeURIComponent(match[1]!), who);
         return {
@@ -2123,19 +2166,18 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "POST",
       pattern: /^\/api\/proposals\/([^/]+)\/pr$/,
       whose: "theirs",
-      gitHub: true,
       run: async (match, request, _url, who) => {
         const id = decodeURIComponent(match[1]!);
         const body = await readJson(request);
         if (body.confirm !== "yes") throw new HttpError(400, 'Type yes in the box to push the branch and open the draft pull request.');
-        const plan = await prPlan(id, who);
+        const { plan, gh } = await prPlanWith(id, who);
         return start(who, "pr", plan.github.repo, `Pushing ${plan.branch} and opening a draft pull request.`, async (job) => {
           job.proposalId = id;
           job.branch = plan.branch;
           // The person has already typed yes; openPr's own question is answered with that.
           // Joined to the GitHub stack under it only when the person ticked it (2026-11-23).
           const joinStack = body.joinStack === true && plan.parent !== undefined;
-          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner, github: pullRequests(), joinStack });
+          const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner, github: gh.pullRequests, joinStack });
           if (!opened) throw new Error("Nothing was pushed.");
           await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit, ...(opened.stack ? { stack: opened.stack } : {}) });
           job.prUrl = opened.url;
@@ -2174,7 +2216,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       // A finished lesson on a project is sent to the same proposals the Implement page lists (2026-11-28).
       proposalsDir,
       // A lesson from a point of a pull request's review reads that branch from the same copies Implement's fixes use.
-      ...(prBranches ? { prBranches } : {}),
+      prBranchesFor: async (who: Who) => (await gitHubFor(who)).prBranches,
       ...(deps.lessonsDir ? { lessonsDir: deps.lessonsDir } : {}),
       ...(deps.practiceCopies ? { practiceCopies: deps.practiceCopies } : {}),
       ...(deps.lessonImplement ? { implement: deps.lessonImplement } : {}),
@@ -2192,19 +2234,22 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
   }
 
   /** The open-pr plan for a proposal that exists in proposals/; refusals come back as OpenPrError. */
-  async function prPlan(id: string, who: Who) {
+  /** The open-pr plan for one of who's proposals, made with who's own GitHub access, and that access for the push. */
+  async function prPlanWith(id: string, who: Who) {
     await ownProposal(id, who); // a plain folder name inside proposals/, one's own, or a 404
-    return planOpenPr(path.join(path.resolve(proposalsDir), id), {
+    const gh = await gitHubFor(who);
+    const plan = await planOpenPr(path.join(path.resolve(proposalsDir), id), {
       run: deps.openPrRunner,
-      github: pullRequests(),
+      github: gh.pullRequests,
       // A proposal built on another goes into its pull request branch, read into DevCrew's own copy (2026-11-23).
-      fetchBranch: (root, branch) => fetchPrBranch(root, branch, prBranches),
+      fetchBranch: (root, branch) => fetchPrBranch(root, branch, gh.prBranches),
     });
+    return { plan, gh };
   }
 
-  /** open-pr's GitHub API, with the pull-request token as the Settings page last saved it. */
-  function pullRequests(): PullRequestApi {
-    return deps.pullRequests ?? gitHubPullRequests({ apiUrl: config.github.apiUrl, token: config.github.token });
+  /** The open-pr plan for one of who's proposals; refusals come back as OpenPrError. */
+  async function prPlan(id: string, who: Who) {
+    return (await prPlanWith(id, who)).plan;
   }
 
   return async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -2256,7 +2301,6 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         if (match) {
           // Whose the route is (G5): the owner's alone, or the asker's own things, each route checking what it touches.
           if (who.kind === "person" && route.whose !== "theirs") throw new HttpError(403, "Only the owner of this screen can do that.");
-          if (who.kind === "person" && route.gitHub) throw new HttpError(403, NOT_YET_GITHUB);
           json(response, 200, await route.run(match, request, url, who));
           return;
         }

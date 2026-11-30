@@ -29,6 +29,8 @@ function fake(options: { pr?: PullRequest; runs?: FailedRun[]; comments?: Commen
   const calls: string[] = [];
   const github: GitHubReader = {
     repositories: async () => [],
+    installedRepositories: async () => ({ installations: 0, repositories: [] }),
+    repositorySizeKb: async () => 0,
     issuesWithLabel: async () => [],
     pullRequest: async (o, r, n) => (calls.push(`pr ${o}/${r}#${n}`), options.pr ?? pr()),
     failedRuns: async (o, r, b) => (calls.push(`runs ${b}`), options.runs ?? []),

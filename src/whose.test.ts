@@ -336,7 +336,7 @@ test("another person's project, job, proposal, review, question or lesson answer
   assert.ok(!readFileSync(path.join(proposalsDir, proposals.b, "result.json"), "utf8").includes("accepted"));
 });
 
-test("the owner's own routes answer 403 to a person, and GitHub work waits for their own token (G7)", async () => {
+test("the owner's own routes answer 403 to a person", async () => {
   const ownerOnly: [string, string, unknown?][] = [
     ["GET", "/api/settings"],
     ["POST", "/api/settings", { changes: {} }],
@@ -355,22 +355,6 @@ test("the owner's own routes answer 403 to a person, and GitHub work waits for t
     const answer = await send(method, pathname, a, body);
     assert.equal(answer.status, 403, `${method} ${pathname}`);
     assert.match(JSON.parse(answer.text).error, /Only the owner of this screen/);
-  }
-  const gitHubWork: [string, string, unknown?][] = [
-    ["GET", "/api/projects/github"],
-    ["POST", "/api/projects/github", { repository: "alpha-person/a-proj" }],
-    ["POST", "/api/projects/a-proj/refresh"],
-    ["GET", "/api/projects/a-proj/issues"],
-    ["POST", "/api/projects/a-proj/pull-requests", { number: 1 }],
-    ["GET", `/api/proposals/${proposals.a}/pr`],
-    ["POST", `/api/proposals/${proposals.a}/pr`, { confirm: "yes" }],
-    ["POST", "/api/specs", { project: "a-proj", base: "devcrew/fix-1", ticket: "A ticket." }],
-    ["POST", "/api/learn/lessons", { project: "a-proj", branch: "devcrew/fix-1", ticket: "A task.", level: "beginner" }],
-  ];
-  for (const [method, pathname, body] of gitHubWork) {
-    const answer = await send(method, pathname, a, body);
-    assert.equal(answer.status, 403, `${method} ${pathname}`);
-    assert.match(JSON.parse(answer.text).error, /own GitHub access/);
   }
 });
 

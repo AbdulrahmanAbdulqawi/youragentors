@@ -93,6 +93,14 @@ export interface GitHubReader {
   failedJobs(owner: string, repo: string, runId: number): Promise<FailedJob[]>;
   /** The repositories the GitHub token can see, newest change first (the Projects page's "From GitHub", 2026-11-29). */
   repositories(): Promise<Repository[]>;
+  /**
+   * For a person's own token (decision D19, G7): the repositories they gave the Your Agentors App when they installed
+   * it, from their installations (GET /user/installations, then each one's repositories), and how many installations
+   * there are; none means they have not installed it yet.
+   */
+  installedRepositories(): Promise<{ installations: number; repositories: Repository[] }>;
+  /** A repository's size as GitHub counts it, in KB (GET /repos/{owner}/{repo}): a person's copy is refused when too big. */
+  repositorySizeKb(owner: string, repo: string): Promise<number>;
 }
 
 export interface Repository {
@@ -185,7 +193,33 @@ export function createGitHubReader(
     return n;
   };
 
+  const asRepository = (r: Record<string, unknown>): Repository => ({
+    fullName: String(r.full_name ?? ""),
+    private: r.private === true,
+    defaultBranch: String(r.default_branch ?? "main"),
+  });
+
   return {
+    async installedRepositories() {
+      if (!options.token) throw new GitHubError("Sign in with GitHub again to list your repositories.");
+      const installations = await list("/user/installations", {}, (data) => (data as { installations?: unknown[] } | null)?.installations ?? []);
+      const seen = new Map<string, Repository>();
+      for (const installation of installations) {
+        const id = Number(installation.id);
+        if (!Number.isSafeInteger(id) || id < 1) continue;
+        const repos = await list(`/user/installations/${id}/repositories`, {}, (data) => (data as { repositories?: unknown[] } | null)?.repositories ?? []);
+        for (const r of repos.map(asRepository)) if (/^[\w.-]+\/[\w.-]+$/.test(r.fullName)) seen.set(r.fullName, r);
+      }
+      return { installations: installations.length, repositories: [...seen.values()].sort((a, b) => a.fullName.localeCompare(b.fullName)) };
+    },
+
+    async repositorySizeKb(owner, repo) {
+      const { data } = await get(new URL(`${api.pathname.replace(/\/+$/, "")}${repoPath(owner, repo)}`, origin).toString());
+      const size = Number((data as { size?: unknown } | null)?.size);
+      if (!Number.isFinite(size) || size < 0) throw new GitHubError(`GitHub did not say how big ${owner}/${repo} is.`);
+      return size;
+    },
+
     async repositories() {
       if (!options.token) throw new GitHubError("Save the GitHub token on Settings to list your repositories, or paste a public repository's link.");
       const items = await list("/user/repos", { sort: "updated" });

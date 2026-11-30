@@ -356,6 +356,8 @@ before(async () => {
         pullRequestComments: async (owner, repo, n) => (githubCalls.push(`comments ${owner}/${repo}#${n}`), githubComments()),
         pullRequest: async (owner, repo, n) => (githubCalls.push(`pr ${owner}/${repo}#${n}`), githubPullRequest(n)),
         repositories: async () => (githubCalls.push("repositories"), [{ fullName: "acme/shop", private: true, defaultBranch: "main" }]),
+        installedRepositories: async () => ({ installations: 0, repositories: [] }),
+        repositorySizeKb: async () => 0,
         failedJobs: async (owner, repo, id) => (
           githubCalls.push(`jobs ${owner}/${repo} ${id}`), [{ name: "test", steps: ["Run node --test"], url: `https://github.com/acme/shop/actions/runs/${id}/job/1` }]
         ),
