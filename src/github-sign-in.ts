@@ -13,7 +13,8 @@
 //   Errors name what went wrong in plain words and hold no token, code or secret.
 
 import { createHash, randomBytes } from "node:crypto";
-import type { Person, Tokens } from "./people.ts";
+import type { Db } from "./db.ts";
+import { forgetTokens, type Person, readTokens, replaceTokens, type TokenLock, type Tokens } from "./people.ts";
 
 /** Why a sign-in stopped, as a short word the sign-in page shows in plain words (never anything from GitHub). */
 export type SignInFailure = "cancelled" | "expired" | "busy" | "failed" | "blocked";
@@ -95,6 +96,73 @@ export function createGitHubSignIn(options: SignInOptions) {
     }
   }
 
+  /**
+   * Asks GitHub for a person's tokens (POST /login/oauth/access_token): for a sign-in code, or a refresh token. Checks
+   * the answer; a token that never expires is revoked at once and refused (decision D19). "expired" when GitHub refused
+   * the code or the refresh token as used or too old; "failed" for anything else.
+   */
+  async function swap(body: Record<string, string>, what: string): Promise<Tokens> {
+    const swapped = await send(
+      `${webUrl}/login/oauth/access_token`,
+      {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded", "User-Agent": API_HEADERS["User-Agent"] },
+        body: new URLSearchParams(body),
+      },
+      what,
+    );
+    if (!swapped.ok) throw new SignInError("failed", `GitHub answered ${swapped.status} when asked to ${what}.`);
+    const reply = (await swapped.json().catch(() => ({}))) as Record<string, unknown>;
+    if (typeof reply.error === "string") {
+      const why: Record<string, string> = {
+        bad_verification_code: "the sign-in code was used already or is too old",
+        bad_refresh_token: "the refresh token is over 6 months old, was used already, or the App was taken away on GitHub",
+        incorrect_client_credentials: "the App's client ID or secret is wrong: check DEVCREW_GITHUB_APP_CLIENT_ID and DEVCREW_GITHUB_APP_CLIENT_SECRET",
+        redirect_uri_mismatch: "this screen's callback address is not the one on the App's page on GitHub",
+      };
+      const known = why[reply.error];
+      throw new SignInError(
+        reply.error === "bad_verification_code" || reply.error === "bad_refresh_token" ? "expired" : "failed",
+        `GitHub refused to ${what}: ${known ?? `it said ${/^[a-z_]{1,40}$/.test(reply.error) ? reply.error : "something unexpected"}`}.`,
+      );
+    }
+    const access = typeof reply.access_token === "string" && TOKEN_TEXT.test(reply.access_token) ? reply.access_token : undefined;
+    if (!access || String(reply.token_type).toLowerCase() !== "bearer") {
+      throw new SignInError("failed", "GitHub's answer held no usable token.");
+    }
+    const refresh = typeof reply.refresh_token === "string" && TOKEN_TEXT.test(reply.refresh_token) ? reply.refresh_token : undefined;
+    const expiresIn = Number(reply.expires_in);
+    const refreshExpiresIn = Number(reply.refresh_token_expires_in);
+    if (!refresh || !(expiresIn > 0) || !(refreshExpiresIn > 0)) {
+      // A token that never expires is not kept (decision D19): it is taken back at once.
+      await revoke(access);
+      throw new SignInError(
+        "failed",
+        "GitHub gave a token that never expires. On the App's page on GitHub, keep \"Expire user authorization tokens\" ticked, then sign in again.",
+      );
+    }
+    const at = now();
+    return { access, accessExpiresAt: new Date(at + expiresIn * 1000), refresh, refreshExpiresAt: new Date(at + refreshExpiresIn * 1000) };
+  }
+
+  /**
+   * Takes away the App's authorization for the person a token belongs to (DELETE /applications/{client_id}/grant), with
+   * all their tokens: on "forget my GitHub" and Block. True when GitHub took it away or it was already gone.
+   */
+  async function revokeGrant(accessToken: string): Promise<boolean> {
+    const basic = Buffer.from(`${options.clientId}:${options.clientSecret}`).toString("base64");
+    try {
+      const response = await send(
+        `${apiUrl}/applications/${encodeURIComponent(options.clientId)}/grant`,
+        { method: "DELETE", headers: { ...API_HEADERS, Authorization: `Basic ${basic}`, "Content-Type": "application/json" }, body: JSON.stringify({ access_token: accessToken }) },
+        "take the App's access away",
+      );
+      return response.status === 204 || response.status === 404 || response.status === 422;
+    } catch {
+      return false;
+    }
+  }
+
   return {
     /**
      * Starts a sign-in: a fresh `state` (for the browser's cookie) and the address of GitHub's sign-in page. Refused
@@ -141,57 +209,11 @@ export function createGitHubSignIn(options: SignInOptions) {
       if (!/^[A-Za-z0-9_-]{1,256}$/.test(code)) throw new SignInError("failed", "GitHub sent no usable sign-in code back. Start again.");
 
       // The swap: the code, the PKCE secret and the App's client secret, in the body; JSON back.
-      const swapped = await send(
-        `${webUrl}/login/oauth/access_token`,
-        {
-          method: "POST",
-          headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded", "User-Agent": API_HEADERS["User-Agent"] },
-          body: new URLSearchParams({
-            client_id: options.clientId,
-            client_secret: options.clientSecret,
-            code,
-            redirect_uri: options.callbackUrl,
-            code_verifier: entry.verifier,
-          }),
-        },
+      const tokens = await swap(
+        { client_id: options.clientId, client_secret: options.clientSecret, code, redirect_uri: options.callbackUrl, code_verifier: entry.verifier },
         "finish the sign-in",
       );
-      if (!swapped.ok) throw new SignInError("failed", `GitHub answered ${swapped.status} when the sign-in code was swapped for a token.`);
-      const reply = (await swapped.json().catch(() => ({}))) as Record<string, unknown>;
-      if (typeof reply.error === "string") {
-        const why: Record<string, string> = {
-          bad_verification_code: "the sign-in code was used already or is too old",
-          incorrect_client_credentials: "the App's client ID or secret is wrong: check DEVCREW_GITHUB_APP_CLIENT_ID and DEVCREW_GITHUB_APP_CLIENT_SECRET",
-          redirect_uri_mismatch: "this screen's callback address is not the one on the App's page on GitHub",
-        };
-        const known = why[reply.error];
-        throw new SignInError(
-          reply.error === "bad_verification_code" ? "expired" : "failed",
-          `GitHub refused the sign-in: ${known ?? `it said ${/^[a-z_]{1,40}$/.test(reply.error) ? reply.error : "something unexpected"}`}.`,
-        );
-      }
-      const access = typeof reply.access_token === "string" && TOKEN_TEXT.test(reply.access_token) ? reply.access_token : undefined;
-      if (!access || String(reply.token_type).toLowerCase() !== "bearer") {
-        throw new SignInError("failed", "GitHub's answer held no usable token.");
-      }
-      const refresh = typeof reply.refresh_token === "string" && TOKEN_TEXT.test(reply.refresh_token) ? reply.refresh_token : undefined;
-      const expiresIn = Number(reply.expires_in);
-      const refreshExpiresIn = Number(reply.refresh_token_expires_in);
-      if (!refresh || !(expiresIn > 0) || !(refreshExpiresIn > 0)) {
-        // A token that never expires is not kept (decision D19): it is taken back at once.
-        await revoke(access);
-        throw new SignInError(
-          "failed",
-          "GitHub gave a token that never expires. On the App's page on GitHub, keep \"Expire user authorization tokens\" ticked, then sign in again.",
-        );
-      }
-      const at = now();
-      const tokens: Tokens = {
-        access,
-        accessExpiresAt: new Date(at + expiresIn * 1000),
-        refresh,
-        refreshExpiresAt: new Date(at + refreshExpiresIn * 1000),
-      };
+      const access = tokens.access;
 
       // Who the token belongs to. GitHub's answer is data: only the id, the login and the name are kept, checked.
       const user = await send(`${apiUrl}/user`, { method: "GET", headers: { ...API_HEADERS, Authorization: `Bearer ${access}` } }, "ask who signed in");
@@ -207,6 +229,14 @@ export function createGitHubSignIn(options: SignInOptions) {
     },
 
     revoke,
+    revokeGrant,
+
+    /**
+     * Swaps a refresh token for a new pair; after it, both old tokens stop working. "expired" when GitHub refused (over
+     * 6 months, or the App taken away): the person must sign in again. "failed" when GitHub could not be asked.
+     */
+    refresh: (refreshToken: string): Promise<Tokens> =>
+      swap({ client_id: options.clientId, client_secret: options.clientSecret, grant_type: "refresh_token", refresh_token: refreshToken }, "refresh a token"),
 
     /** How many sign-ins are waiting, for tests. */
     waitingCount: () => (dropOld(), waiting.size),
@@ -214,3 +244,64 @@ export function createGitHubSignIn(options: SignInOptions) {
 }
 
 export type GitHubSignIn = ReturnType<typeof createGitHubSignIn>;
+
+/** A person who must sign in with GitHub again: no tokens are kept, or GitHub refused to refresh them. Holds no token. */
+export class SignInAgainError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SignInAgainError";
+  }
+}
+
+/** How long before a token ends it is refreshed (decision D19): a call made with it then has 5 minutes at least. */
+export const REFRESH_BEFORE_MS = 5 * 60 * 1000;
+
+/**
+ * Hands out a person's GitHub token (decision D19), fetched right before each GitHub call: refreshed first when it ends
+ * within 5 minutes, one refresh at a time per person, since a refresh token works once and two refreshes at once would
+ * break each other. When GitHub refuses the refresh, or the refresh token is over 6 months old, both tokens are forgotten
+ * and the person must sign in again; when GitHub cannot be reached, the tokens stay for the next try.
+ */
+export function createTokenKeeper(options: { db: Db; app: TokenLock; signIn: Pick<GitHubSignIn, "refresh">; now?: () => number }) {
+  const { db, app, signIn } = options;
+  const now = options.now ?? Date.now;
+  /** A person's token being fetched now: a second call waits for it instead of refreshing again. */
+  const fetching = new Map<number, Promise<string>>();
+
+  async function fresh(githubId: number): Promise<string> {
+    const tokens = await readTokens(db, app, githubId);
+    if (!tokens) throw new SignInAgainError("Sign in with GitHub again: Your Agentors keeps no GitHub token for you now.");
+    if (tokens.accessExpiresAt.getTime() - now() > REFRESH_BEFORE_MS) return tokens.access;
+    if (tokens.refreshExpiresAt.getTime() <= now()) {
+      await forgetTokens(db, githubId);
+      throw new SignInAgainError("Sign in with GitHub again: your sign-in is over 6 months old.");
+    }
+    let renewed: Tokens;
+    try {
+      renewed = await signIn.refresh(tokens.refresh);
+    } catch (error) {
+      if (error instanceof SignInError && error.reason === "expired") {
+        await forgetTokens(db, githubId);
+        throw new SignInAgainError(`Sign in with GitHub again: ${error.message}`);
+      }
+      throw error;
+    }
+    if (!(await replaceTokens(db, app, githubId, renewed))) {
+      throw new SignInAgainError("Sign in with GitHub again: you were signed out while your token was being refreshed.");
+    }
+    return renewed.access;
+  }
+
+  return {
+    /** A person's token, good for 5 more minutes at least. Fetch it right before the call that needs it. */
+    tokenFor(githubId: number): Promise<string> {
+      const running = fetching.get(githubId);
+      if (running) return running;
+      const fetched = fresh(githubId).finally(() => fetching.delete(githubId));
+      fetching.set(githubId, fetched);
+      return fetched;
+    },
+  };
+}
+
+export type TokenKeeper = ReturnType<typeof createTokenKeeper>;

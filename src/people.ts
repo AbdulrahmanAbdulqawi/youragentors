@@ -117,6 +117,25 @@ export async function saveTokens(db: Db, app: TokenLock, person: Person, tokens:
   );
 }
 
+/**
+ * Replaces a person's tokens after a refresh, sealed. Only while they are still kept and the person is not blocked: a
+ * refresh that finishes after a sign-out everywhere or a block brings nothing back. True when they were replaced.
+ */
+export async function replaceTokens(db: Db, app: TokenLock, githubId: number, tokens: Tokens): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE people SET access_token_sealed = $2, access_expires_at = $3, refresh_token_sealed = $4, refresh_expires_at = $5
+      WHERE github_id = $1 AND access_token_sealed IS NOT NULL AND NOT needs_sign_in AND NOT blocked`,
+    [githubId, seal(app, githubId, "access", tokens.access), tokens.accessExpiresAt, seal(app, githubId, "refresh", tokens.refresh), tokens.refreshExpiresAt],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/** Sets or clears the owner's Block on a person (decision D19). False when no such person has signed in. */
+export async function setBlocked(db: Db, githubId: number, blocked: boolean): Promise<boolean> {
+  const { rowCount } = await db.query("UPDATE people SET blocked = $2 WHERE github_id = $1", [githubId, blocked]);
+  return (rowCount ?? 0) > 0;
+}
+
 /** Whether the owner blocked this person on Settings (decision D19): a blocked person cannot sign in. */
 export async function isBlocked(db: Db, githubId: number): Promise<boolean> {
   const { rows } = await db.query("SELECT blocked FROM people WHERE github_id = $1", [githubId]);

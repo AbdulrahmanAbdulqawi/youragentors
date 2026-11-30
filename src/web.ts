@@ -71,8 +71,8 @@ import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
-import { createGitHubSignIn, SignInError } from "./github-sign-in.ts";
-import { isBlocked, saveTokens } from "./people.ts";
+import { createGitHubSignIn, createTokenKeeper, SignInError } from "./github-sign-in.ts";
+import { forgetTokens, isBlocked, saveTokens, setBlocked } from "./people.ts";
 import { checkLabel, issuesForIntake, projectRepository } from "./issue-intake.ts";
 import { fetchPrBranch, PrBranchError, type PrBranchOptions, repoForBase, sameTree, stackProposals } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
@@ -519,6 +519,30 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         ...(deps.gitHubSignIn?.now ? { now: deps.gitHubSignIn.now } : {}),
       })
     : undefined;
+  /** Hands out a person's GitHub token right before a GitHub call, refreshed when it ends within 5 minutes (G4). */
+  const keeper =
+    gitHubSignIn && githubApp
+      ? createTokenKeeper({ db, app: githubApp, signIn: gitHubSignIn, ...(deps.gitHubSignIn?.now ? { now: deps.gitHubSignIn.now } : {}) })
+      : undefined;
+  /** The session cookie emptied, so the browser drops it. */
+  const clearedSession = () => `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureCookie ? "; Secure" : ""}`;
+
+  /**
+   * Ends all of a person's sessions, takes the App's access away at GitHub and forgets their tokens (decision D19): on
+   * "Sign out everywhere and forget my GitHub", and on Block. Their work stays. Sessions end first, so nothing new
+   * starts while GitHub is asked; a GitHub that cannot be reached is said in the log, and the tokens are forgotten anyway.
+   */
+  async function forgetGitHub(githubId: number): Promise<void> {
+    for (const [token, session] of sessions) if (session.who.kind === "person" && session.who.githubId === githubId) sessions.delete(token);
+    if (gitHubSignIn && keeper) {
+      const token = await keeper.tokenFor(githubId).catch(() => undefined);
+      if (token !== undefined && !(await gitHubSignIn.revokeGrant(token))) {
+        console.error(`[web] GitHub could not be asked to take the App's access away from person ${githubId}; their tokens are forgotten here anyway.`);
+      }
+    }
+    await forgetTokens(db, githubId);
+  }
+
   /** The state cookie: set for 10 minutes, or cleared (an empty value, 0 seconds). Only for /auth/github. */
   const stateCookie = (state: string, seconds: number) =>
     `${STATE_COOKIE}=${state}; Path=/auth/github; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secureCookie ? "; Secure" : ""}`;
@@ -1934,6 +1958,21 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     },
   ];
 
+  // Block and Unblock a person who signed in with GitHub (decision D19, G4): the owner's, on Settings. Block ends their
+  // sessions, takes the App's access away and forgets their GitHub at once; their next sign-in is refused until Unblock.
+  routes.push({
+    method: "POST",
+    pattern: /^\/api\/people\/(\d{1,15})\/(block|unblock)$/,
+    run: async (match) => {
+      if (!gitHubSignIn) throw new HttpError(404, "Sign in with GitHub is not set up on this screen.");
+      const githubId = Number(match[1]);
+      const blocking = match[2] === "block";
+      if (!(await setBlocked(db, githubId, blocking))) throw new HttpError(404, "Nobody with that GitHub id has signed in here.");
+      if (blocking) await forgetGitHub(githubId);
+      return { githubId, blocked: blocking };
+    },
+  });
+
   // The learning section (Mentor v1, item M7), behind the same sign-in (decision L1).
   routes.push(
     ...createLearnApi({
@@ -2002,6 +2041,23 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       if (signedOut) throw new HttpError(401, "Sign in first: open the screen's address and type its password.");
       if (method === "GET" && url.pathname === "/api/me") {
         json(response, 200, who.kind === "owner" ? { kind: "owner" } : { kind: "person", login: who.login });
+        return;
+      }
+      // Sign out (G4): this browser's session ends, for the owner and a person alike. A person's GitHub tokens stay, so
+      // a job they left running can still finish.
+      if (method === "POST" && url.pathname === "/api/sign-out") {
+        const token = sessionToken(request.headers.cookie);
+        if (token !== undefined) sessions.delete(token);
+        response.setHeader("Set-Cookie", clearedSession());
+        json(response, 200, { signedOut: true });
+        return;
+      }
+      // Sign out everywhere and forget my GitHub (G4): every session of that person, their tokens, and the App's access.
+      if (method === "POST" && url.pathname === "/api/forget-github") {
+        if (who.kind !== "person") throw new HttpError(400, "This is for people who signed in with GitHub. To leave, use Sign out.");
+        await forgetGitHub(who.githubId);
+        response.setHeader("Set-Cookie", clearedSession());
+        json(response, 200, { forgotten: true });
         return;
       }
       // Until each part of the screen knows whose things it shows (G5), a person who signed in with GitHub reaches

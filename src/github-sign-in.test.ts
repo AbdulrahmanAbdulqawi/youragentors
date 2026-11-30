@@ -12,8 +12,8 @@ import { after, before, test } from "node:test";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { Embedder } from "./embed.ts";
-import { createGitHubSignIn, MAX_WAITING, SignInError, STATE_TTL_MS } from "./github-sign-in.ts";
-import { open } from "./people.ts";
+import { createGitHubSignIn, createTokenKeeper, MAX_WAITING, SignInAgainError, SignInError, STATE_TTL_MS } from "./github-sign-in.ts";
+import { open, saveTokens } from "./people.ts";
 import { createApp } from "./web.ts";
 
 // Made-up App values: nothing here is a real secret.
@@ -44,10 +44,31 @@ const github = {
   /** Refresh tokens handed out. */
   refreshes: [] as string[],
   revoked: [] as string[],
+  /** Tokens that no longer work: replaced by a refresh, or taken away with the App's access. */
+  dead: new Set<string>(),
+  /** Refresh tokens still good, and whose: each works once. */
+  liveRefresh: new Map<string, typeof octo>(),
+  /** How many refreshes GitHub was asked for. */
+  refreshAsked: 0,
+  /** When set, GitHub refuses every refresh (the App taken away, or 6 months over). */
+  refuseRefresh: false,
+  /** The people whose App access was taken away (DELETE …/grant). */
+  grantsRevoked: [] as number[],
   /** When set, GitHub gives a token that never expires (the App's "Expire user authorization tokens" off). */
   noExpiry: false,
   count: 0,
 };
+
+/** Hands out a new pair for `user`, as GitHub's answer has it. */
+function issue(user: typeof octo) {
+  github.count += 1;
+  const access = `ghu_STANDINaccess${String(github.count).padStart(6, "0")}`;
+  const refresh = `ghr_STANDINrefresh${String(github.count).padStart(6, "0")}xxxxxxxxxx`;
+  github.issued.set(access, user);
+  github.refreshes.push(refresh);
+  github.liveRefresh.set(refresh, user);
+  return { access, refresh };
+}
 let githubServer: Server;
 let githubUrl = "";
 
@@ -70,17 +91,24 @@ async function standInGitHub(request: IncomingMessage, response: import("node:ht
   if (request.method === "POST" && url.pathname === "/login/oauth/access_token") {
     const form = new URLSearchParams(body);
     if (form.get("client_id") !== clientId || form.get("client_secret") !== clientSecret) return reply(200, { error: "incorrect_client_credentials" });
+    if (form.get("grant_type") === "refresh_token") {
+      // A refresh: the refresh token works once, and both old tokens stop working.
+      github.refreshAsked += 1;
+      const old = form.get("refresh_token") ?? "";
+      const user = github.liveRefresh.get(old);
+      if (!user || github.refuseRefresh) return reply(200, { error: "bad_refresh_token" });
+      github.liveRefresh.delete(old);
+      for (const [token, owner] of github.issued) if (owner.id === user.id) github.dead.add(token);
+      const pair = issue(user);
+      return reply(200, { access_token: pair.access, expires_in: 28800, refresh_token: pair.refresh, refresh_token_expires_in: 15897600, token_type: "bearer", scope: "" });
+    }
     const code = github.codes.get(form.get("code") ?? "");
     github.codes.delete(form.get("code") ?? "");
     const verifier = form.get("code_verifier") ?? "";
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     if (!code || code.challenge !== challenge) return reply(200, { error: "bad_verification_code" });
     if (form.get("redirect_uri") !== code.redirectUri) return reply(200, { error: "redirect_uri_mismatch" });
-    github.count += 1;
-    const access = `ghu_STANDINaccess${String(github.count).padStart(6, "0")}`;
-    const refresh = `ghr_STANDINrefresh${String(github.count).padStart(6, "0")}xxxxxxxxxx`;
-    github.issued.set(access, code.user);
-    github.refreshes.push(refresh);
+    const { access, refresh } = issue(code.user);
     return reply(
       200,
       github.noExpiry
@@ -89,8 +117,19 @@ async function standInGitHub(request: IncomingMessage, response: import("node:ht
     );
   }
   if (request.method === "GET" && url.pathname === "/user") {
-    const user = github.issued.get((request.headers.authorization ?? "").replace(/^Bearer /, ""));
+    const token = (request.headers.authorization ?? "").replace(/^Bearer /, "");
+    const user = github.dead.has(token) ? undefined : github.issued.get(token);
     return user ? reply(200, { ...user, avatar_url: "https://example.test/a.png" }) : reply(401, { message: "Bad credentials" });
+  }
+  if (request.method === "DELETE" && url.pathname === `/applications/${clientId}/grant`) {
+    const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+    if (request.headers.authorization !== `Basic ${basic}`) return reply(401, { message: "Requires authentication" });
+    const user = github.issued.get(String(JSON.parse(body).access_token));
+    if (!user) return reply(422, { message: "Validation Failed" });
+    github.grantsRevoked.push(user.id);
+    for (const [token, owner] of github.issued) if (owner.id === user.id) github.dead.add(token);
+    for (const [token, owner] of github.liveRefresh) if (owner.id === user.id) github.liveRefresh.delete(token);
+    return reply(204);
   }
   if (request.method === "DELETE" && url.pathname === `/applications/${clientId}/token`) {
     const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
@@ -129,12 +168,36 @@ const db = {
     if (sql.includes("INSERT INTO people")) {
       const [id, login, name, access, accessAt, refresh, refreshAt] = params;
       const before = people.get(Number(id)) ?? { blocked: false, trusted: false };
-      people.set(Number(id), { ...before, github_id: id, login, name, access_token_sealed: access, access_expires_at: accessAt, refresh_token_sealed: refresh, refresh_expires_at: refreshAt });
+      people.set(Number(id), {
+        ...before,
+        github_id: id,
+        login,
+        name,
+        access_token_sealed: access,
+        access_expires_at: accessAt,
+        refresh_token_sealed: refresh,
+        refresh_expires_at: refreshAt,
+        needs_sign_in: false,
+      });
       return { rows: [] };
     }
-    if (sql.includes("SELECT blocked FROM people")) {
-      const row = people.get(Number(params[0]));
-      return { rows: row ? [{ blocked: row.blocked }] : [] };
+    const row = people.get(Number(params[0]));
+    if (sql.includes("SELECT blocked FROM people")) return { rows: row ? [{ blocked: row.blocked }] : [] };
+    if (sql.includes("SELECT access_token_sealed")) return { rows: row && !row.needs_sign_in && row.access_token_sealed ? [row] : [] };
+    if (sql.includes("UPDATE people SET access_token_sealed = $2")) {
+      // replaceTokens: only while kept, and not blocked.
+      if (!row || !row.access_token_sealed || row.needs_sign_in || row.blocked) return { rows: [], rowCount: 0 };
+      const [, access, accessAt, refresh, refreshAt] = params;
+      Object.assign(row, { access_token_sealed: access, access_expires_at: accessAt, refresh_token_sealed: refresh, refresh_expires_at: refreshAt });
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql.includes("SET access_token_sealed = NULL")) {
+      if (row) Object.assign(row, { access_token_sealed: null, access_expires_at: null, refresh_token_sealed: null, refresh_expires_at: null, needs_sign_in: true });
+      return { rows: [], rowCount: row ? 1 : 0 };
+    }
+    if (sql.includes("UPDATE people SET blocked")) {
+      if (row) row.blocked = params[1];
+      return { rows: [], rowCount: row ? 1 : 0 };
     }
     return { rows: [] };
   },
@@ -357,6 +420,125 @@ test("after installing the App, GitHub's visitor moves on to the Projects page",
   const answer = await send("GET", "/auth/github/installed?installation_id=1&setup_action=install");
   assert.equal(movesTo(answer), "/#/projects");
   assert.equal(answer.headers["set-cookie"], undefined);
+});
+
+test("a token is refreshed 5 minutes before it ends, once at a time, and a refused refresh means signing in again", async () => {
+  const start = Date.parse("2026-12-01T09:00:00Z");
+  let now = start;
+  const signIn = createGitHubSignIn({ clientId, clientSecret, callbackUrl: `${site}/auth/github/callback`, webUrl: githubUrl, apiUrl: githubUrl, now: () => now });
+  const keeper = createTokenKeeper({ db, app, signIn, now: () => now });
+  const user = { id: 6001, login: "refresh-person", name: "R" };
+  const started = signIn.start();
+  const signedIn = await signIn.finish(new URL(signInOnGitHub(started.url, user), site).searchParams, started.state);
+  await saveTokens(db, app, signedIn.person, signedIn.tokens);
+  const asked = () => github.refreshAsked;
+  const before = asked();
+  const minutes = (m: number) => start + m * 60_000;
+
+  now = minutes(7 * 60 + 54);
+  assert.equal(await keeper.tokenFor(6001), signedIn.tokens.access, "at 7 h 54 min the token still has 6 minutes: no refresh");
+  assert.equal(asked(), before);
+
+  now = minutes(7 * 60 + 56);
+  const second = await keeper.tokenFor(6001);
+  assert.notEqual(second, signedIn.tokens.access, "at 7 h 56 min it is refreshed first");
+  assert.equal(asked(), before + 1);
+  assert.ok(github.dead.has(signedIn.tokens.access), "GitHub replaced the old pair");
+  assert.equal(await keeper.tokenFor(6001), second, "the new one is kept and handed out");
+
+  // Two calls at once, both needing a refresh: GitHub is asked once, and both get the same new token.
+  now = minutes(7 * 60 + 56 + 7 * 60 + 56);
+  const [a, b] = await Promise.all([keeper.tokenFor(6001), keeper.tokenFor(6001)]);
+  assert.equal(a, b);
+  assert.notEqual(a, second);
+  assert.equal(asked(), before + 2);
+
+  // GitHub refuses (the App taken away, or 6 months over): both tokens forgotten, sign in again, GitHub not asked again.
+  github.refuseRefresh = true;
+  try {
+    now += 8 * 60 * 60 * 1000;
+    await assert.rejects(keeper.tokenFor(6001), SignInAgainError);
+    assert.equal(people.get(6001)!.access_token_sealed, null);
+    assert.equal(people.get(6001)!.needs_sign_in, true);
+    const after = asked();
+    await assert.rejects(keeper.tokenFor(6001), /Sign in with GitHub again/);
+    assert.equal(asked(), after);
+  } finally {
+    github.refuseRefresh = false;
+  }
+
+  // GitHub out of reach: the tokens stay for the next try. Over 6 months: forgotten without asking GitHub.
+  const unreachable = createTokenKeeper({
+    db,
+    app,
+    now: () => now,
+    signIn: {
+      refresh: async () => {
+        throw new SignInError("failed", "GitHub could not be reached to refresh a token. Try again in a minute.");
+      },
+    },
+  });
+  const old = { access: "ghu_STANDINold000001", accessExpiresAt: new Date(now - 1000), refresh: "ghr_STANDINold000001xxxxxxxxxx", refreshExpiresAt: new Date(now + 1000 * 60 * 60) };
+  await saveTokens(db, app, { githubId: 6002, login: "offline-person" }, old);
+  await assert.rejects(unreachable.tokenFor(6002), (error: unknown) => error instanceof SignInError && !(error instanceof SignInAgainError));
+  assert.notEqual(people.get(6002)!.access_token_sealed, null, "kept for the next try");
+  await saveTokens(db, app, { githubId: 6002, login: "offline-person" }, { ...old, refreshExpiresAt: new Date(now - 1) });
+  await assert.rejects(unreachable.tokenFor(6002), /over 6 months old/);
+  assert.equal(people.get(6002)!.access_token_sealed, null);
+});
+
+/** Signs octo in as one more browser; returns its session cookie. */
+async function octoSignsIn(): Promise<string> {
+  const started = await start();
+  const back = await send("GET", signInOnGitHub(started.authorize), { cookie: started.stateCookie });
+  assert.equal(movesTo(back), "/", "signed in");
+  return cookieNamed(back, "devcrew_session")!.split(";")[0]!;
+}
+
+test("Sign out ends one session; forgetting my GitHub ends them all, deletes the tokens and takes the App's access away", async () => {
+  const first = await octoSignsIn();
+  const second = await octoSignsIn();
+  const out = await send("POST", "/api/sign-out", { cookie: first, body: {} });
+  assert.equal(out.status, 200);
+  assert.match(cookieNamed(out, "devcrew_session")!, /^devcrew_session=; .*Max-Age=0/);
+  assert.equal((await send("GET", "/api/me", { cookie: first })).status, 401, "this browser is signed out");
+  assert.equal((await send("GET", "/api/me", { cookie: second })).status, 200, "the other browser is not");
+  assert.notEqual(people.get(octo.id)!.access_token_sealed, null, "sign out keeps the tokens");
+
+  const owner = cookieNamed(await send("POST", "/api/sign-in", { body: { password } }), "devcrew_session")!.split(";")[0]!;
+  assert.equal((await send("POST", "/api/forget-github", { cookie: owner, body: {} })).status, 400, "the owner has no GitHub here to forget");
+
+  const third = await octoSignsIn();
+  const forgot = await send("POST", "/api/forget-github", { cookie: second, body: {} });
+  assert.equal(forgot.status, 200);
+  for (const session of [second, third]) assert.equal((await send("GET", "/api/me", { cookie: session })).status, 401, "every session of that person ended");
+  assert.equal(people.get(octo.id)!.access_token_sealed, null);
+  assert.equal(people.get(octo.id)!.needs_sign_in, true);
+  assert.ok(github.grantsRevoked.includes(octo.id), "the App's access was taken away at GitHub");
+  assert.equal((await send("GET", "/api/me", { cookie: owner })).status, 200, "the owner is still signed in");
+
+  // Signing in again later works as a first time.
+  assert.equal((await send("GET", "/api/me", { cookie: await octoSignsIn() })).status, 200);
+});
+
+test("Block ends a person's sessions, forgets their GitHub and refuses them until Unblock, and only the owner can", async () => {
+  const session = await octoSignsIn();
+  assert.equal((await send("POST", `/api/people/${octo.id}/block`, { cookie: session, body: {} })).status, 403, "a person cannot block");
+  const owner = cookieNamed(await send("POST", "/api/sign-in", { body: { password } }), "devcrew_session")!.split(";")[0]!;
+  const revokedBefore = github.grantsRevoked.length;
+
+  const blocked = await send("POST", `/api/people/${octo.id}/block`, { cookie: owner, body: {} });
+  assert.deepEqual(JSON.parse(blocked.text), { githubId: octo.id, blocked: true });
+  assert.equal((await send("GET", "/api/me", { cookie: session })).status, 401, "signed out at once");
+  assert.equal(people.get(octo.id)!.access_token_sealed, null);
+  assert.equal(github.grantsRevoked.length, revokedBefore + 1);
+  const refused = await start();
+  assert.equal(movesTo(await send("GET", signInOnGitHub(refused.authorize), { cookie: refused.stateCookie })), "/#signin=blocked");
+  assert.equal((await send("POST", "/api/people/424242/block", { cookie: owner, body: {} })).status, 404, "nobody by that id");
+
+  const unblocked = await send("POST", `/api/people/${octo.id}/unblock`, { cookie: owner, body: {} });
+  assert.deepEqual(JSON.parse(unblocked.text), { githubId: octo.id, blocked: false });
+  assert.equal((await send("GET", "/api/me", { cookie: await octoSignsIn() })).status, 200, "back in after Unblock");
 });
 
 test("no token, code or secret ever leaves in an answer, a URL GitHub saw, or the log", async () => {
