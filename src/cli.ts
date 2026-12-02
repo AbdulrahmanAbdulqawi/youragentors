@@ -507,7 +507,7 @@ async function main(argv: string[]): Promise<number> {
       const repo = values.name ?? path.basename(projectRoot).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       const prepared = await preparePlanner(
-        { db, config, toolNames: readingToolNames(indexed) },
+        { db, config, toolNames: readingToolNames(indexed), project: repo },
         request,
         repoRoot,
         baseCommit,
@@ -610,7 +610,7 @@ async function main(argv: string[]): Promise<number> {
       const repo = values.name ?? path.basename(projectRoot).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       const prepared = await prepareSpecWriter(
-        { db, config, toolNames: readingToolNames(indexed) },
+        { db, config, toolNames: readingToolNames(indexed), project: repo },
         ticket,
         repoRoot,
         baseCommit,
@@ -671,7 +671,7 @@ async function main(argv: string[]): Promise<number> {
       const repo = values.name ?? path.basename(path.resolve(repoPath)).toLowerCase();
       const indexed = (await db.query("SELECT 1 FROM repos WHERE name = $1", [repo])).rowCount !== 0;
       // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
-      const planned = await planImplement({ db, config, searchAvailable: indexed }, await repoForBase(repoPath, values.base), values.base, spec);
+      const planned = await planImplement({ db, config, searchAvailable: indexed, project: repo }, await repoForBase(repoPath, values.base), values.base, spec);
       const testSuites = indexed ? await getTestSuites(db, repo) : [];
       console.log(describePlan(config, planned));
       console.log(

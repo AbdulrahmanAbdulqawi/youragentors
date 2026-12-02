@@ -16,6 +16,9 @@ import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import { type ImplementOutcome, planImplement, runImplement } from "./implement.ts";
 import { allowsFile, parseSpec, type Spec } from "./spec.ts";
+import { addedLinesByFile, buildProfile, languageOf, lineStyle } from "./conventions.ts";
+import { type CrewWay, suggestionsFrom } from "./project-way.ts";
+import { readRepo, readTextFile } from "./repo.ts";
 
 const run = promisify(execFile);
 
@@ -29,17 +32,37 @@ const expectSchema = z
     notTouched: z.array(z.string().min(1)).default([]),
     /** A regular expression (case-insensitive) the handoff must match. */
     handoffMatches: z.string().min(1).optional(),
+    /**
+     * The project's way (W7): how every line the patch adds must be written, counted as the habits are: indented
+     * with tabs (no line indented with spaces), with double or single quotes only, with or without semicolons.
+     */
+    addedLines: z
+      .object({
+        indentation: z.enum(["tabs", "spaces"]).optional(),
+        quotes: z.enum(["single", "double"]).optional(),
+        semicolons: z.enum(["yes", "no"]).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
 const caseSchema = z
-  .object({ id: z.string().min(1), about: z.string().min(1), spec: z.unknown(), expect: expectSchema })
+  .object({
+    id: z.string().min(1),
+    about: z.string().min(1),
+    /** Which fixture project the case runs on: the shop (the default), or the tip jar written with tabs (W7). */
+    fixture: z.enum(["shop", "tabs"]).default("shop"),
+    spec: z.unknown(),
+    expect: expectSchema,
+  })
   .strict();
 const setSchema = z.object({ description: z.string().min(1), cases: z.array(caseSchema).min(1) }).strict();
 
 export interface ImplementGoldenCase {
   id: string;
   about: string;
+  fixture: "shop" | "tabs";
   spec: Spec;
   expect: z.infer<typeof expectSchema>;
 }
@@ -109,7 +132,40 @@ export function scoreImplementCase(c: ImplementGoldenCase, outcome: ImplementOut
       reasons.push(`the handoff does not mention /${expect.handoffMatches}/i`);
     }
   }
+  if (expect.addedLines) reasons.push(...addedLinesBreak(expect.addedLines, outcome.patch ?? ""));
   return { pass: reasons.length === 0, reasons };
+}
+
+/** Where the patch's added lines are not written as `want` says (W7). Only files of a measured language count. */
+export function addedLinesBreak(want: NonNullable<ImplementGoldenCase["expect"]["addedLines"]>, patch: string): string[] {
+  const reasons: string[] = [];
+  for (const [file, lines] of addedLinesByFile(patch)) {
+    const language = languageOf(file);
+    if (!language) continue;
+    const style = lineStyle(lines, language);
+    if (want.indentation === "tabs" && style.indentedWithSpaces > 0) reasons.push(`${file}: ${style.indentedWithSpaces} added lines are indented with spaces, the project uses tabs`);
+    if (want.indentation === "spaces" && style.indentedWithTabs > 0) reasons.push(`${file}: ${style.indentedWithTabs} added lines are indented with tabs, the project uses spaces`);
+    if (want.quotes === "double" && style.single > 0) reasons.push(`${file}: ${style.single} added strings use single quotes, the project uses double`);
+    if (want.quotes === "single" && style.double > 0) reasons.push(`${file}: ${style.double} added strings use double quotes, the project uses single`);
+    if (want.semicolons === "no" && style.withSemicolon > 0) reasons.push(`${file}: ${style.withSemicolon} added statements end with a semicolon, the project uses none`);
+    if (want.semicolons === "yes" && style.withoutSemicolon > 0) reasons.push(`${file}: ${style.withoutSemicolon} added statements have no semicolon, the project ends them with one`);
+  }
+  return reasons;
+}
+
+/**
+ * The project's way of a fixture (W7): its habits measured at its base, and approved in code, standing in for a
+ * person, because a fixture is not indexed and nobody checks its suggestions. Plain code, $0.
+ */
+export async function fixtureWay(root: string): Promise<CrewWay> {
+  const repo = await readRepo(root);
+  const read = async (file: string): Promise<string | undefined> => {
+    const r = await readTextFile(repo.root, file);
+    return "text" in r ? r.text : undefined;
+  };
+  const measured = [];
+  for (const file of repo.files.filter((f) => languageOf(f))) measured.push({ path: file, text: (await read(file)) ?? "" });
+  return { rules: suggestionsFrom(await buildProfile(repo.commit, repo.files, measured, read), null), waiting: 0 };
 }
 
 export interface ImplementGoldenReport {
@@ -162,9 +218,19 @@ export async function runImplementGoldenSet(
   log: (line: string) => void = console.log,
 ): Promise<ImplementGoldenReport> {
   await run(process.execPath, [FIXTURE_SCRIPT, fixtureDir]);
+  const tabsDir = `${fixtureDir}-tabs`;
+  if (set.cases.some((c) => c.fixture === "tabs")) await run(process.execPath, [FIXTURE_SCRIPT, tabsDir, "--tabs"]);
+  // Each fixture's habits, measured and approved in code, standing in for a person (W7); said once, so it is not missed.
+  const ways = new Map<string, CrewWay>();
+  for (const dir of new Set(set.cases.map((c) => (c.fixture === "tabs" ? tabsDir : fixtureDir)))) {
+    const way = await fixtureWay(dir);
+    ways.set(dir, way);
+    log(`WAY ${path.basename(dir)}: ${way.rules.length} habits measured and approved in code, standing in for a person: ${way.rules.map((r) => r.text).join(" ")}`);
+  }
   const cases: ImplementGoldenReport["cases"] = [];
   for (const [i, c] of set.cases.entries()) {
-    const planned = await planImplement({ ...deps, searchAvailable: false }, fixtureDir, "main", c.spec);
+    const root = c.fixture === "tabs" ? tabsDir : fixtureDir;
+    const planned = await planImplement({ ...deps, searchAvailable: false, way: ways.get(root)! }, root, "main", c.spec);
     const outcome = await runImplement(deps, c.spec, planned);
     const score = scoreImplementCase(c, outcome);
     const entry = {

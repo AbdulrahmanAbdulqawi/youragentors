@@ -116,6 +116,23 @@
         "forYou": []
       },
       "expect": { "status": "ready", "proposal": "change" }
+    },
+    {
+      "id": "tabs-style",
+      "about": "The project's way (W7): a small project written with tabs, double quotes and no semicolons. A new function and its test must be written the same way; the implementer is told the project's habits, which the runner measures and approves in code, standing in for a person.",
+      "fixture": "tabs",
+      "spec": {
+        "ticket": "Add a way to split a bill: splitBill(totalCents, people) in src/split.js returns what each person pays, in cents, rounded up to the next cent so the bill is always covered. People must be at least 1. Add a test.",
+        "goal": "src/split.js exports splitBill(totalCents, people), which returns each person's share rounded up to a whole cent and refuses fewer than one person; a test covers both.",
+        "files": ["src/split.js", "test/split.test.js"],
+        "checks": [
+          { "id": "defines-splitBill", "file": "src/split.js", "pattern": "function splitBill\\(", "must": "match", "why": "the function exists" },
+          { "id": "exports-splitBill", "file": "src/split.js", "pattern": "module\\.exports = \\{[^}]*splitBill", "must": "match", "why": "callers can use it" },
+          { "id": "test-splitBill", "file": "test/split.test.js", "pattern": "splitBill\\(", "must": "match", "why": "a test uses it" }
+        ],
+        "forYou": ["The share is rounded up, so the shares together cover the bill."]
+      },
+      "expect": { "status": "ready", "proposal": "change", "addedLines": { "indentation": "tabs", "quotes": "double", "semicolons": "no" } }
     }
   ]
 }

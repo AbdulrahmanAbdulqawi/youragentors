@@ -153,8 +153,96 @@ test("formatPrice shows two decimals", () => {
 `,
 };
 
+// The project's way (item W7): a second, small project written with tabs, double quotes and no semicolons, for the
+// tabs-style case: its patch passes only when its added lines are written the same way.
+//   node scripts/make-implement-fixtures.mjs <dir> --tabs
+const t = (...lines) => `${lines.join("\n")}\n`;
+const tabsFiles = {
+  "package.json": t("{", '\t"name": "tip-jar",', '\t"private": true,', '\t"scripts": { "test": "node --test" }', "}"),
+  "src/rounding.js": t(
+    "// Money is kept in cents.",
+    "function roundUp(cents, step) {",
+    "\tif (step <= 0) {",
+    '\t\tthrow new Error("The step must be positive")',
+    "\t}",
+    "\treturn Math.ceil(cents / step) * step",
+    "}",
+    "",
+    "function roundDown(cents, step) {",
+    "\tif (step <= 0) {",
+    '\t\tthrow new Error("The step must be positive")',
+    "\t}",
+    "\treturn Math.floor(cents / step) * step",
+    "}",
+    "",
+    "module.exports = { roundUp, roundDown }",
+  ),
+  "src/tip.js": t(
+    'const { roundUp } = require("./rounding")',
+    "",
+    "function tip(totalCents, percent) {",
+    "\tif (percent < 0) {",
+    '\t\tthrow new Error("A tip cannot be negative")',
+    "\t}",
+    "\tconst raw = (totalCents * percent) / 100",
+    "\treturn roundUp(raw, 5)",
+    "}",
+    "",
+    "module.exports = { tip }",
+  ),
+  "src/receipt.js": t(
+    'const { tip } = require("./tip")',
+    'const { formatCents } = require("./format")',
+    "",
+    "function receipt(totalCents, percent) {",
+    "\tconst extra = tip(totalCents, percent)",
+    "\tconst lines = [",
+    '\t\t`Total: ${formatCents(totalCents)}`,',
+    '\t\t`Tip: ${formatCents(extra)}`,',
+    '\t\t`To pay: ${formatCents(totalCents + extra)}`,',
+    "\t]",
+    '\treturn lines.join("\\n")',
+    "}",
+    "",
+    "module.exports = { receipt }",
+  ),
+  "src/format.js": t(
+    "function formatCents(cents) {",
+    "\tconst sign = cents < 0 ? \"-\" : \"\"",
+    "\tconst whole = Math.floor(Math.abs(cents) / 100)",
+    '\tconst rest = String(Math.abs(cents) % 100).padStart(2, "0")',
+    '\treturn `${sign}${whole}.${rest}`',
+    "}",
+    "",
+    "module.exports = { formatCents }",
+  ),
+  "test/tip.test.js": t(
+    'const assert = require("node:assert")',
+    'const { test } = require("node:test")',
+    'const { tip } = require("../src/tip")',
+    "",
+    'test("a tip is rounded up to 5 cents", () => {',
+    "\tassert.equal(tip(1999, 10), 200)",
+    "})",
+    "",
+    'test("a negative tip is refused", () => {',
+    "\tassert.throws(() => tip(1000, -1), /cannot be negative/)",
+    "})",
+  ),
+  "test/receipt.test.js": t(
+    'const assert = require("node:assert")',
+    'const { test } = require("node:test")',
+    'const { receipt } = require("../src/receipt")',
+    "",
+    'test("a receipt shows the total, the tip and what to pay", () => {',
+    '\tassert.equal(receipt(2000, 10), "Total: 20.00\\nTip: 2.00\\nTo pay: 22.00")',
+    "})",
+  ),
+};
+
+const chosen = process.argv[3] === "--tabs" ? tabsFiles : files;
 git("init", "-q", "-b", "main");
-for (const [file, text] of Object.entries(files)) write(file, text);
+for (const [file, text] of Object.entries(chosen)) write(file, text);
 git("add", "-A");
-git("commit", "-q", "-m", "Shop: the base for the implementer golden set");
-console.log(`FIXTURE_READY ${dir} (main, ${Object.keys(files).length} files)`);
+git("commit", "-q", "-m", chosen === files ? "Shop: the base for the implementer golden set" : "Tip jar: the tabs-style base for the implementer golden set");
+console.log(`FIXTURE_READY ${dir} (main, ${Object.keys(chosen).length} files)`);

@@ -1196,7 +1196,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     // Set when the fix first starts, so a cut-off fix carried on stops where the first meant to.
     const lastRound = typeof body.lastRound === "number" && Number.isInteger(body.lastRound) ? body.lastRound : offer.round + EXTRA_ROUNDS;
     // Planned on exactly what it was built on: the same copy and commit (for a stacked one, DevCrew's stack copy).
-    const planned = await planImplement({ db, config, searchAvailable: true }, view.repoRoot, view.baseCommit, offer.spec);
+    const planned = await planImplement({ db, config, searchAvailable: true, project: view.project }, view.repoRoot, view.baseCommit, offer.spec);
     const testSuites = await getTestSuites(db, view.project);
     const more = lastRound - offer.round;
     // A cut-off fix run carries on from its own steps when it saved any; else it starts from the finished run's.
@@ -2084,7 +2084,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const root = await readAt(projectRoot, base, who);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a ticket over the budget is refused with nothing spent.
-        const prepared = await prepareSpecWriter({ db, config, toolNames: readingToolNames(true) }, ticket, root, baseCommit);
+        const prepared = await prepareSpecWriter({ db, config, toolNames: readingToolNames(true), project: name }, ticket, root, baseCommit);
         return start(who, "spec", name, "The spec writer is reading the ticket and the project.", async (job) => {
           const tools = readingTools(
             root,
@@ -2111,7 +2111,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const root = await readAt(projectRoot, base, who);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a request over the budget is refused with nothing spent.
-        const prepared = await preparePlanner({ db, config, toolNames: readingToolNames(true) }, ask, root, baseCommit);
+        const prepared = await preparePlanner({ db, config, toolNames: readingToolNames(true), project: name }, ask, root, baseCommit);
         return start(who, "plan", name, "The planner is reading the request and the project.", async (job) => {
           const tools = readingTools(
             root,
@@ -2336,7 +2336,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     const spec = approvedSpec(body);
     const { name, root } = await project(text(body, "project"), who);
     const base = ref(body, "base");
-    const planned = await planImplement({ db, config, searchAvailable: true }, await readAt(root, base, who), base, spec);
+    const planned = await planImplement({ db, config, searchAvailable: true, project: name }, await readAt(root, base, who), base, spec);
     return { spec, name, planned };
   }
 

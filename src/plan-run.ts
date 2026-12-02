@@ -225,7 +225,7 @@ export async function runPlanSpecs(deps: PlanRunDeps, items: PlanItem[]): Promis
         base = stacked.commit;
         log(`STACK ${item.name}: on ${[...before.map((l) => `${l.spec} (its earlier proposal ${l.proposalId})`), ...chain.map((j) => items[j]!.name)].join(", ")}`);
       }
-      const planned = await planImplement({ ...own, searchAvailable: deps.index !== undefined }, repoPath, base, item.spec);
+      const planned = await planImplement({ ...own, searchAvailable: deps.index !== undefined, ...(deps.index ? { project: deps.index.repo } : {}) }, repoPath, base, item.spec);
       cost = allowanceUsd;
       const outcome = await runImplement({ ...own, checkpoint: deps.checkpointFor?.(item) }, item.spec, planned);
       cost = outcome.costUsd;
