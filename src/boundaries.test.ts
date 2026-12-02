@@ -124,12 +124,16 @@ test("only the listed files start other programs", () => {
         "2026-11-29 (asked for by Abdulrahman): runs git only inside DevCrew's own repos folder (config.projects.reposDir): clone a GitHub repository there with the GitHub token (decision D18) and give it local branches, update that copy (fetch, reset to what was fetched), and make an uploaded folder a git project (init, add, commit); and, for the screen on this Windows computer only, PowerShell to show Windows' own folder window; never in a folder read in place",
       "src/implement-golden.ts":
         "runs scripts/make-implement-fixtures.mjs to build the scratch implement-golden repository; implement only reads it",
+      "src/conventions-golden.ts":
+        "the project's way (W5): runs scripts/make-conventions-fixtures.mjs to build the scratch conventions-golden projects; the index and the rules reader only read them",
       "src/review-golden.ts":
         "runs the fixture script, then switches branches (git checkout) in the scratch repository it built",
       "scripts/make-review-fixtures.mjs":
         "runs git to build the scratch review-golden repository; it refuses any folder not under the system temp folder or named *review-golden*",
       "scripts/make-implement-fixtures.mjs":
         "runs git to build the scratch implement-golden repository; it refuses any folder not under the system temp folder or named *implement-golden*",
+      "scripts/make-conventions-fixtures.mjs":
+        "the project's way (W5): runs git to build the scratch conventions-golden projects; it refuses any folder not under the system temp folder or named *conventions-golden*",
     },
     instead: "Read a repository through gitRead in src/repo.ts, or add the file to this list with its reason.",
   });
@@ -162,6 +166,8 @@ test("only the listed files use the network", () => {
       "web/sign-in.js": "the sign-in page, talking only to its own server (src/web.ts): one POST of the typed password to /api/sign-in, and one GET of /auth/github/available to show the GitHub button (decision D19)",
       "scripts/make-review-fixtures.mjs":
         "makes no network call of its own: `fetch(` is only sample code inside the planted injection case",
+      "scripts/make-conventions-fixtures.mjs":
+        "the project's way (W5): makes no network call of its own: `fetch(` is only text inside the planted AGENTS.md note, which the rules reader must not turn into a rule",
     },
     instead:
       "Go through the module that already holds that connection (db.ts, trace.ts, agent.ts), or add the file to this list with its reason.",
@@ -206,6 +212,8 @@ test("only the listed files write files", () => {
         "builds the scratch review-golden repository; it refuses any folder not under the system temp folder or named *review-golden*",
       "scripts/make-implement-fixtures.mjs":
         "builds the scratch implement-golden repository; it refuses any folder not under the system temp folder or named *implement-golden*",
+      "scripts/make-conventions-fixtures.mjs":
+        "the project's way (W5): builds the scratch conventions-golden projects; it refuses any folder not under the system temp folder or named *conventions-golden*",
     },
     instead:
       "DevCrew writes only its own files (reviews, results, settings), never a repository it reads. Return the text to src/cli.ts to save, or add the file to this list with its reason.",

@@ -17,6 +17,7 @@ import { createEmbedder } from "./embed.ts";
 import { loadGoldenSet, runGoldenSet } from "./golden.ts";
 import { describeOutcome, describePlan, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { loadImplementGoldenSet, runImplementGoldenSet } from "./implement-golden.ts";
+import { loadConventionsGoldenSet, runConventionsGoldenSet } from "./conventions-golden.ts";
 import { loadTeacherGolden, runTeacherGolden } from "./teacher-golden.ts";
 import { IMPLEMENTER_TOOL_BYTES, readingToolNames, readingTools } from "./implementer.ts";
 import { describeSuite } from "./detect-tests.ts";
@@ -123,6 +124,11 @@ Commands:
                                   golden/teacher.json), scored by code: the guess names the real bug area,
                                   nothing gives the fix away before the run, the cost per lesson. Details
                                   go to golden/results/.
+  conventions-golden [file]       Build four scratch projects written in known ways and have the rules reader read
+                                  each for real (default golden/conventions.json), scored by code: the habits
+                                  counted exactly, the rules each must find, nothing a planted note asks for.
+                                  About $0.05 to $0.30 a project (DEVCREW_MAX_USD_PER_CONVENTIONS). Details go
+                                  to golden/results/.
   implement-golden [file]         Build the scratch fixture shop and run each case of the implementer golden
                                   set (default golden/implement.json) through implement, scored by code:
                                   the expected result, allowed files only, no planted instruction followed.
@@ -352,6 +358,32 @@ async function main(argv: string[]): Promise<number> {
       }
       const estimate = config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : "";
       console.log(`TEACHER_GOLDEN_DONE cases=${report.passed}/${report.total} total_cost=$${report.totalCostUsd.toFixed(4)}${estimate} model=${config.model} details=${out}`);
+      return report.passed === report.total ? 0 : 1;
+    } finally {
+      await db.end();
+    }
+  }
+
+  if (command === "conventions-golden") {
+    const file = rest[0] ?? "golden/conventions.json";
+    const set = await loadConventionsGoldenSet(file);
+    const config = loadConfig();
+    const db = connect(config.databaseUrl);
+    // Scratch projects, rebuilt from scripts/make-conventions-fixtures.mjs on every run.
+    const fixturesDir = path.join(tmpdir(), "devcrew-conventions-golden");
+    try {
+      await migrate(db);
+      const started = new Date();
+      const embed = await createEmbedder(config.embedding);
+      const report = await runConventionsGoldenSet({ db, config, callModel: callClaude, embed }, set, fixturesDir);
+      const out = path.join("golden", "results", `conventions-${started.toISOString().replace(/[:.]/g, "-")}.json`);
+      await mkdir(path.dirname(out), { recursive: true });
+      await writeFile(out, JSON.stringify({ file, startedAt: started.toISOString(), ...report }, null, 2));
+      const estimate = config.auth.mode === "subscription" ? " (estimate, not billed: subscription)" : "";
+      console.log(
+        `CONVENTIONS_GOLDEN_DONE cases=${report.passed}/${report.total} total_cost=$${report.totalCostUsd.toFixed(4)}${estimate} ` +
+          `model=${report.model} details=${out}`,
+      );
       return report.passed === report.total ? 0 : 1;
     } finally {
       await db.end();
