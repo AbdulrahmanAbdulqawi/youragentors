@@ -50,6 +50,8 @@ const schema = z.object({
   DEVCREW_MAX_USD_PER_LESSON: usd("DEVCREW_MAX_USD_PER_LESSON", 1),
   // Mentor v2, decision N-D3: what one lesson on the learner's own project may spend, its plan, run and teacher together.
   DEVCREW_MAX_USD_PER_PROJECT_LESSON: usd("DEVCREW_MAX_USD_PER_PROJECT_LESSON", 5),
+  // The project's way (W3): what one reading of a project's structure and design rules may spend.
+  DEVCREW_MAX_USD_PER_CONVENTIONS: usd("DEVCREW_MAX_USD_PER_CONVENTIONS", 0.3),
   DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
     .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
     .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
@@ -109,6 +111,9 @@ const schema = z.object({
   // online screen (DEVCREW_WEB_PUBLIC_URL set), which has Docker only when its compose file gives it its own
   // (docker-compose.coolify.yml, the docker service) and says so here.
   DEVCREW_TEST_BOXES: z.enum(["on", "off"], { error: 'DEVCREW_TEST_BOXES must be "on" or "off"' }).optional(),
+  // The project's way (2026-12-02): whether the rules reader runs after Add and Refresh. Unset: on, except on the
+  // online screen, where it waits until people can see and approve its rules there (W9).
+  DEVCREW_CONVENTIONS_READER: z.enum(["on", "off"], { error: 'DEVCREW_CONVENTIONS_READER must be "on" or "off"' }).optional(),
   // v5 (decision D14): the most one test box build may take (downloading its packages included).
   DEVCREW_BOX_BUILD_TIMEOUT_S: z.coerce
     .number({ error: "DEVCREW_BOX_BUILD_TIMEOUT_S must be a number" })
@@ -183,6 +188,8 @@ export interface Config {
     readonly maxUsdPerLesson: number;
     /** What one lesson on the learner's own project may spend: its plan, implement run and teacher together (N-D3). */
     readonly maxUsdPerProjectLesson: number;
+    /** The project's way (W3): what one reading of a project's rules may spend. */
+    readonly maxUsdPerConventions: number;
     /** What one person who signed in with GitHub may spend in a calendar month (decision D19). */
     readonly maxUsdPerPersonMonth: number;
   };
@@ -218,6 +225,8 @@ export interface Config {
     readonly models: { readonly correctness: string; readonly security: string; readonly tests: string };
   };
   /** Limits on each run of a target's tests in the sandbox (v3). */
+  /** The project's way: whether the rules reader runs after Add, Refresh and index (DEVCREW_CONVENTIONS_READER). */
+  readonly conventions: { readonly reader: boolean };
   readonly sandbox: {
     readonly timeoutS: number;
     readonly cpus: number;
@@ -316,6 +325,9 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     if (e.DEVCREW_MAX_USD_PER_PROJECT_LESSON > e.DEVCREW_MAX_USD_PER_MONTH) {
       problems.push("DEVCREW_MAX_USD_PER_PROJECT_LESSON cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
     }
+    if (e.DEVCREW_MAX_USD_PER_CONVENTIONS > e.DEVCREW_MAX_USD_PER_MONTH) {
+      problems.push("DEVCREW_MAX_USD_PER_CONVENTIONS cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
+    }
     // DEVCREW_MAX_USD_PER_IMPLEMENT is not checked against the month: an implement
     // run's allowance is already the smaller of the two (allowanceForRun), and the
     // Settings page, which cannot change this cap, would otherwise refuse a monthly
@@ -356,6 +368,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerPlan: e.DEVCREW_MAX_USD_PER_PLAN,
       maxUsdPerLesson: e.DEVCREW_MAX_USD_PER_LESSON,
       maxUsdPerProjectLesson: e.DEVCREW_MAX_USD_PER_PROJECT_LESSON,
+      maxUsdPerConventions: e.DEVCREW_MAX_USD_PER_CONVENTIONS,
       maxUsdPerPersonMonth: e.DEVCREW_MAX_USD_PER_PERSON_MONTH,
     }),
     databaseUrl: e.DATABASE_URL,
@@ -375,6 +388,9 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
         security: e.DEVCREW_REVIEW_MODEL_SECURITY ?? e.DEVCREW_MODEL,
         tests: e.DEVCREW_REVIEW_MODEL_TESTS ?? e.DEVCREW_MODEL,
       }),
+    }),
+    conventions: Object.freeze({
+      reader: (e.DEVCREW_CONVENTIONS_READER ?? (e.DEVCREW_WEB_PUBLIC_URL === undefined ? "on" : "off")) === "on",
     }),
     sandbox: Object.freeze({
       timeoutS: e.DEVCREW_SANDBOX_TIMEOUT_S,
@@ -557,6 +573,15 @@ export const ADJUSTABLE = [
     min: 0.5,
     max: 20,
     read: (c: Config) => c.budget.maxUsdPerProjectLesson,
+  },
+  {
+    key: "DEVCREW_MAX_USD_PER_CONVENTIONS",
+    label: "Limit per reading of a project's way",
+    help: "The most one reading of how a project writes code may cost: its structure and design, after Add or Refresh. A Refresh that finds nothing new reads nothing and costs nothing.",
+    unit: "usd",
+    min: 0.05,
+    max: 5,
+    read: (c: Config) => c.budget.maxUsdPerConventions,
   },
   {
     key: "DEVCREW_REVIEW_MIN_CONFIDENCE",

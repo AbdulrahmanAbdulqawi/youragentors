@@ -138,6 +138,8 @@ services:
       # Test boxes, in the docker service above, reached with its client
       # certificate. The docker command line reads these three itself.
       DEVCREW_TEST_BOXES: "on"
+      # The project's way: the rules reader stays off here until people can approve its rules on the screen (W9).
+      DEVCREW_CONVENTIONS_READER: ${DEVCREW_CONVENTIONS_READER:-off}
       DOCKER_HOST: tcp://docker:2376
       DOCKER_TLS_VERIFY: "1"
       DOCKER_CERT_PATH: /certs/client

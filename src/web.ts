@@ -50,6 +50,7 @@ import { DiffError, readChange, resolveCommit } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
 import { describeSuite, type FoundSuite } from "./detect-tests.ts";
 import { indexRepo, type IndexResult } from "./indexer.ts";
+import { readConventions, type ReadingOutcome } from "./conventions-reader.ts";
 import { buildBoxes, currentRecipes, isBuilding, suiteKey } from "./test-boxes.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
@@ -151,6 +152,8 @@ export interface WebDeps {
   lessonWritePlan?: (args: WritePlanArgs) => Promise<WrittenPlan>;
   /** How the Ask page answers a question; the real Librarian (src/ask.ts) unless a test gives a fake. */
   ask?: typeof ask;
+  /** The rules reader after an index (the project's way, W4); a fake in tests. */
+  readConventions?: typeof readConventions;
   /** The plain version of an answer (src/plain-answer.ts); injected in tests. */
   plain?: typeof plainAnswer;
   /** Opens the folder window on this computer; Windows' own unless a test gives a fake. */
@@ -489,6 +492,16 @@ const SECURITY_HEADERS = {
 };
 
 /** The request handler, and the jobs it runs. One job at a time: they share the budget and the CPU. */
+/**
+ * The project's way (W4): the rules reader's outcome as the last sentence of an index job, in words the screen has
+ * the Arabic for (web/i18n.js). How many rules wait for the person; that nothing new was read; or why none were.
+ */
+export function readingSentence(outcome: ReadingOutcome): string {
+  if (outcome.status === "read") return ` Rules suggested for you to check: ${outcome.reading.rules.length}.`;
+  if (outcome.status === "kept") return " No new rules to read: nothing they depend on changed.";
+  return ` Rules not read: ${outcome.why}`;
+}
+
 /**
  * After a scan (decision D14), the test boxes of the suites it found: built in the background (the only step with the
  * internet on), and the Projects page shows how each one is doing. Where test boxes are off (DEVCREW_TEST_BOXES: the
@@ -836,6 +849,19 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     const meter = meters.get(job.id);
     if (m && meter) meter.count = { done: Number(m[1]), total: Number(m[2]), unit: "pieces" };
   };
+
+  /**
+   * The project's way (W4): every index job on this screen indexes, then has the rules reader read how the project
+   * writes code, with the money of whoever's project it is (D19: a person's own limits, through money.callModelFor).
+   * A reading that cannot run (no key, a cap, a person over their limit) is said in the job's last line and never
+   * fails the job: the index is already stored by then.
+   */
+  async function indexAndRead(job: Job, who: Who, root: string, name: string): Promise<{ result: IndexResult; reading: string }> {
+    const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
+    job.message = "Reading how the project writes code.";
+    const outcome = await (deps.readConventions ?? readConventions)({ db, config, callModel: money.callModelFor(ownerKey(who)) }, name);
+    return { result, reading: readingSentence(outcome) };
+  }
 
   /**
    * Decision D14: after a scan, the test boxes of the suites it found (boxesAfterScan), only where this screen has test
@@ -1442,8 +1468,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         }
         await claim(name, who);
         return start(who, "refresh", name, "Reading the project for the first time. This can take several minutes.", async (job) => {
-          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
-          job.message = `The project is ready.${await boxesInBackground(name, root, result)}`;
+          const { result, reading } = await indexAndRead(job, who, root, name);
+          job.message = `The project is ready.${await boxesInBackground(name, root, result)}${reading}`;
         });
       },
     },
@@ -1526,8 +1552,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             job.message = "Bringing in new commits from GitHub.";
             await (deps.updateCopy ?? updateCopy)({ reposDir: config.projects.reposDir, root, token: gh?.token });
           }
-          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
-          job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.${await boxesInBackground(name, root, result)}`;
+          const { result, reading } = await indexAndRead(job, who, root, name);
+          job.message = `Up to date: ${result.filesIndexed} files re-read, ${result.filesUnchanged} unchanged.${await boxesInBackground(name, root, result)}${reading}`;
         });
       },
     },
@@ -1600,8 +1626,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         return start(who, "refresh", name, `Copying ${owner}/${repo} from GitHub.`, async (job) => {
           const root = await (deps.copyFromGitHub ?? copyFromGitHub)({ reposDir: config.projects.reposDir, owner, repo, name, ...(branch ? { branch } : {}), token: gh.token });
           job.message = "Reading the project for the first time. This can take several minutes.";
-          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
-          job.message = `The project is ready.${await boxesInBackground(name, root, result)}`;
+          const { result, reading } = await indexAndRead(job, who, root, name);
+          job.message = `The project is ready.${await boxesInBackground(name, root, result)}${reading}`;
         });
       },
     },
@@ -1640,8 +1666,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         return start(who, "refresh", name, "Saving the uploaded folder.", async (job) => {
           const root = await finishUpload(config.projects.reposDir, match[1]!, name);
           job.message = "Reading the project. This can take several minutes.";
-          const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
-          job.message = `The project is ready.${await boxesInBackground(name, root, result)}`;
+          const { result, reading } = await indexAndRead(job, who, root, name);
+          job.message = `The project is ready.${await boxesInBackground(name, root, result)}${reading}`;
         });
       },
     },

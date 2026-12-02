@@ -1891,7 +1891,7 @@ async function historyView() {
   // This month on one receipt: what was spent against the monthly limit, split by kind of run. With a project chosen,
   // only that project's runs, measured against the same limit, with the month's whole total beside it.
   const now = new Date();
-  const TONE = { reviews: "ready", changes: "pr", questions: "questions", "plans and specs": "plans", "DevCrew's own tests": "not-ready" };
+  const TONE = { reviews: "ready", changes: "pr", questions: "questions", "plans and specs": "plans", "reading projects": "plans", "DevCrew's own tests": "not-ready" };
   // A person (decision D19): their own month, against their own limit; the charts by kind are the owner's.
   if (spend.person) return personHistory(spend, reviews, now);
   const parts = spend.byKind.filter((k) => k.usd > 0);

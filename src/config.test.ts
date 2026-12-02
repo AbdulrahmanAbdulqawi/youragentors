@@ -21,7 +21,7 @@ const key = "sk-ant-test-0000000000001234";
 test("applies defaults when only the API key is set", () => {
   const config = parseConfig({ ANTHROPIC_API_KEY: key });
   assert.equal(config.model, "claude-opus-5-5");
-  assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20, maxUsdPerReview: 2, maxUsdPerImplement: 3, maxUsdPerPlan: 8, maxUsdPerLesson: 1, maxUsdPerProjectLesson: 5, maxUsdPerPersonMonth: 5 });
+  assert.deepEqual(config.budget, { maxUsdPerRun: 0.5, maxUsdPerMonth: 20, maxUsdPerReview: 2, maxUsdPerImplement: 3, maxUsdPerPlan: 8, maxUsdPerLesson: 1, maxUsdPerProjectLesson: 5, maxUsdPerConventions: 0.3, maxUsdPerPersonMonth: 5 });
   assert.equal(config.databaseUrl, "postgres://devcrew:devcrew@localhost:5434/devcrew");
   assert.equal(config.langfuse, undefined);
   assert.deepEqual(config.retrieval, { topK: 10, minSimilarity: 0.8, maxSearches: 3 });
@@ -447,4 +447,14 @@ test("the config is frozen", () => {
   assert.throws(() => {
     (config.budget as { maxUsdPerRun: number }).maxUsdPerRun = 999;
   }, TypeError);
+});
+
+test("the rules reader is on unless set off, except on the online screen, where it waits for the approve page (the project's way)", () => {
+  const online = { DEVCREW_WEB_PUBLIC_URL: "https://devcrew.example.com", DEVCREW_WEB_PASSWORD: "correct horse battery" };
+  assert.equal(parseConfig({}).conventions.reader, true);
+  assert.equal(parseConfig({ DEVCREW_CONVENTIONS_READER: "off" }).conventions.reader, false);
+  assert.equal(parseConfig(online).conventions.reader, false);
+  assert.equal(parseConfig({ ...online, DEVCREW_CONVENTIONS_READER: "on" }).conventions.reader, true);
+  assert.equal(parseConfig({ ...online, DEVCREW_CONVENTIONS_READER: "" }).conventions.reader, false, "empty is unset");
+  assert.throws(() => parseConfig({ DEVCREW_CONVENTIONS_READER: "yes" }), /DEVCREW_CONVENTIONS_READER must be "on" or "off"/);
 });
