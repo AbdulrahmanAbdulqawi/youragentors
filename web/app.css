@@ -894,6 +894,8 @@ details:not([open]) > .chapter-head .chapter-title { font-weight: 500; color: va
 .fail-name { overflow-wrap: anywhere; min-width: 0; font-family: var(--mono); font-size: 12px; }
 .fail > summary .tag { flex: none; }
 .fail-msg { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
+/* A failed plan's page: what the planner wrote, above "Go back". */
+.wrote { margin-bottom: 16px; }
 
 /* ---------------------------------------------------------------- icons and the bot (web/icons.js) */
 /* Fewer words, shown instead (asked for by Abdulrahman, 2026-11-22). How things move: every icon stamps in once when

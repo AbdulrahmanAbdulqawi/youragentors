@@ -13,13 +13,13 @@
 import { randomBytes } from "node:crypto";
 import { type OnActivity, reportingTools, toldLine } from "./activity.ts";
 import { type CallModel, ModelError, type ModelTool } from "./agent.ts";
-import { allowanceForRun, planByTurn, spentThisMonth, type TurnPlan } from "./budget.ts";
+import { allowanceForRun, BudgetError, planByTurn, spentThisMonth, type TurnPlan } from "./budget.ts";
 import { type Config, requireCredentials } from "./config.ts";
 import { type Db, logRun } from "./db.ts";
 import { fileList, IMPLEMENTER_TOOL_BYTES } from "./implementer.ts";
 import { maxTokens, type Price, priceFor, utf8Bytes } from "./pricing.ts";
-import { extractJson } from "./reviewer.ts";
-import { checkDraftSpec, finishNote, joinNotes, SPEC_FIELDS, SPEC_RULES, type SpecDraft } from "./spec-writer.ts";
+import { extractJson, JsonReplyError } from "./reviewer.ts";
+import { checkDraftSpec, finishNote, joinNotes, replyForLog, SPEC_FIELDS, SPEC_RULES, type SpecDraft } from "./spec-writer.ts";
 import { crewWay, wayForPrompt, wayText } from "./project-way.ts";
 
 /** The most specs one plan may hold. */
@@ -100,6 +100,11 @@ export interface PreparedPlanner {
   prompt: { system: string; user: string };
   plan: PlannerPlan;
   boundary: string;
+  /**
+   * The same call planned again within `allowanceUsd`, for a second try after a reply that could not be read: the
+   * same prompt, its tool calls fitted to the money left. Throws BudgetError when not even its first turn fits.
+   */
+  again: (allowanceUsd: number) => { prompt: { system: string; user: string }; plan: PlannerPlan };
 }
 
 /** Builds the prompt and plans the call under the per-run cap. Throws BudgetError before any model call when it does not fit. */
@@ -115,12 +120,15 @@ export async function preparePlanner(
   const files = await fileList(repoRoot, baseCommit);
   const boundary = randomBytes(6).toString("hex");
   const sized = plannerPrompt(request, files, boundary, { names: deps.toolNames, maxCalls: PLANNER_TOOL_CALLS }, way);
-  const plan = planPlanner({
-    allowanceUsd,
-    price: priceFor(deps.config.model).price,
-    promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user),
-  });
-  return { prompt: plannerPrompt(request, files, boundary, { names: deps.toolNames, maxCalls: plan.toolCalls }, way), plan, boundary };
+  const planFor = (allowance: number) => {
+    const plan = planPlanner({
+      allowanceUsd: allowance,
+      price: priceFor(deps.config.model).price,
+      promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user),
+    });
+    return { prompt: plannerPrompt(request, files, boundary, { names: deps.toolNames, maxCalls: plan.toolCalls }, way), plan };
+  };
+  return { ...planFor(allowanceUsd), boundary, again: planFor };
 }
 
 export interface PlannedSpec extends Omit<SpecDraft, "notes"> {
@@ -150,7 +158,7 @@ export function parsePlan(reply: string, request: string, devcrewNote = ""): Pla
   try {
     json = extractJson(reply, "specs");
   } catch (error) {
-    throw new Error(`The planner's reply is not the JSON object asked for (${(error as Error).message}). Nothing was written.`);
+    throw new Error(`The planner's reply is not the JSON object asked for (${(error as Error).message}). Nothing was written.`, { cause: error });
   }
   const { specs, notes } = (json ?? {}) as { specs?: unknown; notes?: unknown };
   if (!Array.isArray(specs) || specs.length === 0) throw new Error('The planner\'s reply has no "specs" list. Nothing was written.');
@@ -231,9 +239,43 @@ export interface PlannerDeps {
 }
 
 /**
- * Drafts a plan and logs the run (kind `implement-plan`). Throws when the
- * call fails or the plan is refused; the run is logged either way, with what
- * it cost, and nothing is written.
+ * How many times the planner is asked for one plan: a reply whose JSON cannot be read is asked for once more, as
+ * the spec writer's is (2026-12-02: on the online screen two plans in a row stopped on an unreadable reply, $0.24
+ * each); a reply that reads but is not a valid plan is the model's answer, and is not asked again.
+ */
+export const PLANNER_TRIES = 2;
+
+/** How much of an unreadable reply the failed job's page shows: its start, and the text around where it broke. */
+const SHOWN_REPLY_START = 2000;
+
+/**
+ * A plan whose reply could not be read on any try. It carries what the planner wrote (its start, and the text where
+ * its JSON broke when that is further on), so the person can see it on the job's page without opening the database.
+ */
+export class PlanReplyUnreadable extends Error {
+  readonly reply: string;
+  constructor(message: string, reply: string, cause: unknown) {
+    super(message, { cause });
+    this.name = "PlanReplyUnreadable";
+    this.reply = reply;
+  }
+}
+
+/** What the job's page shows of a reply that could not be read: the start, and around the break if it is further on. */
+function shownReply(reply: string, error: unknown): string {
+  const kept = replyForLog(reply, error);
+  const start = reply.slice(0, SHOWN_REPLY_START);
+  return kept.aroundBreak && (kept.brokenAt ?? 0) > SHOWN_REPLY_START ? `${start}\n…\n${kept.aroundBreak}` : start;
+}
+
+/** Whether a plan failed because its reply's JSON could not be read: the one failure worth asking for again. */
+const unreadable = (error: unknown): boolean => error instanceof Error && error.cause instanceof JsonReplyError;
+
+/**
+ * Drafts a plan and logs each try as a run (kind `implement-plan`). A reply whose JSON cannot be read is asked for
+ * once more, planned within what is left of the first try's money (`prepared.again`); with too little left, it is
+ * not. Throws when the call fails or no try gives a valid plan (PlanReplyUnreadable when no reply could be read);
+ * every try is logged with what it cost, and nothing is written. The usage returned counts every try.
  */
 export async function writePlanDraft(
   deps: PlannerDeps,
@@ -242,68 +284,88 @@ export async function writePlanDraft(
   where: { repoRoot: string; base: string; baseCommit: string; project?: string },
 ): Promise<PlanDraft & { usage: { inputTokens: number; outputTokens: number; costUsd: number }; toolCalls: string[] }> {
   const { db, config } = deps;
-  const started = Date.now();
-  const toolCalls: string[] = [];
-  const tools = reportingTools(
-    deps.tools.map((tool) => ({
-      ...tool,
-      run: async (args: Record<string, unknown>) => {
-        toolCalls.push(`${tool.name}(${JSON.stringify(args)})`);
-        return tool.run(args);
-      },
-    })),
-    deps.onActivity,
-  );
+  const allToolCalls: string[] = [];
+  const spent = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   let toldShown = false;
-  const onProgress = (progress: { spentUsd: number; told?: "budget" | "tool limit" }) => {
-    deps.onSpent?.(progress.spentUsd);
-    if (progress.told && !toldShown) {
-      toldShown = true;
-      deps.onActivity?.(toldLine("planner", progress.told));
-    }
-  };
-  const log = (ok: boolean, usage: { inputTokens: number; outputTokens: number; costUsd: number }, detail: Record<string, unknown>) =>
-    logRun(db, {
-      kind: "implement-plan",
-      // The project, so spending can be counted per project.
-      repo: where.project,
-      durationMs: Date.now() - started,
-      ...usage,
-      ok,
-      detail: { ...where, model: config.model, auth: config.auth.mode, plan: prepared.plan, toolCalls, ...detail },
-    });
+  let attempt = { prompt: prepared.prompt, plan: prepared.plan };
 
-  let response;
-  try {
-    response = await deps.callModel({
-      credentials: requireCredentials(config),
-      model: config.model,
-      ...prepared.prompt,
-      maxUsd: prepared.plan.allowanceUsd,
-      maxOutputTokens: PLANNER_OUTPUT_TOKENS,
-      tools:
-        prepared.plan.toolCalls > 0 && tools.length > 0
-          ? { maxCalls: prepared.plan.toolCalls, list: tools, resultBytes: IMPLEMENTER_TOOL_BYTES }
-          : undefined,
-      onProgress,
-    });
-  } catch (error) {
-    const costUsd = error instanceof ModelError ? error.costUsd : 0;
-    await log(false, { inputTokens: 0, outputTokens: 0, costUsd }, { error: (error as Error).message });
-    throw error;
-  }
-  const usage = { inputTokens: response.inputTokens, outputTokens: response.outputTokens, costUsd: response.costUsd };
-  try {
-    const draft = parsePlan(response.text, request, finishNote(response.finishedEarly, "planner"));
-    await log(true, usage, {
-      specs: draft.specs.map((p) => ({ number: p.number, after: p.after, spec: p.spec, removed: p.removed })),
-      shared: draft.shared,
-      notes: draft.notes,
-      modelsUsed: response.modelsUsed,
-    });
-    return { ...draft, usage, toolCalls };
-  } catch (error) {
-    await log(false, usage, { error: (error as Error).message, reply: response.text.slice(0, 4000) });
-    throw error;
+  for (let tryNumber = 1; ; tryNumber++) {
+    const started = Date.now();
+    const toolCalls: string[] = [];
+    const tools = reportingTools(
+      deps.tools.map((tool) => ({
+        ...tool,
+        run: async (args: Record<string, unknown>) => {
+          const call = `${tool.name}(${JSON.stringify(args)})`;
+          toolCalls.push(call);
+          allToolCalls.push(call);
+          return tool.run(args);
+        },
+      })),
+      deps.onActivity,
+    );
+    const spentBefore = spent.costUsd;
+    const onProgress = (progress: { spentUsd: number; told?: "budget" | "tool limit" }) => {
+      deps.onSpent?.(spentBefore + progress.spentUsd);
+      if (progress.told && !toldShown) {
+        toldShown = true;
+        deps.onActivity?.(toldLine("planner", progress.told));
+      }
+    };
+    const plan = attempt.plan;
+    const log = (ok: boolean, usage: { inputTokens: number; outputTokens: number; costUsd: number }, detail: Record<string, unknown>) =>
+      logRun(db, {
+        kind: "implement-plan",
+        // The project, so spending can be counted per project.
+        repo: where.project,
+        durationMs: Date.now() - started,
+        ...usage,
+        ok,
+        detail: { ...where, model: config.model, auth: config.auth.mode, plan, try: tryNumber, toolCalls, ...detail },
+      });
+
+    let response;
+    try {
+      response = await deps.callModel({
+        credentials: requireCredentials(config),
+        model: config.model,
+        ...attempt.prompt,
+        maxUsd: plan.allowanceUsd,
+        maxOutputTokens: PLANNER_OUTPUT_TOKENS,
+        tools: plan.toolCalls > 0 && tools.length > 0 ? { maxCalls: plan.toolCalls, list: tools, resultBytes: IMPLEMENTER_TOOL_BYTES } : undefined,
+        onProgress,
+      });
+    } catch (error) {
+      const costUsd = error instanceof ModelError ? error.costUsd : 0;
+      await log(false, { inputTokens: 0, outputTokens: 0, costUsd }, { error: (error as Error).message });
+      throw error;
+    }
+    const usage = { inputTokens: response.inputTokens, outputTokens: response.outputTokens, costUsd: response.costUsd };
+    spent.inputTokens += usage.inputTokens;
+    spent.outputTokens += usage.outputTokens;
+    spent.costUsd += usage.costUsd;
+    try {
+      const draft = parsePlan(response.text, request, finishNote(response.finishedEarly, "planner"));
+      await log(true, usage, {
+        specs: draft.specs.map((p) => ({ number: p.number, after: p.after, spec: p.spec, removed: p.removed })),
+        shared: draft.shared,
+        notes: draft.notes,
+        modelsUsed: response.modelsUsed,
+      });
+      return { ...draft, usage: { ...spent }, toolCalls: allToolCalls };
+    } catch (error) {
+      await log(false, usage, { error: (error as Error).message, ...replyForLog(response.text, error) });
+      if (!unreadable(error)) throw error;
+      const message = (error as Error).message;
+      if (tryNumber >= PLANNER_TRIES) throw new PlanReplyUnreadable(message, shownReply(response.text, error), error);
+      // Asked for once more, within what is left of the money this plan was planned with: never more.
+      try {
+        attempt = prepared.again(prepared.plan.allowanceUsd - spent.costUsd);
+      } catch (budget) {
+        if (!(budget instanceof BudgetError)) throw budget;
+        throw new PlanReplyUnreadable(`${message} It was not asked again: ${budget.message}`, shownReply(response.text, error), error);
+      }
+      deps.onActivity?.({ text: "The planner's reply could not be read: asking it once more." });
+    }
   }
 }
