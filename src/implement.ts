@@ -174,6 +174,8 @@ export async function planImplement(
     toolNames: readingToolNames(deps.searchAvailable),
     repoFiles: await fileList(repoRoot, baseCommit),
     way: way.text,
+    // The Settings page's ceiling (2026-12-02); money still decides how many calls are made.
+    maxToolCalls: config.limits.toolCalls.implementer,
   });
   return {
     repoRoot,

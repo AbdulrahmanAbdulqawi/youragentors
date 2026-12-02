@@ -19,6 +19,14 @@ const usd = (name: string, fallback: number) =>
     .positive(`${name} must be greater than 0`)
     .default(fallback);
 
+/** A whole number of at least 1: a count of tool calls or projects, or a size in MB. */
+const count = (name: string, fallback: number) =>
+  z.coerce
+    .number({ error: `${name} must be a whole number` })
+    .int(`${name} must be a whole number`)
+    .positive(`${name} must be at least 1`)
+    .default(fallback);
+
 const optional = z
   .string()
   .trim()
@@ -145,6 +153,13 @@ const schema = z.object({
   // D19: what one person who signed in with GitHub may spend in a month. Everyone but the owner together stays under
   // half of DEVCREW_MAX_USD_PER_MONTH (src/budget.ts).
   DEVCREW_MAX_USD_PER_PERSON_MONTH: usd("DEVCREW_MAX_USD_PER_PERSON_MONTH", 5),
+  // D19: how many projects one person who signed in with GitHub may have, and how big a repository they may copy.
+  DEVCREW_PERSON_MAX_PROJECTS: count("DEVCREW_PERSON_MAX_PROJECTS", 3),
+  DEVCREW_PERSON_MAX_REPO_MB: count("DEVCREW_PERSON_MAX_REPO_MB", 300),
+  // The most tool calls one agent may make in one run (decision D12: money decides how many are made, up to these).
+  DEVCREW_TOOL_CALLS_IMPLEMENTER: count("DEVCREW_TOOL_CALLS_IMPLEMENTER", 100),
+  DEVCREW_TOOL_CALLS_PLANNER: count("DEVCREW_TOOL_CALLS_PLANNER", 40),
+  DEVCREW_TOOL_CALLS_SPEC_WRITER: count("DEVCREW_TOOL_CALLS_SPEC_WRITER", 30),
   LANGFUSE_HOST: optional,
   LANGFUSE_PUBLIC_KEY: optional,
   LANGFUSE_SECRET_KEY: optional,
@@ -192,6 +207,13 @@ export interface Config {
     readonly maxUsdPerConventions: number;
     /** What one person who signed in with GitHub may spend in a calendar month (decision D19). */
     readonly maxUsdPerPersonMonth: number;
+  };
+  /** Limits that are not money: changeable on the Settings page like the budget (2026-12-02). */
+  readonly limits: {
+    /** The most tool calls one agent may make in one run; money decides how many are made, up to these (D12). */
+    readonly toolCalls: { readonly implementer: number; readonly planner: number; readonly specWriter: number };
+    /** What one person who signed in with GitHub may have (D19): projects, and the size of a repository they copy. */
+    readonly person: { readonly maxProjects: number; readonly maxRepoMb: number };
   };
   readonly databaseUrl: string;
   readonly embedding: {
@@ -371,6 +393,14 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerConventions: e.DEVCREW_MAX_USD_PER_CONVENTIONS,
       maxUsdPerPersonMonth: e.DEVCREW_MAX_USD_PER_PERSON_MONTH,
     }),
+    limits: Object.freeze({
+      toolCalls: Object.freeze({
+        implementer: e.DEVCREW_TOOL_CALLS_IMPLEMENTER,
+        planner: e.DEVCREW_TOOL_CALLS_PLANNER,
+        specWriter: e.DEVCREW_TOOL_CALLS_SPEC_WRITER,
+      }),
+      person: Object.freeze({ maxProjects: e.DEVCREW_PERSON_MAX_PROJECTS, maxRepoMb: e.DEVCREW_PERSON_MAX_REPO_MB }),
+    }),
     databaseUrl: e.DATABASE_URL,
     embedding: Object.freeze({
       model: e.DEVCREW_EMBEDDING_MODEL,
@@ -503,25 +533,33 @@ export function loadConfig(envFile = ".env"): Config {
 
 /**
  * Reads .env again, for a process that keeps running (the screen) after the
- * file changed. Like loadConfig, the environment DevCrew started with wins.
+ * file changed. Like loadConfig, the environment DevCrew started with wins over
+ * .env, and the limits changed on the Settings page (`overrides`, kept in the
+ * database: src/setting-overrides.ts) win over both. Throws ConfigError when
+ * the result is not valid, so a limit is never silently left out.
  */
-export function reloadConfig(envFile = ".env"): Config {
+export function reloadConfig(envFile = ".env", overrides: Readonly<Record<string, string>> = {}): Config {
   const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
-  return parseConfig({ ...fromFile, ...startupEnv });
+  return parseConfig({ ...fromFile, ...startupEnv, ...overrides });
 }
 
 // ---- Limits a person may change from the screen ------------------------------
 
 /**
- * The limits the screen can change: spending limits and the review threshold.
- * Keys and tokens are in KEYS below; the model, the database, the API
- * addresses and everything else are edited in .env by hand. The ranges guard
- * against typing mistakes (5000 for 50); the schema above still decides what
- * is valid.
+ * The limits the Settings page can change: spending limits, the review
+ * threshold, how many tool calls each agent may make, and what one person may
+ * have. Keys and tokens are in KEYS below; the model, the database, the API
+ * addresses and everything else are set in .env or the environment. A change
+ * made on the page is kept in the database and wins over .env and the
+ * environment (Coolify's settings included), so the owner can change every
+ * limit on the online screen too (asked for by Abdulrahman, 2026-12-02). The
+ * ranges guard against typing mistakes (5000 for 50); the schema above still
+ * decides what is valid.
  */
 export const ADJUSTABLE = [
   {
     key: "DEVCREW_MAX_USD_PER_MONTH",
+    group: "money",
     label: "Monthly limit",
     help: "DevCrew stops starting reviews and questions once this month's spending reaches it.",
     unit: "usd",
@@ -531,6 +569,7 @@ export const ADJUSTABLE = [
   },
   {
     key: "DEVCREW_MAX_USD_PER_REVIEW",
+    group: "money",
     label: "Limit per review",
     help: "The most one review may cost, its three reviewers together. A change too big for it is refused before anything is spent.",
     unit: "usd",
@@ -540,6 +579,7 @@ export const ADJUSTABLE = [
   },
   {
     key: "DEVCREW_MAX_USD_PER_IMPLEMENT",
+    group: "money",
     label: "Limit per change",
     help: "The most one implement run may cost: half for the implementer, the rest for the review and any fix rounds. A big feature across many files needs more.",
     unit: "usd",
@@ -549,6 +589,7 @@ export const ADJUSTABLE = [
   },
   {
     key: "DEVCREW_MAX_USD_PER_PLAN",
+    group: "money",
     label: "Limit per plan",
     help: "The most one plan run may cost, all its specs together. Each spec still stops at the limit per change; a spec that does not fit in what is left is skipped.",
     unit: "usd",
@@ -558,6 +599,7 @@ export const ADJUSTABLE = [
   },
   {
     key: "DEVCREW_MAX_USD_PER_RUN",
+    group: "money",
     label: "Limit per question",
     help: "The most one question to the Librarian (ask), one spec draft or one plan may cost. Planning a big feature reads more of the project, so it needs more than a question.",
     unit: "usd",
@@ -566,7 +608,18 @@ export const ADJUSTABLE = [
     read: (c: Config) => c.budget.maxUsdPerRun,
   },
   {
+    key: "DEVCREW_MAX_USD_PER_LESSON",
+    group: "money",
+    label: "Limit per practice lesson",
+    help: "The most one lesson on the practice restaurant may cost: the crew's fix and the teacher together.",
+    unit: "usd",
+    min: 0.25,
+    max: 10,
+    read: (c: Config) => c.budget.maxUsdPerLesson,
+  },
+  {
     key: "DEVCREW_MAX_USD_PER_PROJECT_LESSON",
+    group: "money",
     label: "Limit per lesson on your project",
     help: "The most one lesson on one of your own projects may cost: the crew's plan, the fix and its review, and the teacher together. Real projects have bigger files than the practice restaurant, so their reviews need more room.",
     unit: "usd",
@@ -576,6 +629,7 @@ export const ADJUSTABLE = [
   },
   {
     key: "DEVCREW_MAX_USD_PER_CONVENTIONS",
+    group: "money",
     label: "Limit per reading of a project's way",
     help: "The most one reading of how a project writes code may cost: its structure and design, after Add or Refresh. A Refresh that finds nothing new reads nothing and costs nothing.",
     unit: "usd",
@@ -585,6 +639,7 @@ export const ADJUSTABLE = [
   },
   {
     key: "DEVCREW_REVIEW_MIN_CONFIDENCE",
+    group: "money",
     label: "Leave out findings below",
     help: "Findings a reviewer is less sure of than this are shown separately, as \"the reviewer was not sure\". Lower shows more, higher shows less.",
     unit: "fraction",
@@ -592,45 +647,169 @@ export const ADJUSTABLE = [
     max: 1,
     read: (c: Config) => c.review.minConfidence,
   },
+  {
+    key: "DEVCREW_TOOL_CALLS_IMPLEMENTER",
+    group: "steps",
+    label: "Steps for the implementer",
+    help: "The most tool calls (reading, searching and editing files) the implementer may make in one round. The money still decides how many it really makes: a big change across many files needs more of both.",
+    unit: "count",
+    min: 10,
+    max: 300,
+    read: (c: Config) => c.limits.toolCalls.implementer,
+  },
+  {
+    key: "DEVCREW_TOOL_CALLS_PLANNER",
+    group: "steps",
+    label: "Steps for the planner",
+    help: "The most tool calls the planner may make while it reads the project to split a request into specs.",
+    unit: "count",
+    min: 5,
+    max: 150,
+    read: (c: Config) => c.limits.toolCalls.planner,
+  },
+  {
+    key: "DEVCREW_TOOL_CALLS_SPEC_WRITER",
+    group: "steps",
+    label: "Steps for the spec writer",
+    help: "The most tool calls the spec writer may make while it reads the project to draft one spec.",
+    unit: "count",
+    min: 5,
+    max: 150,
+    read: (c: Config) => c.limits.toolCalls.specWriter,
+  },
+  {
+    key: "DEVCREW_MAX_USD_PER_PERSON_MONTH",
+    group: "people",
+    label: "A person's monthly limit",
+    help: "What one person who signed in with GitHub may spend in a month. Everyone but you together stays under half of the monthly limit.",
+    unit: "usd",
+    min: 0.5,
+    max: 100,
+    read: (c: Config) => c.budget.maxUsdPerPersonMonth,
+  },
+  {
+    key: "DEVCREW_PERSON_MAX_PROJECTS",
+    group: "people",
+    label: "Projects per person",
+    help: "How many projects one person who signed in with GitHub may have on the screen at once.",
+    unit: "count",
+    min: 1,
+    max: 50,
+    read: (c: Config) => c.limits.person.maxProjects,
+  },
+  {
+    key: "DEVCREW_PERSON_MAX_REPO_MB",
+    group: "people",
+    label: "Largest repository a person may copy",
+    help: "The biggest GitHub repository, in MB as GitHub counts it, that one person who signed in with GitHub may copy here.",
+    unit: "mb",
+    min: 10,
+    max: 5000,
+    read: (c: Config) => c.limits.person.maxRepoMb,
+  },
 ] as const;
 
 export type AdjustableKey = (typeof ADJUSTABLE)[number]["key"];
 
 export interface SettingView {
   key: AdjustableKey;
+  group: "money" | "steps" | "people";
   label: string;
   help: string;
-  unit: "usd" | "fraction";
+  unit: "usd" | "fraction" | "count" | "mb";
   min: number;
   max: number;
   value: number;
   default: number;
-  /** "environment": set outside .env (shell, Docker), so it cannot be changed here. */
-  source: "default" | "file" | "environment";
+  /**
+   * Where the value comes from: "page", changed on the Settings page (it wins over the others); "environment", set
+   * outside DevCrew (Coolify, Docker or the shell); "file", .env; "default".
+   */
+  source: "page" | "environment" | "file" | "default";
+  /** For a value changed on the page: what it would be without that change, and where that would come from. */
+  without?: { value: number; source: "environment" | "file" | "default" };
 }
 
 /** The adjustable settings as they stand, with their defaults and where each value comes from. */
-export function adjustableSettings(envFile = ".env", started: Record<string, string | undefined> = startupEnv): SettingView[] {
+export function adjustableSettings(
+  envFile = ".env",
+  started: Record<string, string | undefined> = startupEnv,
+  overrides: Readonly<Record<string, string>> = {},
+): SettingView[] {
   const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
-  const current = parseConfig({ ...fromFile, ...started });
+  const current = parseConfig({ ...fromFile, ...started, ...overrides });
+  const beneath = parseConfig({ ...fromFile, ...started });
   const defaults = parseConfig({});
-  return ADJUSTABLE.map((s) => ({
-    key: s.key,
-    label: s.label,
-    help: s.help,
-    unit: s.unit,
-    min: s.min,
-    max: s.max,
-    value: s.read(current),
-    default: s.read(defaults),
-    source: started[s.key]?.trim() ? "environment" : fromFile[s.key]?.trim() ? "file" : "default",
-  }));
+  return ADJUSTABLE.map((s) => {
+    const below = started[s.key]?.trim() ? "environment" : fromFile[s.key]?.trim() ? "file" : "default";
+    const onPage = overrides[s.key] !== undefined;
+    return {
+      key: s.key,
+      group: s.group,
+      label: s.label,
+      help: s.help,
+      unit: s.unit,
+      min: s.min,
+      max: s.max,
+      value: s.read(current),
+      default: s.read(defaults),
+      source: onPage ? "page" : below,
+      ...(onPage ? { without: { value: s.read(beneath), source: below } } : {}),
+    };
+  });
 }
 
 /**
- * The text of a .env file with some adjustable values set, or removed (null)
- * so their defaults apply. Every other line, comment and line ending is kept.
- * Pure.
+ * The page's changes as they will be after `changes`: a number sets a limit, null takes the page's change away
+ * (so .env, the environment or the default applies again). Refuses, changing nothing, a key that is not adjustable,
+ * a value out of its range or not whole where it must be, or a result the config would reject (a per-review limit
+ * above the monthly one). Pure apart from reading .env; the caller keeps the result (src/setting-overrides.ts).
+ */
+export function changedOverrides(
+  envFile: string,
+  current: Readonly<Record<string, string>>,
+  changes: Record<string, unknown>,
+  started: Record<string, string | undefined> = startupEnv,
+): Record<string, string> {
+  const problems: string[] = [];
+  const next: Record<string, string> = { ...current };
+  for (const [key, raw] of Object.entries(changes)) {
+    const setting = ADJUSTABLE.find((s) => s.key === key);
+    if (!setting) {
+      problems.push(`${key} cannot be changed from the screen`);
+      continue;
+    }
+    if (raw === null) {
+      delete next[setting.key];
+      continue;
+    }
+    const value = typeof raw === "number" ? raw : Number.NaN;
+    if (!Number.isFinite(value) || value < setting.min || value > setting.max) {
+      problems.push(`${setting.label} must be between ${setting.min} and ${setting.max}`);
+      continue;
+    }
+    const whole = setting.unit === "count" || setting.unit === "mb";
+    if (whole && !Number.isInteger(value)) {
+      problems.push(`${setting.label} must be a whole number`);
+      continue;
+    }
+    next[setting.key] = String(whole ? value : Math.round(value * 100) / 100);
+  }
+  if (problems.length > 0) throw new ConfigError(problems);
+  // The whole configuration, as the screen will read it, must still be valid.
+  reloadConfigFor(envFile, next, started);
+  return next;
+}
+
+/** reloadConfig with a given start environment, for changedOverrides' check. */
+function reloadConfigFor(envFile: string, overrides: Readonly<Record<string, string>>, started: Record<string, string | undefined>): Config {
+  const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
+  return parseConfig({ ...fromFile, ...started, ...overrides });
+}
+
+/**
+ * The text of a .env file with some values set, or removed (null). Every other
+ * line, comment and line ending is kept. Pure.
  */
 export function editEnvText(text: string, changes: Partial<Record<string, number | string | null>>): string {
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
@@ -653,45 +832,6 @@ export function editEnvText(text: string, changes: Partial<Record<string, number
     }
   }
   return lines.join(newline);
-}
-
-/**
- * Changes adjustable settings in the .env file. Refuses, without writing, a
- * key that is not adjustable, a value out of its range, a value set outside
- * .env, or a result the config would reject (a per-review limit above the
- * monthly one). Never logs or returns the file, which holds secrets.
- */
-export function updateSettings(
-  envFile: string,
-  changes: Record<string, unknown>,
-  started: Record<string, string | undefined> = startupEnv,
-): SettingView[] {
-  const problems: string[] = [];
-  const clean: Partial<Record<AdjustableKey, number | null>> = {};
-  for (const [key, raw] of Object.entries(changes)) {
-    const setting = ADJUSTABLE.find((s) => s.key === key);
-    if (!setting) {
-      problems.push(`${key} cannot be changed from the screen`);
-      continue;
-    }
-    if (started[key]?.trim()) {
-      problems.push(`${setting.label} is set outside .env (in the shell or Docker), so it cannot be changed here`);
-      continue;
-    }
-    if (raw === null) {
-      clean[setting.key] = null;
-      continue;
-    }
-    const value = typeof raw === "number" ? raw : Number.NaN;
-    if (!Number.isFinite(value) || value < setting.min || value > setting.max) {
-      problems.push(`${setting.label} must be between ${setting.min} and ${setting.max}`);
-      continue;
-    }
-    clean[setting.key] = Math.round(value * 100) / 100;
-  }
-  if (problems.length > 0) throw new ConfigError(problems);
-  writeEnvChanges(envFile, clean, started);
-  return adjustableSettings(envFile, started);
 }
 
 /**

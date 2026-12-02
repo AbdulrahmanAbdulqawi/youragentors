@@ -177,6 +177,16 @@ export async function migrate(db: Db): Promise<void> {
     INSERT INTO project_owners (name, owner) SELECT name, 'owner' FROM repos ON CONFLICT (name) DO NOTHING;
     INSERT INTO project_owners (name, owner) SELECT DISTINCT repo, 'owner' FROM runs WHERE repo IS NOT NULL ON CONFLICT (name) DO NOTHING;
 
+    -- Limits the owner changed on the Settings page (2026-12-02, src/setting-overrides.ts): they win over .env and the
+    -- environment (Coolify's settings included), so every limit can be changed on the online screen. Taking a row
+    -- away lets .env, the environment or the default apply again.
+    CREATE TABLE IF NOT EXISTS setting_overrides (
+      key    text PRIMARY KEY CHECK (key ~ '^DEVCREW_[A-Z_]+$'),
+      value  text NOT NULL,
+      set_by text NOT NULL,
+      set_at timestamptz NOT NULL DEFAULT now()
+    );
+
     -- What each model call made for a person who signed in with GitHub cost (decision D19, G6, src/person-money.ts):
     -- their own monthly cap and the people's share of the screen's month are counted from it. The run log still has
     -- every call too, so the screen's monthly cap counts everyone.

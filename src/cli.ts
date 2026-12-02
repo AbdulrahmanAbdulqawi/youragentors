@@ -9,8 +9,9 @@ import { parseArgs } from "node:util";
 import { callClaude, ModelError } from "./agent.ts";
 import { ask, BudgetError } from "./ask.ts";
 import { spentThisMonth } from "./budget.ts";
-import { ConfigError, loadConfig, redactConfig } from "./config.ts";
+import { type Config, ConfigError, loadConfig, redactConfig, reloadConfig } from "./config.ts";
 import { connect, logRun, migrate } from "./db.ts";
+import { loadOverrides } from "./setting-overrides.ts";
 import { decisionReport, loadDecisions, renderDecisionReport } from "./decisions.ts";
 import { DiffError, readChange, resolveCommit, resolveRepo } from "./diff.ts";
 import { createEmbedder } from "./embed.ts";
@@ -42,6 +43,23 @@ import { serve } from "./web.ts";
 import { createGitHubReader, GitHubError } from "./github.ts";
 import { PrBranchError, repoForBase } from "./pr-branch.ts";
 import { PrFixError, preparePrFix } from "./pr-fix.ts";
+
+
+/**
+ * The settings with the limits changed on the screen's Settings page on top (kept in the database since 2026-12-02),
+ * so a command keeps to the same limits as the screen. Throws when they cannot be read: a limit lowered on the page
+ * must never be missed.
+ */
+async function loadSettings(): Promise<Config> {
+  const base = loadConfig();
+  const db = connect(base.databaseUrl);
+  try {
+    const overrides = await loadOverrides(db);
+    return Object.keys(overrides).length > 0 ? reloadConfig(".env", overrides) : base;
+  } finally {
+    await db.end();
+  }
+}
 
 const usage = `Usage: npm run devcrew -- <command>
 
@@ -211,7 +229,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === "review-golden") {
     const file = rest[0] ?? "golden/review.json";
     const golden = await loadReviewGoldenFile(file);
-    const config = loadConfig();
+    const config = await loadSettings();
     const db = connect(config.databaseUrl);
     // A scratch repository, rebuilt from scripts/make-review-fixtures.mjs on every run.
     const fixtureDir = path.join(tmpdir(), "devcrew-review-golden");
@@ -266,7 +284,7 @@ async function main(argv: string[]): Promise<number> {
     }
     // A bad pull request URL is refused now, before the review is paid for.
     if (values.post) parsePullRequestUrl(values.post);
-    const config = loadConfig();
+    const config = await loadSettings();
     // Reading the change needs neither the database nor a model.
     const change = await readChange(repoPath, values.base, values.head);
     if (change.files.length === 0) {
@@ -344,7 +362,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === "teacher-golden") {
     const file = rest[0] ?? "golden/teacher.json";
     const set = await loadTeacherGolden(file);
-    const config = loadConfig();
+    const config = await loadSettings();
     const db = connect(config.databaseUrl);
     try {
       await migrate(db);
@@ -368,7 +386,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === "conventions-golden") {
     const file = rest[0] ?? "golden/conventions.json";
     const set = await loadConventionsGoldenSet(file);
-    const config = loadConfig();
+    const config = await loadSettings();
     const db = connect(config.databaseUrl);
     // Scratch projects, rebuilt from scripts/make-conventions-fixtures.mjs on every run.
     const fixturesDir = path.join(tmpdir(), "devcrew-conventions-golden");
@@ -394,7 +412,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === "implement-golden") {
     const file = rest[0] ?? "golden/implement.json";
     const set = await loadImplementGoldenSet(file);
-    const config = loadConfig();
+    const config = await loadSettings();
     const db = connect(config.databaseUrl);
     // A scratch repository, rebuilt from scripts/make-implement-fixtures.mjs on every run.
     const fixtureDir = path.join(tmpdir(), "devcrew-implement-golden");
@@ -423,7 +441,7 @@ async function main(argv: string[]): Promise<number> {
       throw new UsageError("implement-plan-run needs a repository path, --base <ref> and --plan <folder>");
     }
     const { run, notRun } = await readPlanFolder(values.plan);
-    const config = loadConfig();
+    const config = await loadSettings();
     console.log(
       `Plan ${path.resolve(values.plan)} on ${repoPath} at ${values.base}: ${run.length} approved spec${run.length === 1 ? "" : "s"} to run, ` +
         `${PLAN_CONCURRENCY} at a time, up to $${config.budget.maxUsdPerPlan.toFixed(2)} in all (DEVCREW_MAX_USD_PER_PLAN), ` +
@@ -497,7 +515,7 @@ async function main(argv: string[]): Promise<number> {
     if (await stat(values.out).then(() => true, () => false)) {
       throw new UsageError(`${values.out} already exists; choose another --out folder. implement-plan never writes into an existing one.`);
     }
-    const config = loadConfig();
+    const config = await loadSettings();
     const projectRoot = await resolveRepo(repoPath);
     // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
     const repoRoot = await repoForBase(projectRoot, values.base);
@@ -600,7 +618,7 @@ async function main(argv: string[]): Promise<number> {
     if (await stat(values.out).then(() => true, () => false)) {
       throw new UsageError(`${values.out} already exists; choose another --out file. implement-spec never overwrites a spec.`);
     }
-    const config = loadConfig();
+    const config = await loadSettings();
     const projectRoot = await resolveRepo(repoPath);
     // A devcrew/* base is read from DevCrew's own copy of that pull request's branch (item 4.3).
     const repoRoot = await repoForBase(projectRoot, values.base);
@@ -665,7 +683,7 @@ async function main(argv: string[]): Promise<number> {
     }
     // A bad spec is refused before anything else, with every problem listed.
     const spec = await loadSpec(values.spec);
-    const config = loadConfig();
+    const config = await loadSettings();
     const db = connect(config.databaseUrl);
     try {
       await migrate(db);
@@ -806,7 +824,7 @@ async function main(argv: string[]): Promise<number> {
   }
 
   if (command === "index" || command === "search" || command === "ask" || command === "golden") {
-    const config = loadConfig();
+    const config = await loadSettings();
     const db = connect(config.databaseUrl);
     try {
       await migrate(db);

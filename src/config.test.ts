@@ -11,9 +11,10 @@ import {
   keySettings,
   parseConfig,
   redactConfig,
+  reloadConfig,
   requireCredentials,
   updateKey,
-  updateSettings,
+  changedOverrides,
 } from "./config.ts";
 
 const key = "sk-ant-test-0000000000001234";
@@ -317,57 +318,60 @@ test("editing .env sets, replaces and removes only the named keys", () => {
   assert.equal(editEnvText("DEVCREW_MAX_USD_PER_MONTHLY=1\n", { DEVCREW_MAX_USD_PER_MONTH: null }), "DEVCREW_MAX_USD_PER_MONTHLY=1\n");
 });
 
-test("settings are saved to .env only when valid, and a reset brings back the default", () => {
+test("a limit changed on the page wins over .env and the environment, only when the whole configuration stays valid", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "devcrew-settings-"));
   const file = path.join(dir, ".env");
   try {
     writeFileSync(file, "ANTHROPIC_API_KEY=sk-secret\nDEVCREW_MAX_USD_PER_MONTH=50\n");
-    const started = {};
-    const month = (views: ReturnType<typeof adjustableSettings>) => views.find((s) => s.key === "DEVCREW_MAX_USD_PER_MONTH")!;
+    const env = readFileSync(file, "utf8");
+    // As on Coolify: every money limit set in the environment, from outside DevCrew.
+    const started = { DEVCREW_MAX_USD_PER_IMPLEMENT: "3.00", DEVCREW_MAX_USD_PER_REVIEW: "2.00" };
+    const view = (views: ReturnType<typeof adjustableSettings>, key: string) => views.find((s) => s.key === key)!;
+    const before = adjustableSettings(file, started);
+    assert.deepEqual([view(before, "DEVCREW_MAX_USD_PER_MONTH").value, view(before, "DEVCREW_MAX_USD_PER_MONTH").source], [50, "file"]);
+    assert.deepEqual([view(before, "DEVCREW_MAX_USD_PER_IMPLEMENT").value, view(before, "DEVCREW_MAX_USD_PER_IMPLEMENT").source], [3, "environment"]);
 
+    // The environment's $3 per change is overridden from the page: nothing in .env changes.
+    const raised = changedOverrides(file, {}, { DEVCREW_MAX_USD_PER_IMPLEMENT: 6, DEVCREW_MAX_USD_PER_MONTH: 120 }, started);
+    assert.deepEqual(raised, { DEVCREW_MAX_USD_PER_IMPLEMENT: "6", DEVCREW_MAX_USD_PER_MONTH: "120" });
+    assert.equal(readFileSync(file, "utf8"), env, ".env is never written for a limit");
+    const after = adjustableSettings(file, started, raised);
+    assert.deepEqual(view(after, "DEVCREW_MAX_USD_PER_IMPLEMENT"), { ...view(before, "DEVCREW_MAX_USD_PER_IMPLEMENT"), value: 6, source: "page", without: { value: 3, source: "environment" } });
+    assert.deepEqual(view(after, "DEVCREW_MAX_USD_PER_MONTH").without, { value: 50, source: "file" });
+    assert.equal(reloadConfig(file, raised).budget.maxUsdPerImplement, 6, "the screen's config uses it");
+
+    // Refused, changing nothing: out of range, not a number, not adjustable, or a combination the config rejects.
+    assert.throws(() => changedOverrides(file, raised, { DEVCREW_MAX_USD_PER_MONTH: 5000 }, started), /between 1 and 500/);
+    assert.throws(() => changedOverrides(file, raised, { DEVCREW_MAX_USD_PER_MONTH: "80" }, started), /between 1 and 500/);
+    assert.throws(() => changedOverrides(file, raised, { ANTHROPIC_API_KEY: 1 }, started), /cannot be changed from the screen/);
+    assert.throws(() => changedOverrides(file, raised, { DEVCREW_MAX_USD_PER_MONTH: 1.5 }, started), /DEVCREW_MAX_USD_PER_REVIEW cannot be larger/, "the environment's $2 review is above it");
+    assert.throws(() => changedOverrides(file, raised, { DEVCREW_TOOL_CALLS_IMPLEMENTER: 150.5 }, started), /whole number/);
+    assert.throws(() => changedOverrides(file, raised, { DEVCREW_PERSON_MAX_PROJECTS: 0 }, started), /between 1 and 50/);
+
+    // Steps and people: on the page with their defaults, and changed like the money.
+    const steps = changedOverrides(file, raised, { DEVCREW_TOOL_CALLS_IMPLEMENTER: 150, DEVCREW_TOOL_CALLS_PLANNER: 60, DEVCREW_TOOL_CALLS_SPEC_WRITER: 45, DEVCREW_PERSON_MAX_PROJECTS: 5, DEVCREW_PERSON_MAX_REPO_MB: 800, DEVCREW_MAX_USD_PER_PERSON_MONTH: 8, DEVCREW_MAX_USD_PER_LESSON: 2 }, started);
+    const limits = reloadConfig(file, steps);
+    assert.deepEqual(limits.limits, { toolCalls: { implementer: 150, planner: 60, specWriter: 45 }, person: { maxProjects: 5, maxRepoMb: 800 } });
+    assert.deepEqual([limits.budget.maxUsdPerPersonMonth, limits.budget.maxUsdPerLesson], [8, 2]);
     assert.deepEqual(
-      [month(adjustableSettings(file, started)).value, month(adjustableSettings(file, started)).default, month(adjustableSettings(file, started)).source],
-      [50, 20, "file"],
+      adjustableSettings(file, started).filter((s) => s.group !== "money").map((s) => [s.key, s.default, s.unit]),
+      [
+        ["DEVCREW_TOOL_CALLS_IMPLEMENTER", 100, "count"],
+        ["DEVCREW_TOOL_CALLS_PLANNER", 40, "count"],
+        ["DEVCREW_TOOL_CALLS_SPEC_WRITER", 30, "count"],
+        ["DEVCREW_MAX_USD_PER_PERSON_MONTH", 5, "usd"],
+        ["DEVCREW_PERSON_MAX_PROJECTS", 3, "count"],
+        ["DEVCREW_PERSON_MAX_REPO_MB", 300, "mb"],
+      ],
     );
-    const raised = updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 120, DEVCREW_MAX_USD_PER_REVIEW: 4 }, started);
-    assert.equal(month(raised).value, 120);
-    assert.match(readFileSync(file, "utf8"), /^ANTHROPIC_API_KEY=sk-secret\nDEVCREW_MAX_USD_PER_MONTH=120\nDEVCREW_MAX_USD_PER_REVIEW=4\n$/);
 
-    const before = readFileSync(file, "utf8");
-    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 5000 }, started), /between 1 and 500/);
-    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: "80" }, started), /between 1 and 500/);
-    assert.throws(() => updateSettings(file, { ANTHROPIC_API_KEY: 1 }, started), /cannot be changed from the screen/);
-    // Valid alone, but a review limit above the monthly one is not.
-    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 3 }, started), /DEVCREW_MAX_USD_PER_REVIEW cannot be larger/);
-    assert.equal(readFileSync(file, "utf8"), before, "a refused change writes nothing");
-
-    // The per-change (implement) limit is on the screen too, so a big feature's budget is not hidden in .env.
-    const perChange = (views: ReturnType<typeof adjustableSettings>) => views.find((s) => s.key === "DEVCREW_MAX_USD_PER_IMPLEMENT")!;
-    assert.deepEqual([perChange(adjustableSettings(file, started)).value, perChange(adjustableSettings(file, started)).default], [3, 3]);
-    assert.equal(perChange(updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: 6 }, started)).value, 6);
-    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: 300 }, started), /between 0.5 and 30/);
-    updateSettings(file, { DEVCREW_MAX_USD_PER_IMPLEMENT: null }, started);
-
-    // The limit for a lesson on your own project (Mentor v2, N5) is on the screen beside the others.
-    const projectLesson = (views: ReturnType<typeof adjustableSettings>) => views.find((s) => s.key === "DEVCREW_MAX_USD_PER_PROJECT_LESSON")!;
-    assert.deepEqual([projectLesson(adjustableSettings(file, started)).value, projectLesson(adjustableSettings(file, started)).default], [5, 5]);
-    assert.equal(projectLesson(updateSettings(file, { DEVCREW_MAX_USD_PER_PROJECT_LESSON: 4 }, started)).value, 4);
-    assert.match(readFileSync(file, "utf8"), /^DEVCREW_MAX_USD_PER_PROJECT_LESSON=4$/m);
-    const kept = readFileSync(file, "utf8");
-    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_PROJECT_LESSON: 25 }, started), /between 0.5 and 20/);
-    // Valid alone, but above the monthly limit it is refused, and nothing is written.
-    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 3.5 }, started), /DEVCREW_MAX_USD_PER_PROJECT_LESSON cannot be larger/);
-    assert.equal(readFileSync(file, "utf8"), kept);
-    updateSettings(file, { DEVCREW_MAX_USD_PER_PROJECT_LESSON: null }, started);
-
-    const reset = updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: null, DEVCREW_MAX_USD_PER_REVIEW: null }, started);
-    assert.deepEqual([month(reset).value, month(reset).source], [20, "default"]);
-    assert.equal(readFileSync(file, "utf8"), "ANTHROPIC_API_KEY=sk-secret\n");
-
-    // A value from the shell wins over .env and is locked.
-    const fromShell = { DEVCREW_MAX_USD_PER_MONTH: "40" };
-    assert.deepEqual([month(adjustableSettings(file, fromShell)).value, month(adjustableSettings(file, fromShell)).source], [40, "environment"]);
-    assert.throws(() => updateSettings(file, { DEVCREW_MAX_USD_PER_MONTH: 60 }, fromShell), /set outside .env/);
+    // Taking the page's change away lets the environment or .env apply again.
+    const reset = changedOverrides(file, steps, { DEVCREW_MAX_USD_PER_IMPLEMENT: null, DEVCREW_MAX_USD_PER_MONTH: null }, started);
+    assert.ok(!("DEVCREW_MAX_USD_PER_IMPLEMENT" in reset) && !("DEVCREW_MAX_USD_PER_MONTH" in reset));
+    const back = adjustableSettings(file, started, reset);
+    assert.deepEqual([view(back, "DEVCREW_MAX_USD_PER_IMPLEMENT").value, view(back, "DEVCREW_MAX_USD_PER_IMPLEMENT").source], [3, "environment"]);
+    assert.deepEqual([view(back, "DEVCREW_MAX_USD_PER_MONTH").value, view(back, "DEVCREW_MAX_USD_PER_MONTH").source], [50, "file"]);
+    assert.equal(view(back, "DEVCREW_MAX_USD_PER_MONTH").without, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

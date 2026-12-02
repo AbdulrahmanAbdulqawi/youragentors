@@ -81,13 +81,13 @@ Reply with the JSON object only.`;
   return { system, user };
 }
 
-/** The planner's plan: its tool calls are limited by money, up to PLANNER_TOOL_CALLS (decision D12). */
+/** The planner's plan: its tool calls are limited by money, up to a ceiling (decision D12): PLANNER_TOOL_CALLS by default, the Settings page's when changed. */
 export type PlannerPlan = TurnPlan;
 
 /** Plans the call turn by turn (planByTurn); throws BudgetError, before any call, when not even its first turn fits. */
-export function planPlanner(shape: { allowanceUsd: number; price: Price; promptBytes: number }): PlannerPlan {
+export function planPlanner(shape: { allowanceUsd: number; price: Price; promptBytes: number; ceiling?: number }): PlannerPlan {
   return planByTurn(
-    { ...shape, outputLimit: PLANNER_OUTPUT_TOKENS, answerBytes: IMPLEMENTER_TOOL_BYTES, ceiling: PLANNER_TOOL_CALLS },
+    { ...shape, outputLimit: PLANNER_OUTPUT_TOKENS, answerBytes: IMPLEMENTER_TOOL_BYTES, ceiling: shape.ceiling ?? PLANNER_TOOL_CALLS },
     (firstTurnUsd) =>
       `This request cannot be planned within $${shape.allowanceUsd.toFixed(2)}: its prompt is ` +
       `${shape.promptBytes.toLocaleString("en-US")} bytes (up to ${maxTokens(shape.promptBytes).toLocaleString("en-US")} tokens), ` +
@@ -119,12 +119,14 @@ export async function preparePlanner(
   const allowanceUsd = allowanceForRun(deps.config.budget, await spentThisMonth(deps.db));
   const files = await fileList(repoRoot, baseCommit);
   const boundary = randomBytes(6).toString("hex");
-  const sized = plannerPrompt(request, files, boundary, { names: deps.toolNames, maxCalls: PLANNER_TOOL_CALLS }, way);
+  const ceiling = deps.config.limits.toolCalls.planner;
+  const sized = plannerPrompt(request, files, boundary, { names: deps.toolNames, maxCalls: ceiling }, way);
   const planFor = (allowance: number) => {
     const plan = planPlanner({
       allowanceUsd: allowance,
       price: priceFor(deps.config.model).price,
       promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user),
+      ceiling,
     });
     return { prompt: plannerPrompt(request, files, boundary, { names: deps.toolNames, maxCalls: plan.toolCalls }, way), plan };
   };

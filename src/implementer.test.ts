@@ -172,6 +172,10 @@ test("a job too large for the cap is refused before any model call", async () =>
     assert.equal(plan.toolCalls, IMPLEMENTER_TOOL_CALLS, `$${allowanceUsd}`);
   }
   assert.match(roomy.prompt.system, new RegExp(`You may make up to ${IMPLEMENTER_TOOL_CALLS} tool calls \\(read_file, edit_file, create_file\\) while the budget lasts`));
+  // The Settings page's ceiling (2026-12-02), when changed, replaces the default, and a feedback round keeps it.
+  const changed = await prepareImplementer(spec, readBase, { allowanceUsd: 5, price, toolNames: ["read_file"], repoFiles: "src/checkout.js", maxToolCalls: 150 });
+  assert.deepEqual([changed.plan.toolCalls, changed.maxToolCalls], [150, 150]);
+  assert.match(changed.prompt.system, /You may make up to 150 tool calls/);
   assert.match(roomy.prompt.system, /When a tool answers that the budget is reached, or that it was your last call, make no more tool calls/);
 });
 

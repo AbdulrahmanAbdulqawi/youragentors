@@ -2157,6 +2157,9 @@ function limitIcon(key) {
   if (/PER_IMPLEMENT/.test(key)) return icon("crew-implementer", { size: 40 });
   if (/PER_PLAN/.test(key)) return icon("crew-planner", { size: 40 });
   if (/CONFIDENCE/.test(key)) return icon("rule-suggest", { size: 40 });
+  if (/TOOL_CALLS_IMPLEMENTER/.test(key)) return icon("crew-implementer", { size: 40 });
+  if (/TOOL_CALLS_(PLANNER|SPEC_WRITER)/.test(key)) return icon("crew-planner", { size: 40 });
+  if (/PERSON_MAX_REPO_MB/.test(key)) return icon("rule-readonly", { size: 40 });
   return icon("crew-you", { size: 40 });
 }
 
@@ -2165,7 +2168,9 @@ async function settingsView() {
   const status = h("div", { role: "status" });
   const list = h("div", { class: "settings" });
 
-  const show = (value, unit) => (unit === "usd" ? money(value) : String(value));
+  const show = (value, unit) => (unit === "usd" ? money(value) : unit === "mb" ? t("{0} MB", value) : String(value));
+  // Where a value comes from when the page has not changed it (2026-12-02: a change here wins over all of these).
+  const from = { environment: "Coolify or the environment", file: ".env", default: "the default" };
 
   async function save(changes, done) {
     try {
@@ -2178,37 +2183,46 @@ async function settingsView() {
     }
   }
 
+  const GROUPS = [
+    ["money", "Money"],
+    ["steps", "Steps: tool calls in one run"],
+    ["people", "People who sign in with GitHub"],
+  ];
+
+  function row(s) {
+    const whole = s.unit === "count" || s.unit === "mb";
+    const input = h("input", {
+      id: `s-${s.key}`,
+      type: "number",
+      inputmode: whole ? "numeric" : "decimal",
+      min: s.min,
+      max: s.max,
+      step: s.unit === "mb" ? "10" : whole ? "1" : "0.05",
+      value: s.value,
+    });
+    return h("article", { class: "limit-row" },
+      h("span", { class: "limit-icon", "aria-hidden": "true" }, limitIcon(s.key)),
+      h("div", { class: "limit-text" },
+        h("label", { class: "setting-label", for: `s-${s.key}` }, s.label),
+        h("p", { class: "small muted" }, s.help)),
+      h("div", { class: "setting-input" }, s.unit === "usd" && h("span", { class: "prefix", "aria-hidden": "true" }, "$"), input),
+      h("div", { class: "row small limit-state" },
+        h("span", { class: s.source === "page" ? "strong" : "muted" },
+          s.source === "page" ? t("Changed here. Without this change: {0}, from {1}.", show(s.without.value, s.unit), tr(from[s.without.source]))
+            : s.source === "default" ? "The default."
+            : t("From {0}. A change here wins over it.", tr(from[s.source]))),
+        h("div", { class: "spacer" }),
+        s.source === "page" && h("button", { class: "linkbtn", type: "button", onclick: () => save({ [s.key]: null }, t("{0}: your change is undone.", s.label)) }, "Undo my change"),
+        h("button", { class: "btn", type: "button", onclick: () => save({ [s.key]: Number(input.value) }, t("{0} saved.", s.label)) }, "Save")),
+      s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd >= s.value &&
+        h("div", { class: "notice" }, t("This month has already spent {0}, so nothing can run until the limit is above that.", money(spentUsd))),
+      s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd < s.value && spentLine(s.value));
+  }
+
   function draw() {
-    fill(list, settings.map((s) => {
-      const locked = s.source === "environment";
-      const input = h("input", {
-        id: `s-${s.key}`,
-        type: "number",
-        inputmode: "decimal",
-        min: s.min,
-        max: s.max,
-        step: "0.05",
-        value: s.value,
-        disabled: locked,
-      });
-      return h("article", { class: "limit-row" },
-        h("span", { class: "limit-icon", "aria-hidden": "true" }, limitIcon(s.key)),
-        h("div", { class: "limit-text" },
-          h("label", { class: "setting-label", for: `s-${s.key}` }, s.label),
-          h("p", { class: "small muted" }, s.help)),
-        h("div", { class: "setting-input" }, s.unit === "usd" && h("span", { class: "prefix", "aria-hidden": "true" }, "$"), input),
-        h("div", { class: "row small limit-state" },
-          h("span", { class: s.source === "default" ? "muted" : "strong" },
-            locked ? "Set outside DevCrew (shell or Docker), so it is locked here."
-              : s.source === "file" && s.value === s.default ? "Written in .env, with the same value as the default."
-              : s.source === "file" ? t("Changed. The default is {0}.", show(s.default, s.unit))
-              : "The default."),
-          h("div", { class: "spacer" }),
-          !locked && s.source === "file" && h("button", { class: "linkbtn", type: "button", onclick: () => save({ [s.key]: null }, t("{0} is back to {1}.", s.label, show(s.default, s.unit))) }, "Reset to default"),
-          !locked && h("button", { class: "btn", type: "button", onclick: () => save({ [s.key]: Number(input.value) }, t("{0} saved.", s.label)) }, "Save")),
-        s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd >= s.value &&
-          h("div", { class: "notice" }, t("This month has already spent {0}, so nothing can run until the limit is above that.", money(spentUsd))),
-        s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd < s.value && spentLine(s.value));
+    fill(list, GROUPS.map(([group, title]) => {
+      const rows = settings.filter((s) => s.group === group);
+      return rows.length > 0 && h("div", { class: "limit-group" }, h("h3", { class: "limit-group-title" }, title), rows.map(row));
     }));
   }
 
@@ -2227,11 +2241,11 @@ async function settingsView() {
       class: "btn",
       type: "button",
       onclick: () => {
-        const changes = Object.fromEntries(settings.filter((s) => s.source === "file").map((s) => [s.key, null]));
-        if (Object.keys(changes).length === 0) return fill(status, h("div", { class: "notice good-notice" }, "Everything is already at its default."));
-        save(changes, "Every limit is back to its default.");
+        const changes = Object.fromEntries(settings.filter((s) => s.source === "page").map((s) => [s.key, null]));
+        if (Object.keys(changes).length === 0) return fill(status, h("div", { class: "notice good-notice" }, "Nothing was changed here."));
+        save(changes, "Every change made here is undone.");
       },
-    }, icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Reset all to defaults");
+    }, icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Undo all my changes");
 
   // The house rules, as stamps: what DevCrew never does, whatever the settings (CLAUDE.md's hard boundaries).
   const house = h("section", { class: "sheet", "aria-label": "House rules" },
@@ -2249,7 +2263,7 @@ async function settingsView() {
     h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "Settings"), resetAll),
     rules([
       ["rule-capped", "Checked first", "The limits stop DevCrew before it spends: a review that could cost more than its limit is refused before anything is spent. Raise the limits to test more; reset them when you are done."],
-      ["rule-saved", "On this computer", "The limits, keys and tokens are saved in DevCrew's .env file. The command line uses them too."],
+      ["rule-saved", "Changed here, kept", "A limit changed here is kept in DevCrew's database and wins over .env and Coolify's settings, on this screen and on the command line. Keys and tokens are saved in .env."],
     ]),
     status,
     h("section", { class: "sheet", "aria-label": "Limits" }, h("h2", { class: "sheet-k" }, "Limits"), list),

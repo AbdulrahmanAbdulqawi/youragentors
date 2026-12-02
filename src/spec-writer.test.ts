@@ -264,6 +264,17 @@ test("the spec writer gets tools up to its ceiling when the money covers one rou
   const { prepared } = await draft({ spec: goodSpec, notes: "x" });
   assert.equal(prepared.plan.toolCalls, SPEC_WRITER_TOOL_CALLS);
   assert.ok(prepared.plan.firstTurnUsd <= prepared.plan.allowanceUsd);
+  // The Settings page's ceiling (2026-12-02), when changed, replaces the default, in the plan and in the prompt.
+  const { repo, base } = makeRepo();
+  try {
+    const changed = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_TOOL_CALLS_SPEC_WRITER: "9" });
+    const nine = await prepareSpecWriter({ db: fakeDb().db, config: changed, toolNames: ["read_file"] }, ticket, repo, base);
+    assert.equal(nine.plan.toolCalls, 9);
+    assert.match(nine.prompt.system, /You may make up to 9 tool calls/);
+    assert.equal(nine.again(nine.plan.allowanceUsd).plan.toolCalls, 9, "a second try keeps it");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
 
 /**

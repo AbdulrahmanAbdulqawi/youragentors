@@ -95,13 +95,13 @@ Reply with the JSON object only.`;
   return { system, user };
 }
 
-/** The spec writer's plan: its tool calls are limited by money, up to SPEC_WRITER_TOOL_CALLS (decision D12). */
+/** The spec writer's plan: its tool calls are limited by money, up to a ceiling (decision D12): SPEC_WRITER_TOOL_CALLS by default, the Settings page's when changed. */
 export type SpecWriterPlan = TurnPlan;
 
 /** Plans the call turn by turn (planByTurn); throws BudgetError, before any call, when not even its first turn fits. */
-export function planSpecWriter(shape: { allowanceUsd: number; price: Price; promptBytes: number }): SpecWriterPlan {
+export function planSpecWriter(shape: { allowanceUsd: number; price: Price; promptBytes: number; ceiling?: number }): SpecWriterPlan {
   return planByTurn(
-    { ...shape, outputLimit: MAX_OUTPUT_TOKENS, answerBytes: IMPLEMENTER_TOOL_BYTES, ceiling: SPEC_WRITER_TOOL_CALLS },
+    { ...shape, outputLimit: MAX_OUTPUT_TOKENS, answerBytes: IMPLEMENTER_TOOL_BYTES, ceiling: shape.ceiling ?? SPEC_WRITER_TOOL_CALLS },
     (firstTurnUsd) =>
       `This ticket cannot be drafted within $${shape.allowanceUsd.toFixed(2)}: its prompt is ` +
       `${shape.promptBytes.toLocaleString("en-US")} bytes (up to ${maxTokens(shape.promptBytes).toLocaleString("en-US")} tokens), ` +
@@ -133,12 +133,14 @@ export async function prepareSpecWriter(
   const allowanceUsd = allowanceForRun(deps.config.budget, await spentThisMonth(deps.db));
   const files = await fileList(repoRoot, baseCommit);
   const boundary = randomBytes(6).toString("hex");
-  const sized = specWriterPrompt(ticket, files, boundary, { names: deps.toolNames, maxCalls: SPEC_WRITER_TOOL_CALLS }, way);
+  const ceiling = deps.config.limits.toolCalls.specWriter;
+  const sized = specWriterPrompt(ticket, files, boundary, { names: deps.toolNames, maxCalls: ceiling }, way);
   const planFor = (allowance: number) => {
     const plan = planSpecWriter({
       allowanceUsd: allowance,
       price: priceFor(deps.config.model).price,
       promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user),
+      ceiling,
     });
     return { prompt: specWriterPrompt(ticket, files, boundary, { names: deps.toolNames, maxCalls: plan.toolCalls }, way), plan };
   };

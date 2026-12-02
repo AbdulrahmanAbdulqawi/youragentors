@@ -350,7 +350,7 @@ test("copying and Refresh use the person's own token, and the owner's still use 
   repos.set("a-third", repos.get("a-proj")!);
   const fourth = await send("POST", "/api/projects/github", a, { repository: "alpha-person/a-proj", name: "a-fourth" });
   assert.equal(fourth.status, 409);
-  assert.match(JSON.parse(fourth.text).error, /You have 3 projects, the most one person can have here/);
+  assert.match(JSON.parse(fourth.text).error, /You have 3 projects; one person can have at most 3 here/);
   repos.delete("a-third");
 });
 

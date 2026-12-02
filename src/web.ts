@@ -43,7 +43,7 @@ import {
   UPLOAD_MAX_FILES,
 } from "./project-sources.ts";
 import { BudgetError, spendThisMonth, spentThisMonth } from "./budget.ts";
-import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey, updateSettings } from "./config.ts";
+import { adjustableSettings, changedOverrides, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey } from "./config.ts";
 import { checkpointInfo, type Db, readCheckpoint, writeCheckpoint } from "./db.ts";
 import { checkpointKey, checkpointStore } from "./checkpoint.ts";
 import { DiffError, readChange, resolveCommit } from "./diff.ts";
@@ -71,6 +71,7 @@ import { type Issue, renderReview, synthesize } from "./synthesize.ts";
 import { parseSpec, type Spec, SpecError } from "./spec.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { MAX_PLAN_SPECS, PlanReplyUnreadable, preparePlanner, writePlanDraft } from "./planner.ts";
+import { loadOverrides, saveOverrides } from "./setting-overrides.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { createGitHubSignIn, createTokenKeeper, SignInAgainError, SignInError } from "./github-sign-in.ts";
@@ -878,9 +879,6 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     };
   }
 
-  /** The most projects one person may have here, and the biggest repository they may copy, in KB (decision G-D5). */
-  const PERSON_PROJECTS = 3;
-  const PERSON_REPO_MAX_KB = 300 * 1024;
 
   /** For a scan: the indexer's "embedded 640/2270" lines, as a real count of the project read so far. */
   const countFrom = (job: Job, line: string) => {
@@ -1307,7 +1305,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "GET",
       pattern: /^\/api\/settings$/,
       whose: "owner-only",
-      run: async (_match, _request, _url, who) => ({ settings: adjustableSettings(envFile), spentUsd: await spentThisMonth(db) }),
+      run: async (_match, _request, _url, who) => ({ settings: adjustableSettings(envFile, undefined, await loadOverrides(db)), spentUsd: await spentThisMonth(db) }),
     },
     {
       // This month's spending per kind and per day, from the run log, for every project or one (History's charts).
@@ -1348,9 +1346,19 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         if (typeof changes !== "object" || changes === null || Array.isArray(changes)) {
           throw new HttpError(400, "Nothing to change.");
         }
-        const settings = updateSettings(envFile, changes as Record<string, unknown>);
-        config = reloadConfig(envFile);
-        return { settings, spentUsd: await spentThisMonth(db) };
+        // Kept in the database, on top of .env and the environment (Coolify's settings included): checked whole first,
+        // so a limit is either changed with the rest still valid or not changed at all (2026-12-02).
+        let next: Record<string, string>;
+        try {
+          next = changedOverrides(envFile, await loadOverrides(db), changes as Record<string, unknown>);
+        } catch (error) {
+          // Only what is wrong: the .env advice of a ConfigError does not fit a change made on this page.
+          if (error instanceof ConfigError) throw new HttpError(400, `Not saved: ${error.problems.join("; ")}.`);
+          throw error;
+        }
+        await saveOverrides(db, next, ownerKey(who));
+        config = reloadConfig(envFile, next);
+        return { settings: adjustableSettings(envFile, undefined, next), spentUsd: await spentThisMonth(db) };
       },
     },
     {
@@ -1369,7 +1377,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const body = await readJson(request);
         if (running()) throw new HttpError(409, "Wait until the current job has finished before changing keys.");
         const keys = updateKey(envFile, body.key, body.value);
-        config = reloadConfig(envFile);
+        // The limits changed on this page stay on top of the new keys.
+        config = reloadConfig(envFile, await loadOverrides(db));
         return keys;
       },
     },
@@ -1696,7 +1705,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           // A person's limits (decision G-D5): a few projects, none too big, so the server's disk is not filled.
           const owners = await projectOwners(db);
           const theirs = (await db.query("SELECT name FROM repos")).rows.filter((row: { name: string }) => ownerOfProject(owners, row.name) === ownerKey(who));
-          if (theirs.length >= PERSON_PROJECTS) throw new HttpError(409, `You have ${PERSON_PROJECTS} projects, the most one person can have here. Remove one first.`);
+          if (theirs.length >= config.limits.person.maxProjects) throw new HttpError(409, `You have ${theirs.length} projects; one person can have at most ${config.limits.person.maxProjects} here. Remove one first.`);
           let sizeKb: number;
           try {
             sizeKb = await gh.reader.repositorySizeKb(owner, repo);
@@ -1704,7 +1713,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             if (error instanceof GitHubError) throw new HttpError(400, error.message);
             throw error;
           }
-          if (sizeKb > PERSON_REPO_MAX_KB) throw new HttpError(409, `${owner}/${repo} is ${Math.round(sizeKb / 1024)} MB on GitHub; a person can copy up to ${PERSON_REPO_MAX_KB / 1024} MB here.`);
+          if (sizeKb > config.limits.person.maxRepoMb * 1024) throw new HttpError(409, `${owner}/${repo} is ${Math.round(sizeKb / 1024)} MB on GitHub; a person can copy up to ${config.limits.person.maxRepoMb} MB here.`);
         }
         const name = (typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : repo).toLowerCase();
         if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
@@ -2528,7 +2537,11 @@ export async function serve(deps: WebDeps): Promise<{ server: Server; url: strin
     allowedHosts.push(new URL(publicUrl).host);
     allowedOrigins.push(publicUrl);
   }
-  const handle = createApp(deps, allowedHosts, allowedOrigins);
+  // The limits changed on the Settings page win over .env and the environment from the first request on (2026-12-02).
+  // Ones that no longer fit the rest of the settings stop the start, saying why: a lowered limit is never skipped.
+  const overrides = await loadOverrides(deps.db);
+  const config = Object.keys(overrides).length > 0 ? reloadConfig(deps.envFile ?? ".env", overrides) : deps.config;
+  const handle = createApp({ ...deps, config }, allowedHosts, allowedOrigins);
   server.on("request", (request, response) => void handle(request, response));
   return { server, url: publicUrl ?? `http://localhost:${actualPort}` };
 }
