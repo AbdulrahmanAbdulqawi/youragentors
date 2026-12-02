@@ -1741,3 +1741,64 @@ textarea:not([spellcheck="false"]) { unicode-bidi: plaintext; }
 .person-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 0; border-top: 1px dashed var(--line-3); }
 .person-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; flex: 1 1 220px; }
 .people-parts { margin-top: 8px; }
+
+/* ---------------------------------------------------------------- the project's way (W9) */
+.count-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: var(--chip); color: var(--text); font: 600 12px var(--mono); }
+.btn.way-waiting { border-color: var(--soft-line); background: var(--soft); }
+.btn.way-waiting .count-badge, .way-tile .count-badge { background: var(--strong); color: var(--on-accent); }
+.way-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; color: var(--muted); font: 13px var(--mono); }
+.way-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.way-tab { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 14px 0 8px; border: 2px solid transparent; border-radius: 12px; background: var(--chip); color: var(--text); font: 500 15px var(--sans); cursor: pointer; }
+.way-tab.on { border-color: var(--strong); background: var(--panel); font-weight: 600; }
+.way-tab.on .count-badge { background: var(--accent); color: var(--on-accent); }
+.way-tab:focus-visible, .way-example:focus-visible, .way-decide:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.way-cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+@media (max-width: 980px) { .way-cols { grid-template-columns: minmax(0, 1fr); } }
+.way-body { display: flex; flex-direction: column; gap: 26px; padding: 24px 28px; border-radius: 3px; background: var(--panel); box-shadow: var(--sheet-shadow); min-width: 0; }
+@media (max-width: 720px) { .way-body { padding: 18px 14px; } }
+.way-group { display: flex; flex-direction: column; gap: 12px; }
+.way-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.way-group-head h2 { margin: 0; font-size: 19px; }
+.way-group-head .btn { margin-inline-start: auto; }
+.way-card { position: relative; display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: flex-start; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--field); }
+.way-main { flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.way-rule { margin: 0; font-size: 16px; font-weight: 500; line-height: 1.45; text-align: left; overflow-wrap: anywhere; }
+.way-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.way-source, .way-example { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 9px 0 6px; border-radius: 8px; font: 500 12px var(--mono); }
+.way-source, .way-example { flex: none; white-space: nowrap; }
+.way-source.from-count { background: var(--info-bg); color: var(--info); }
+.way-source.from-settings { background: var(--good-bg); color: var(--good); }
+.way-source.from-code { background: var(--chip); color: var(--text); }
+.way-meter { position: relative; display: inline-block; width: 54px; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.way-meter-fill { position: absolute; inset-block: 0; inset-inline-start: 0; background: var(--info); }
+.way-example { border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; direction: ltr; }
+.way-example.on { border-color: var(--strong); background: var(--soft); }
+.way-lines pre { max-height: 220px; }
+.way-line { display: block; white-space: pre; }
+.way-line.hit { background: var(--soft); }
+:root[dir="rtl"] .way-arrow svg { transform: scaleX(-1); }
+.way-actions { flex: none; display: flex; gap: 6px; align-items: flex-start; }
+.way-decide { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 64px; min-height: 64px; padding: 4px; border: 0; border-radius: 12px; background: transparent; font: 600 12px var(--sans); cursor: pointer; }
+.way-decide.approve { color: var(--good); }
+.way-decide.reject { color: var(--bad); }
+.way-decide:hover { background: var(--active); }
+.way-stamp { position: absolute; top: 12px; inset-inline-end: 160px; z-index: 1; padding: 3px 12px; border: 3px double currentColor; border-radius: 8px; background: var(--field); font: 600 14px var(--mono); letter-spacing: 0.14em; text-transform: uppercase; transform: rotate(-7deg); opacity: 0.85; pointer-events: none; }
+.way-stamp.approved { color: var(--good); }
+.way-stamp.rejected { color: var(--bad); }
+@media (max-width: 720px) { .way-stamp { inset-inline-end: 12px; top: auto; bottom: 12px; } }
+.way-empty { padding: 28px; border: 1px dashed var(--sep); border-radius: 14px; color: var(--muted); text-align: center; }
+.way-side { display: flex; flex-direction: column; gap: 14px; }
+.way-crew { gap: 14px; }
+.way-crew .row { align-items: center; gap: 12px; }
+.way-count { display: flex; flex-direction: column; margin: 0; }
+.way-big { font-size: 34px; line-height: 1; font-weight: 700; }
+.way-crew-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.way-crew-row strong { min-width: 28px; font: 600 20px var(--mono); }
+.way-crew-targets { display: inline-flex; gap: 4px; }
+.way-crew-row .small { flex-basis: 100%; }
+.way-note { margin: 0; color: var(--muted); }
+.way-suggested { display: flex; flex-direction: column; gap: 16px; padding: 22px; border: 1px solid var(--soft-line); border-radius: 14px; background: var(--soft); }
+.way-kinds { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 14px; }
+.way-kinds li { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 84px; font-size: 12px; text-align: center; }
+.way-tile { position: relative; display: inline-block; }
+.way-tile .count-badge { position: absolute; top: -8px; inset-inline-end: -10px; }

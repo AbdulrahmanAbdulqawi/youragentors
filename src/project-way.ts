@@ -133,7 +133,12 @@ export function suggestionsFrom(profile: ProjectProfile | null, record: ReadingR
     counted("testPlace", h.tests?.place);
     counted("testNaming", h.tests?.naming);
   }
-  for (const v of profile?.settings.values ?? []) habit(v.language, v.habit as HabitName, v.value, { kind: "settings", from: v.from });
+  for (const v of profile?.settings.values ?? []) {
+    habit(v.language, v.habit as HabitName, v.value, { kind: "settings", from: v.from });
+    // Where the setting is written is its example (W9): the page shows that line.
+    const at = /^(.+):(\d+)$/.exec(v.from);
+    if (at) out.get(`habit:${v.language}:${v.habit}:${v.value}`)!.examples = [{ path: at[1]!, line: Number(at[2]) }];
+  }
   for (const r of record?.reading?.rules ?? []) {
     const key = ruleKey(r.rule);
     if (!out.has(key)) out.set(key, { key, group: r.topic, text: r.rule, source: { kind: "code" }, examples: r.examples, appliesTo: r.appliesTo });
