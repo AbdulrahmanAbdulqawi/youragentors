@@ -895,7 +895,8 @@ async function jobView(id) {
     }
     if (job.state === "done" && job.kind === "review" && job.reviewId) return void (location.hash = `#/review/${job.reviewId}`);
     if (job.state === "done" && job.kind === "spec") return void (location.hash = `#/implement/new/${job.id}`);
-    if (job.state === "done" && job.kind === "plan") return void (location.hash = `#/implement/plan/${job.id}`);
+    // A plan of one spec is one change: it opens on the spec page and runs alone, as a drafted spec does.
+    if (job.state === "done" && job.kind === "plan") return void (location.hash = job.plan?.specs?.length === 1 ? `#/implement/new/${job.id}` : `#/implement/plan/${job.id}`);
     if (job.state === "done" && job.kind === "plan-run") return void (location.hash = `#/implement/runs/${job.id}`);
     if (job.state === "done" && job.kind === "implement" && job.proposalId) return void (location.hash = `#/proposal/${encodeURIComponent(job.proposalId)}`);
     if (job.state === "done" && job.kind === "refresh" && job.way?.toCheck > 0) return void waySuggested(job);
@@ -2742,9 +2743,12 @@ async function newChangeView() {
   }
   const project = h("select", { id: "n-project" }, projects.map((p) => h("option", { value: p.name }, p.name)));
   const base = h("select", { id: "n-base" });
-  const ticket = h("textarea", { id: "n-ticket", rows: 7, maxlength: 4000, placeholder: "When a shopper types a coupon code that does not exist, checkout fails with an error. It should charge the full price instead." });
+  // As long as the planner takes (8,000 characters): one button for every size of request.
+  const ticket = h("textarea", { id: "n-ticket", rows: 7, maxlength: 8000, placeholder: "When a shopper types a coupon code that does not exist, checkout fails with an error. It should charge the full price instead." });
   const status = h("div", { role: "status" });
-  const draft = h("button", { class: "btn primary big", type: "button" }, "Draft a spec");
+  // "Plan it" (Abdulrahman, 2026-12-02): the planner, having read the code, decides whether the request is one change
+  // (one spec, opened as a drafted spec is) or several (a plan of up to six). The person no longer has to guess.
+  const planIt = h("button", { class: "btn primary big", type: "button" }, "Plan it");
   const own = h("button", { class: "linkbtn", type: "button" }, "Write the spec myself");
   // A GitHub issue with a label can be the ticket. GitHub is only read; the issue's text is data for the spec writer.
   const label = h("input", { id: "n-label", type: "text", value: "devcrew", maxlength: 50, spellcheck: "false" });
@@ -2799,19 +2803,6 @@ async function newChangeView() {
     }
     readPr.disabled = false;
   });
-  const split = h("button", { class: "btn", type: "button" }, "Split into a plan");
-  split.addEventListener("click", async () => {
-    if (!ticket.value.trim()) return fill(status, h("div", { class: "notice" }, "Write the request first."));
-    split.disabled = true;
-    try {
-      const job = await api("/api/plans", { project: project.value, base: base.value, request: ticket.value });
-      location.hash = `#/job/${job.id}`;
-    } catch (error) {
-      fill(status, failure(error));
-      split.disabled = false;
-    }
-  });
-
   async function loadBranches() {
     fill(base);
     try {
@@ -2833,15 +2824,15 @@ async function newChangeView() {
   };
   project.addEventListener("change", showWaiting);
   showWaiting();
-  draft.addEventListener("click", async () => {
+  planIt.addEventListener("click", async () => {
     if (!ticket.value.trim()) return fill(status, h("div", { class: "notice" }, "Write the ticket first."));
-    draft.disabled = true;
+    planIt.disabled = true;
     try {
-      const job = await api("/api/specs", { project: project.value, base: base.value, ticket: ticket.value });
+      const job = await api("/api/plans", { project: project.value, base: base.value, request: ticket.value });
       location.hash = `#/job/${job.id}`;
     } catch (error) {
       fill(status, failure(error));
-      draft.disabled = false;
+      planIt.disabled = false;
     }
   });
   own.addEventListener("click", () => {
@@ -2866,14 +2857,21 @@ async function newChangeView() {
           h("div", { class: "field" }, h("label", { for: "n-pr" }, "Or fix one of DevCrew's pull requests: its number"),
             h("div", { class: "row" }, prNumber, readPr), prResult)))),
     status,
-    h("div", { class: "row" }, draft, split, own),
-    h("p", { class: "small muted" }, "Drafting a spec is one model call that reads the project (usually $0.10 to $0.50), inside your per-run limit. For a larger request, Split into a plan drafts up to six specs, each its own change. Nothing is written to your project."))];
+    h("div", { class: "row" }, planIt, own),
+    h("p", { class: "small muted" }, "Planning is one model call that reads the project (usually $0.10 to $0.50), inside your per-run limit. A request that is one change comes back as one spec for you to check; a larger one is split into up to six specs, each its own change. Nothing is written to your project."))];
 }
 
-/** Step 2: the spec, editable. Opens from a finished spec job, or from "write it myself". */
+/**
+ * Step 2: the spec, editable. Opens from a finished spec job, from a plan of one spec ("Plan it": it then runs on its
+ * own, exactly as a drafted spec does), or from "write it myself".
+ */
 async function specJobView(jobId) {
   const job = await api(`/api/jobs/${jobId}`);
-  if (job.kind !== "spec" || !job.draft) throw new Error("This draft is no longer here. Draft the spec again from Implement.");
+  if (job.kind === "plan" && job.plan?.specs.length === 1) {
+    const { project, base, notes, specs: [only] } = job.plan;
+    return editorView({ project, base, spec: only.spec, notes, notesFrom: "From the planner", removed: only.removed });
+  }
+  if (job.kind !== "spec" || !job.draft) throw new Error("This draft is no longer here. Plan it again from Implement.");
   return editorView(job.draft);
 }
 
@@ -2881,7 +2879,7 @@ function showEditor(state) {
   editorView(state).then((content) => fill(view, ...content));
 }
 
-async function editorView({ project, base, spec, notes, removed, onApprove, onDraft, backTo }) {
+async function editorView({ project, base, spec, notes, notesFrom = "From the spec writer", removed, onApprove, onDraft, backTo }) {
   const title = h("input", { id: "e-title", type: "text", maxlength: 72, value: spec.title ?? "", placeholder: "Reject a blank team member name" });
   const goal = h("textarea", { id: "e-goal", rows: 3 }, spec.goal);
   const files = h("textarea", { id: "e-files", rows: 3, spellcheck: "false", class: "mono" }, spec.files.join("\n"));
@@ -3021,7 +3019,7 @@ async function editorView({ project, base, spec, notes, removed, onApprove, onDr
       h("div", { class: "kicker" }, t("{0} · starting from {1}", project, base)),
       h("h1", { class: "display" }, "Check the spec."),
       h("p", { class: "lede" }, "It says what done means. The implementer may only touch the files listed, and the checks decide whether it is done.")),
-    notes && h("div", { class: "fix" }, h("div", { class: "k" }, "From the spec writer"), h("div", { class: "v notes", dir: "auto" }, withCode(notes))),
+    notes && h("div", { class: "fix" }, h("div", { class: "k" }, notesFrom), h("div", { class: "v notes", dir: "auto" }, withCode(notes))),
     removed.length > 0 && h("div", { class: "notice" }, "DevCrew removed from the files: ", removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
     h("p", { class: "note small muted" }, "Approving takes the draft mark off. Nothing runs until you press Run."));
 
@@ -3049,7 +3047,7 @@ const plans = new Map();
 /** A plan: its draft specs in order; each is read, edited and approved on its own, then the approved ones run together. */
 async function planView(jobId) {
   const job = await api(`/api/jobs/${jobId}`);
-  if (job.kind !== "plan" || !job.plan) throw new Error("This plan is no longer here. Split the request again from Implement.");
+  if (job.kind !== "plan" || !job.plan) throw new Error("This plan is no longer here. Plan it again from Implement.");
   const { project, base, notes, shared } = job.plan;
   // The person's work so far comes back from the server, where the plan page keeps it: a reload or a restart of
   // DevCrew loses no edit, answer or approval.
