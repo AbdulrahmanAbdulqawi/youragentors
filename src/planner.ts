@@ -148,7 +148,7 @@ export interface PlanDraft {
 export function parsePlan(reply: string, request: string, devcrewNote = ""): PlanDraft {
   let json: unknown;
   try {
-    json = extractJson(reply);
+    json = extractJson(reply, "specs");
   } catch (error) {
     throw new Error(`The planner's reply is not the JSON object asked for (${(error as Error).message}). Nothing was written.`);
   }

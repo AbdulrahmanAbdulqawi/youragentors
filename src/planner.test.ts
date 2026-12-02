@@ -176,6 +176,23 @@ test("a bad draft refuses the whole plan: nothing comes back, and the run is log
   }
 });
 
+test("a reply with a short JSON object before or after the plan is read as the plan; two plans are still refused", async () => {
+  // Seen on the online screen, 2026-12-02: "Unexpected non-whitespace character after JSON at position 284 (line 1
+  // column 285)": a short object on the first line, then more.
+  const good = JSON.stringify({ specs: [couponSpec, shippingSpec], notes: "Braces in a string are not objects: {not one} }{." });
+  const short = JSON.stringify({ status: "ready", reason: "Two changes; the request names both." });
+  for (const reply of [`${short}\n${good}`, `${good}\n\n${short}`, `I read the files. ${short}\nThe plan:\n${good}`]) {
+    const { draft, error } = await plan(reply);
+    assert.equal(error, undefined, reply.slice(0, 80));
+    assert.deepEqual(draft!.specs.map((p) => p.spec.title), ["Charge the full price for an unknown coupon", "Start free shipping at 75.00"]);
+    assert.match(draft!.notes, /\{not one\} \}\{\./);
+  }
+  const { error } = await plan(`${good}\n${good}`);
+  assert.match(error!.message, /not the JSON object asked for \(Unexpected non-whitespace character after JSON/, "two plans: never a guess");
+  const { error: none } = await plan(`${short}\n${short}`);
+  assert.match(none!.message, /not the JSON object asked for/, "no object holds a plan");
+});
+
 test("a month that is used up is refused before any call", async () => {
   const { repo, base } = makeRepo();
   try {

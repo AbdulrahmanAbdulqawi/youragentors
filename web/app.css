@@ -417,7 +417,9 @@ button, select, input, textarea { font: inherit; color: inherit; }
   background: var(--panel);
   box-shadow: var(--shadow);
 }
-.field { display: flex; flex-direction: column; gap: 8px; flex: 1 1 240px; }
+/* min-width 0: a field never grows past the space it is in because of what is inside it (a text box and a button
+   side by side, a long line): its content wraps instead, and the page never scrolls sideways (2026-12-02). */
+.field { display: flex; flex-direction: column; gap: 8px; flex: 1 1 240px; min-width: 0; }
 .field label, .field .label { font-size: 13px; font-weight: 500; color: var(--muted); }
 .field select, .field input {
   height: 46px;
@@ -1592,7 +1594,8 @@ button.pc-dot { cursor: pointer; }
 .ask-cols { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
 .ask-main { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
 .ask-form .row { gap: 16px; }
-.ask-form .field { flex: none; }
+/* As wide as its content, but never wider than the form: the long "Answers come from branch …" line wraps. */
+.ask-form .field { flex: none; max-width: 100%; }
 .ask-text { line-height: 1.65; }
 /* The answer in plain words (2026-11-30): big short answers, pictures for how it works, who gets through. */
 .ask-answer.plain { gap: 24px; }

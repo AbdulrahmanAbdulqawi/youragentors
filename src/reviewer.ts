@@ -153,8 +153,14 @@ export class JsonReplyError extends Error {
   }
 }
 
-/** The JSON object in a reply, tolerating a code fence or stray text around it. Throws JsonReplyError. */
-export function extractJson(text: string): unknown {
+/**
+ * The JSON object in a reply, tolerating a code fence or stray text around it. Throws JsonReplyError.
+ *
+ * A reply that holds several JSON objects one after another (seen from the planner on 2026-12-02: a short object,
+ * then more) is read only when exactly one of them is the object asked for: the one holding `key`, or, with no key,
+ * the only one that parses. Otherwise it fails as before, never guessing between two.
+ */
+export function extractJson(text: string, key?: string): unknown {
   const fence = /^\s*```(?:json)?\s*/i;
   const lead = fence.exec(text)?.[0].length ?? 0;
   const unfenced = text.replace(fence, "").replace(/\s*```\s*$/, "");
@@ -168,10 +174,43 @@ export function extractJson(text: string): unknown {
       return JSON.parse(unfenced.slice(first, last + 1));
     } catch (error) {
       const message = (error as Error).message;
+      if (/after JSON/.test(message)) {
+        const wanted = topLevelObjects(unfenced).filter((o) => key === undefined || Object.hasOwn(o, key));
+        if (wanted.length === 1) return wanted[0];
+      }
       const position = /at position (\d+)/.exec(message)?.[1];
       throw new JsonReplyError(message, position === undefined ? undefined : lead + first + Number(position));
     }
   }
+}
+
+/** Each `{…}` at the top level of a text that parses as a JSON object, in order. Braces inside strings are skipped. */
+function topLevelObjects(text: string): Record<string, unknown>[] {
+  const found: Record<string, unknown>[] = [];
+  let depth = 0;
+  let start = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') inString = false;
+    } else if (c === '"' && depth > 0) inString = true;
+    else if (c === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (c === "}" && depth > 0 && --depth === 0) {
+      try {
+        const value: unknown = JSON.parse(text.slice(start, i + 1));
+        if (typeof value === "object" && value !== null && !Array.isArray(value)) found.push(value as Record<string, unknown>);
+      } catch {
+        // Not JSON: prose that happens to hold braces.
+      }
+    }
+  }
+  return found;
 }
 
 /**
