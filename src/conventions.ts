@@ -413,3 +413,361 @@ export function describeHabits(all: readonly LanguageHabits[]): string[] {
     return `${LANGUAGE_NAMES[h.language]} (${h.files} files): ${parts.join(", ") || "too little to tell"}`;
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The project's way, layer 2 (item W2): the rules a project set itself, and its areas. Still pure: files are read
+// through the `read` the caller passes, and only a few plain values are taken from them.
+
+export interface SettingsFile {
+  path: string;
+  /** The tool it configures, in plain words. */
+  tool: string;
+}
+
+export type SettingHabit = "indentation" | "quotes" | "semicolons" | "lineEndings" | "finalNewline" | "lineLength" | "strict";
+
+/** A value a tool's settings file sets for one language. It wins over the measured habit. */
+export interface SettingValue {
+  language: Language;
+  habit: SettingHabit;
+  value: string;
+  /** Where it is set: "path:line". */
+  from: string;
+}
+
+/** A setting the code does not follow (or follows in less than the threshold), said so rather than hidden. */
+export interface Disagreement {
+  language: Language;
+  habit: SettingHabit;
+  setting: string;
+  from: string;
+  /** What the code does: the habit's value ("mixed" included), or the measured line length. */
+  code: string;
+  share: number;
+}
+
+export type AreaKind = "node" | "dotnet" | "dart" | "python" | "go" | "rust" | "java" | "ruby" | "php";
+
+/** A folder with a project file of its own: a part of the project with its own tools and habits. */
+export interface Area {
+  /** The folder, "." for the root. */
+  path: string;
+  kind: AreaKind;
+  file: string;
+}
+
+/** What the index stores in `repos.conventions`: layers 1 and 2, at one commit. */
+export interface ProjectProfile {
+  commit: string | null;
+  habits: LanguageHabits[];
+  settings: { files: SettingsFile[]; values: SettingValue[]; disagreements: Disagreement[] };
+  /** Files written for people and agents (CLAUDE.md, CONTRIBUTING.md, …): listed only; their text is data for W3. */
+  rulesFiles: string[];
+  areas: Area[];
+}
+
+const SETTINGS_FILES: ReadonlyArray<[RegExp, string]> = [
+  [/(^|\/)\.editorconfig$/, "EditorConfig"],
+  [/(^|\/)(\.prettierrc(\.(json|ya?ml|js|cjs|mjs|toml))?|prettier\.config\.[cm]?js)$/, "Prettier"],
+  [/(^|\/)(\.eslintrc(\.(json|ya?ml|js|cjs))?|eslint\.config\.[cm]?[jt]s)$/, "ESLint"],
+  [/(^|\/)biome\.jsonc?$/, "Biome"],
+  [/(^|\/)tsconfig(\.[^/]+)?\.json$/, "TypeScript"],
+  [/(^|\/)stylecop\.json$/i, "StyleCop"],
+  [/(^|\/)Directory\.Build\.props$/i, ".NET build settings"],
+  [/(^|\/)\.globalconfig$|\.ruleset$/i, ".NET analyzers"],
+  [/(^|\/)analysis_options\.yaml$/, "Dart analyzer"],
+  [/(^|\/)(ruff\.toml|\.ruff\.toml|\.flake8|\.pylintrc)$/, "Python linters"],
+  [/(^|\/)\.rubocop\.yml$/, "RuboCop"],
+  [/(^|\/)\.?rustfmt\.toml$/, "rustfmt"],
+  [/(^|\/)\.golangci\.ya?ml$/, "golangci-lint"],
+  [/(^|\/)\.stylelintrc(\.[a-z]+)?$/, "Stylelint"],
+  [/(^|\/)\.clang-format$/, "clang-format"],
+];
+
+const RULES_FILE =
+  /(^|\/)(CLAUDE|AGENTS?|GEMINI|CONTRIBUTING|CONVENTIONS|CODING[_-]?(STANDARDS|GUIDELINES)|STYLE[_-]?GUIDE)\.md$|(^|\/)\.(cursorrules|windsurfrules|clinerules)$|(^|\/)\.cursor\/rules\/[^/]+\.mdc?$|(^|\/)\.github\/(copilot-instructions\.md|instructions\/[^/]+\.instructions\.md)$|(^|\/)docs?\/(adr|adrs|decisions)\/[^/]+\.md$/i;
+
+const AREA_FILES: ReadonlyArray<[RegExp, AreaKind]> = [
+  [/(^|\/)package\.json$/, "node"],
+  [/\.(cs|fs|vb)proj$/i, "dotnet"],
+  [/(^|\/)pubspec\.yaml$/, "dart"],
+  [/(^|\/)(pyproject\.toml|setup\.py)$/, "python"],
+  [/(^|\/)go\.mod$/, "go"],
+  [/(^|\/)Cargo\.toml$/, "rust"],
+  [/(^|\/)(pom\.xml|build\.gradle(\.kts)?)$/, "java"],
+  [/(^|\/)Gemfile$/, "ruby"],
+  [/(^|\/)composer\.json$/, "php"],
+];
+
+/** At most this many rules files and areas are listed, so a monorepo's profile stays small. */
+export const MAX_RULES_FILES = 40;
+export const MAX_AREAS = 100;
+
+const depth = (path: string): number => path.split("/").length;
+const byDepthThenPath = (a: string, b: string): number => depth(a) - depth(b) || a.localeCompare(b);
+const folderOf = (file: string): string => (file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".");
+
+/** A file name each language's files have, to ask an EditorConfig section whether it covers that language. */
+const SAMPLE_NAME: Record<Language, string> = {
+  csharp: "x.cs",
+  typescript: "x.ts",
+  javascript: "x.js",
+  python: "x.py",
+  dart: "x.dart",
+  java: "X.java",
+  kotlin: "x.kt",
+  go: "x.go",
+  rust: "x.rs",
+  ruby: "x.rb",
+  php: "x.php",
+  swift: "x.swift",
+};
+
+/** An EditorConfig section glob as a regular expression over a file name (or a path, when it has a slash). */
+export function editorConfigGlob(glob: string): RegExp {
+  let out = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "*" && glob[i + 1] === "*") {
+      out += ".*";
+      i++;
+    } else if (c === "*") out += "[^/]*";
+    else if (c === "?") out += "[^/]";
+    else if (c === "{") {
+      const end = glob.indexOf("}", i);
+      if (end < 0) {
+        out += "\\{";
+        continue;
+      }
+      out += `(?:${glob.slice(i + 1, end).split(",").map((part) => part.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")).join("|")})`;
+      i = end;
+    } else out += c.replace(/[.+^$()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${out}$`);
+}
+
+interface ConfigLine {
+  key: string;
+  value: string;
+  line: number;
+}
+
+/** The sections of an EditorConfig file, in order: later ones win, as EditorConfig says. */
+function editorConfigSections(text: string): { glob: RegExp; props: ConfigLine[] }[] {
+  const sections: { glob: RegExp; props: ConfigLine[] }[] = [];
+  text.replace(/\r\n?/g, "\n").split("\n").forEach((raw, i) => {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) return;
+    const header = /^\[(.+)\]$/.exec(line);
+    if (header) {
+      sections.push({ glob: editorConfigGlob(header[1]!.replace(/^\//, "")), props: [] });
+      return;
+    }
+    const kv = /^([A-Za-z_]+)\s*[=:]\s*(.*)$/.exec(line);
+    if (kv && sections.length > 0) sections.at(-1)!.props.push({ key: kv[1]!.toLowerCase(), value: kv[2]!.trim().toLowerCase(), line: i + 1 });
+  });
+  return sections;
+}
+
+const SPACE_WIDTHS = new Set(["2", "3", "4", "8"]);
+
+/** The values the root .editorconfig sets for each measured language. */
+export function editorConfigValues(path: string, text: string, languages: readonly Language[]): SettingValue[] {
+  const sections = editorConfigSections(text);
+  const values: SettingValue[] = [];
+  for (const language of languages) {
+    const props = new Map<string, ConfigLine>();
+    for (const section of sections) {
+      if (section.glob.test(SAMPLE_NAME[language])) for (const p of section.props) props.set(p.key, p);
+    }
+    const at = (p: ConfigLine): string => `${path}:${p.line}`;
+    const style = props.get("indent_style");
+    const size = props.get("indent_size");
+    if (style?.value === "tab") values.push({ language, habit: "indentation", value: "tabs", from: at(style) });
+    else if (style?.value === "space" && size && SPACE_WIDTHS.has(size.value)) {
+      values.push({ language, habit: "indentation", value: `${size.value} spaces`, from: at(size) });
+    }
+    const eol = props.get("end_of_line");
+    if (eol?.value === "lf" || eol?.value === "crlf") values.push({ language, habit: "lineEndings", value: eol.value.toUpperCase(), from: at(eol) });
+    const final = props.get("insert_final_newline");
+    if (final?.value === "true" || final?.value === "false") {
+      values.push({ language, habit: "finalNewline", value: final.value === "true" ? "yes" : "no", from: at(final) });
+    }
+    const max = props.get("max_line_length");
+    if (max && /^\d{2,3}$/.test(max.value)) values.push({ language, habit: "lineLength", value: max.value, from: at(max) });
+    const quote = props.get("quote_type");
+    if (QUOTE_LANGUAGES.has(language) && (quote?.value === "single" || quote?.value === "double")) {
+      values.push({ language, habit: "quotes", value: quote.value, from: at(quote) });
+    }
+  }
+  return values;
+}
+
+/** JSON with comments and trailing commas (tsconfig.json, .prettierrc), as JSON. Strings are left whole. */
+export function stripJsonComments(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '"') {
+      const end = closeOf(text, i + 1, '"');
+      if (end < 0) return out + text.slice(i);
+      out += text.slice(i, end + 1);
+      i = end;
+    } else if (c === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else out += c;
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+const lineOfKey = (text: string, key: string): number => {
+  const index = text.split("\n").findIndex((line) => new RegExp(`(^|["'\\s])${key}["']?\\s*:`).test(line));
+  return index < 0 ? 1 : index + 1;
+};
+
+/** The values a Prettier file sets, for the measured languages Prettier formats. JSON or simple YAML. */
+export function prettierValues(path: string, text: string, languages: readonly Language[]): SettingValue[] {
+  let options: Record<string, unknown> | undefined;
+  try {
+    const parsed: unknown = JSON.parse(stripJsonComments(text));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) options = parsed as Record<string, unknown>;
+  } catch {
+    options = {};
+    for (const line of text.split("\n")) {
+      const kv = /^([A-Za-z]+)\s*:\s*['"]?([^'"#\s]+)['"]?\s*(#.*)?$/.exec(line.trim());
+      if (kv) options[kv[1]!] = kv[2] === "true" ? true : kv[2] === "false" ? false : /^\d+$/.test(kv[2]!) ? Number(kv[2]) : kv[2];
+    }
+  }
+  if (!options) return [];
+  const values: SettingValue[] = [];
+  const from = (key: string): string => `${path}:${lineOfKey(text, key)}`;
+  for (const language of languages.filter((l) => l === "typescript" || l === "javascript")) {
+    if (options.useTabs === true) values.push({ language, habit: "indentation", value: "tabs", from: from("useTabs") });
+    else if (typeof options.tabWidth === "number" && SPACE_WIDTHS.has(String(options.tabWidth))) {
+      values.push({ language, habit: "indentation", value: `${options.tabWidth} spaces`, from: from("tabWidth") });
+    }
+    if (typeof options.singleQuote === "boolean") values.push({ language, habit: "quotes", value: options.singleQuote ? "single" : "double", from: from("singleQuote") });
+    if (typeof options.semi === "boolean") values.push({ language, habit: "semicolons", value: options.semi ? "yes" : "no", from: from("semi") });
+    if (typeof options.printWidth === "number" && options.printWidth >= 40 && options.printWidth <= 400) {
+      values.push({ language, habit: "lineLength", value: String(options.printWidth), from: from("printWidth") });
+    }
+    if (options.endOfLine === "lf" || options.endOfLine === "crlf") values.push({ language, habit: "lineEndings", value: options.endOfLine.toUpperCase(), from: from("endOfLine") });
+  }
+  return values;
+}
+
+/** Whether the root tsconfig.json turns `strict` on or off; nothing when it does not say, or cannot be read. */
+export function tsconfigValues(path: string, text: string): SettingValue[] {
+  try {
+    const parsed = JSON.parse(stripJsonComments(text)) as { compilerOptions?: { strict?: unknown } };
+    const strict = parsed?.compilerOptions?.strict;
+    if (typeof strict !== "boolean") return [];
+    return [{ language: "typescript", habit: "strict", value: strict ? "on" : "off", from: `${path}:${lineOfKey(text, "strict")}` }];
+  } catch {
+    return [];
+  }
+}
+
+const pctOf = (share: number): string => `${Math.round(share * 100)}%`;
+
+/** The settings the code does not follow. Tools win, and the person is told where code and tool part ways. */
+export function disagreementsOf(values: readonly SettingValue[], habits: readonly LanguageHabits[]): Disagreement[] {
+  const out: Disagreement[] = [];
+  for (const v of values) {
+    const h = habits.find((x) => x.language === v.language);
+    if (!h) continue;
+    if (v.habit === "lineLength") {
+      if (h.lineLength && h.lineLength.p95 > Number(v.value)) {
+        out.push({ language: v.language, habit: v.habit, setting: v.value, from: v.from, code: `${h.lineLength.p95} (95% of lines)`, share: 0.95 });
+      }
+      continue;
+    }
+    if (v.habit === "strict") continue;
+    const habit = h[v.habit] as Habit<string> | undefined;
+    if (!habit || habit.value === v.value) continue;
+    const code = habit.value === "mixed" ? `mixed: ${habit.top} ${pctOf(habit.share)}` : habit.value;
+    out.push({ language: v.language, habit: v.habit, setting: v.value, from: v.from, code, share: habit.share });
+  }
+  return out;
+}
+
+/**
+ * Layers 1 and 2 at one commit: the habits measured from `measured` (the texts the index read), the settings and
+ * rules files and areas found among `paths`, and the values the root .editorconfig, Prettier file and tsconfig.json
+ * set. `read` gives a tracked file's text, or undefined. Never throws on what a file holds.
+ */
+export async function buildProfile(
+  commit: string | undefined,
+  paths: readonly string[],
+  measured: readonly MeasuredFile[],
+  read: (path: string) => Promise<string | undefined>,
+): Promise<ProjectProfile> {
+  const habits = measureHabits(measured);
+  const languages = habits.map((h) => h.language);
+  const files: SettingsFile[] = [];
+  for (const path of paths) {
+    const found = SETTINGS_FILES.find(([pattern]) => pattern.test(path));
+    if (found) files.push({ path, tool: found[1] });
+  }
+  files.sort((a, b) => byDepthThenPath(a.path, b.path));
+
+  const values: SettingValue[] = [];
+  if (paths.includes(".editorconfig")) {
+    const text = await read(".editorconfig");
+    if (text !== undefined) values.push(...editorConfigValues(".editorconfig", text, languages));
+  }
+  // A tool's own file wins over EditorConfig for what both set, so Prettier's values come after and replace.
+  const prettier = [".prettierrc", ".prettierrc.json", ".prettierrc.yaml", ".prettierrc.yml"].find((p) => paths.includes(p));
+  if (prettier) {
+    const text = await read(prettier);
+    if (text !== undefined) {
+      for (const v of prettierValues(prettier, text, languages)) {
+        const same = values.findIndex((x) => x.language === v.language && x.habit === v.habit);
+        if (same >= 0) values.splice(same, 1);
+        values.push(v);
+      }
+    }
+  }
+  if (paths.includes("tsconfig.json") && languages.includes("typescript")) {
+    const text = await read("tsconfig.json");
+    if (text !== undefined) values.push(...tsconfigValues("tsconfig.json", text));
+  }
+
+  const rulesFiles = paths.filter((p) => RULES_FILE.test(p)).sort(byDepthThenPath).slice(0, MAX_RULES_FILES);
+  const seen = new Set<string>();
+  const areas: Area[] = [];
+  for (const path of [...paths].sort(byDepthThenPath)) {
+    const found = AREA_FILES.find(([pattern]) => pattern.test(path));
+    if (!found) continue;
+    const area: Area = { path: folderOf(path), kind: found[1], file: path };
+    const key = `${area.path} ${area.kind}`;
+    if (seen.has(key) || areas.length >= MAX_AREAS) continue;
+    seen.add(key);
+    areas.push(area);
+  }
+
+  return {
+    commit: commit ?? null,
+    habits,
+    settings: { files, values, disagreements: disagreementsOf(values, habits) },
+    rulesFiles,
+    areas,
+  };
+}
+
+/** One line for the index's log. */
+export function describeProfile(profile: ProjectProfile): string {
+  const parts = [
+    describeHabits(profile.habits).join("; ") || "no language with enough files to measure",
+    `settings: ${profile.settings.files.map((f) => f.path).join(", ") || "none"}`,
+    `rules files: ${profile.rulesFiles.join(", ") || "none"}`,
+    `areas: ${profile.areas.length}`,
+  ];
+  const d = profile.settings.disagreements.length;
+  if (d > 0) parts.push(`${d} setting${d === 1 ? "" : "s"} the code does not follow`);
+  return parts.join(" | ");
+}

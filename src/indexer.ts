@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { chunkText } from "./chunk.ts";
 import type { Config } from "./config.ts";
+import { buildProfile, describeProfile, languageOf, type MeasuredFile, type ProjectProfile } from "./conventions.ts";
 import { type Db, logRun, toVector } from "./db.ts";
 import { describeSuite, detectTests, type TestDetection } from "./detect-tests.ts";
 import type { Embedder } from "./embed.ts";
@@ -40,6 +41,8 @@ export interface IndexResult {
   fullReason?: string;
   /** The test suites found in this scan (v5, E1). */
   tests: TestDetection;
+  /** How the project writes code, layers 1 and 2 (the project's way, W2). */
+  conventions: ProjectProfile;
   durationMs: number;
 }
 
@@ -102,12 +105,15 @@ export async function indexRepo(
   const changed: string[] = [];
   const skipped: IndexResult["skipped"] = {};
   let filesUnchanged = 0;
+  // Every file is read on every run (for its hash), so the habits are counted from all of them each time.
+  const measured: MeasuredFile[] = [];
   for (const file of repo.files) {
     const read = await readTextFile(repo.root, file);
     if ("skipped" in read) {
       skipped[read.skipped] = (skipped[read.skipped] ?? 0) + 1;
       continue;
     }
+    if (languageOf(file)) measured.push({ path: file, text: read.text });
     const chunks = chunkText(read.text);
     if (chunks.length === 0) continue; // an empty file has nothing to index
     current.add(file);
@@ -138,6 +144,13 @@ export async function indexRepo(
       : `tests: ${tests.suites.length} suite${tests.suites.length === 1 ? "" : "s"} found: ${tests.suites.map(describeSuite).join("; ")}`,
   );
 
+  // How the project writes code (the project's way, W2): plain code over the same files, no model, no money.
+  const conventions = await buildProfile(repo.commit, repo.files, measured, async (file) => {
+    const read = await readTextFile(repo.root, file);
+    return "text" in read ? read.text : undefined;
+  });
+  log(`way: ${describeProfile(conventions)}`);
+
   // The path is embedded with the content: "where is X" questions often match
   // the file name better than the text.
   const vectors = await embed(
@@ -167,6 +180,7 @@ export async function indexRepo(
       name,
       JSON.stringify({ commit: repo.commit ?? null, ...tests }),
     ]);
+    await client.query("UPDATE repos SET conventions = $2 WHERE name = $1", [name, JSON.stringify(conventions)]);
     if (fullReason) {
       await client.query("DELETE FROM chunks WHERE repo = $1", [name]);
     } else {
@@ -223,6 +237,7 @@ export async function indexRepo(
     chunksEmbedded: rows.length,
     fullReason,
     tests,
+    conventions,
     durationMs: Date.now() - started,
   };
   // Local embeddings: no tokens billed, cost is 0.

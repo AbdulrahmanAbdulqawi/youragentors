@@ -50,6 +50,9 @@ export async function migrate(db: Db): Promise<void> {
     -- v5 (decision D14): the test suites found when the project was last scanned
     -- ({ commit, suites, notes }). NULL: not looked for yet.
     ALTER TABLE repos ADD COLUMN IF NOT EXISTS detected_tests jsonb;
+    -- The project's way (W2): how the project writes code when it was last indexed, layers 1 and 2
+    -- ({ commit, habits, settings, rulesFiles, areas }). NULL: not measured yet.
+    ALTER TABLE repos ADD COLUMN IF NOT EXISTS conventions jsonb;
 
     -- v5 (decision D14): one test box (a Docker image DevCrew built from its own
     -- recipe) per suite found. state: building, ready or failed; detail: the end of
