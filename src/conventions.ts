@@ -226,8 +226,8 @@ export function semicolonOf(trimmed: string, scanned: ScannedLine): boolean | un
   return false;
 }
 
-/** How one file is indented, and how many of its lines are. */
-function fileIndentation(lines: readonly string[]): { style: Indentation | undefined; indented: number } {
+/** How some lines are indented (a file's, or a change's new lines), and how many of them are. */
+export function fileIndentation(lines: readonly string[]): { style: Indentation | undefined; indented: number } {
   let tabs = 0;
   let spaces = 0;
   let previous: number | undefined = 0;

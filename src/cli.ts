@@ -298,6 +298,7 @@ async function main(argv: string[]): Promise<number> {
           db,
           config,
           callModel: callClaude,
+          project: repo,
           tracer: createReviewTracer(config.langfuse),
           index: indexed ? { repo, embed: await createEmbedder(config.embedding) } : undefined,
         },
