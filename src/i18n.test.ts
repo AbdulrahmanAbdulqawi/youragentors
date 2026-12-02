@@ -204,3 +204,14 @@ test("the page takes the saved language, else the browser's, and is right to lef
   assert.equal(page("en", ["ar-SA"]), "en ltr");
   assert.equal(page("ar", ["en-US"]), "ar rtl");
 });
+
+test("an index job's last line with the project's way's sentence (W4) is all in Arabic", () => {
+  const ready = "The project is ready. Its test boxes are being built in the background (2); the Projects page shows how each one is doing. Rules suggested for you to check: 11.";
+  const refreshed = "Up to date: 3 files re-read, 192 unchanged. No new rules to read: nothing they depend on changed.";
+  for (const line of [ready, refreshed]) assert.doesNotMatch(plain(ar.trServer(line)), /[A-Za-z]{3}/, line);
+  assert.match(plain(ar.trServer(ready)), /قواعد مقترحة لتراجعها: 11\.$/);
+  // Why a reading did not run is written by the server or by Claude's caps: it stays as it was written, after Arabic words.
+  assert.match(plain(ar.trServer("The project is ready. Rules not read: Monthly budget cap reached.")), /^المشروع جاهز\. لم تُقرأ القواعد: Monthly budget cap reached\.$/);
+  const withBoxes = "The project is ready. Its test boxes are being built in the background (2); the Projects page shows how each one is doing. Rules not read: Monthly budget cap reached.";
+  assert.match(plain(ar.trServer(withBoxes)), /^المشروع جاهز\. صناديق اختباره .* لم تُقرأ القواعد: Monthly budget cap reached\.$/);
+});

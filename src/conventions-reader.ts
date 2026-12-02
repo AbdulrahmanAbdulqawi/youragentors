@@ -398,7 +398,8 @@ export async function readConventions(deps: ReaderDeps, project: string): Promis
   try {
     credentials = requireCredentials(config);
   } catch (error) {
-    if (error instanceof ConfigError) return notRead(`no way to call Claude is set up (${error.message})`);
+    // The settings' own message is several lines for a person editing .env; the job's last line needs one sentence.
+    if (error instanceof ConfigError) return notRead("no way to call Claude is set up (an API key, or DEVCREW_AUTH=subscription).");
     throw error;
   }
   let allowanceUsd: number;

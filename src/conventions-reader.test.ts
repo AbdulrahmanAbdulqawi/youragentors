@@ -8,6 +8,9 @@ import { type CallModel, type ModelRequest, ModelError } from "./agent.ts";
 import { parseConfig } from "./config.ts";
 import { buildProfile, languageOf, type ProjectProfile } from "./conventions.ts";
 import { checkReading, cutLines, describeReading, readConventions, type ReadingRecord, sampleOrder, type ShownFile } from "./conventions-reader.ts";
+import { createPersonMoney } from "./person-money.ts";
+import { readingSentence } from "./web.ts";
+import { readFileSync } from "node:fs";
 import type { Db } from "./db.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
@@ -40,7 +43,7 @@ const FILES: Record<string, string> = {
 };
 
 /** A small git project, its profile (layers 1 and 2) as the index would store it, and a fake database around it. */
-function makeProject(options: { spent?: number } = {}) {
+function makeProject(options: { spent?: number; personSpent?: Record<string, number> } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "devcrew-reader-"));
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: root, encoding: "utf8" });
   git("init", "-q", "-b", "main");
@@ -53,8 +56,19 @@ function makeProject(options: { spent?: number } = {}) {
   const commit = git("rev-parse", "HEAD").trim();
   const runs: unknown[][] = [];
   const state: { profile: ProjectProfile | null; record: ReadingRecord | null } = { profile: null, record: null };
+  // The people's ledger (D19, src/person-money.ts): what each person spent this month, and what was added.
+  const personSpend = Object.entries(options.personSpent ?? {}).map(([owner, usd]) => ({ owner, usd }));
   const db = {
     query: async (sql: string, params?: unknown[]) => {
+      if (sql.startsWith("SELECT blocked FROM people")) return { rows: [{ blocked: false }] };
+      if (sql.startsWith("INSERT INTO person_spend")) {
+        personSpend.push({ owner: String(params![0]), usd: Number(params![1]) });
+        return { rows: [] };
+      }
+      if (sql.includes("FROM person_spend")) {
+        const person = personSpend.filter((r) => r.owner === params![0]).reduce((sum, r) => sum + r.usd, 0);
+        return { rows: [{ person, people: personSpend.reduce((sum, r) => sum + r.usd, 0) }] };
+      }
       if (sql.includes("SUM(cost_usd)")) return { rows: [{ spent: options.spent ?? 0 }] };
       if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
       if (sql.startsWith("SELECT root, conventions, conventions_reading")) {
@@ -70,6 +84,7 @@ function makeProject(options: { spent?: number } = {}) {
     db,
     runs,
     state,
+    personSpend,
     measure: async () => {
       const measured = paths.filter((p) => languageOf(p)).map((p) => ({ path: p, text: FILES[p]! }));
       state.profile = await buildProfile(commit, paths, measured, async (p) => FILES[p]);
@@ -273,4 +288,77 @@ test("W3: examples must fall inside the lines shown, a range included; a pattern
   assert.deepEqual(capped.dropped, { "over the limit": 3 });
   const long = checkReading(reply(["src/a.ts:1"]).replace('"r"', JSON.stringify("x".repeat(201))), shown, ["src/a.ts"]);
   assert.deepEqual(long.dropped, { "empty or too long": 1 });
+});
+
+// ----------------------------------------------------------------------------- W4: after Add and Refresh, whose money
+
+test("W4: after an index, the owner's reading is the owner's money and a person's is their own, held to their limit", async () => {
+  const people = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_MAX_USD_PER_MONTH: "20", DEVCREW_MAX_USD_PER_PERSON_MONTH: "5" });
+  // The owner: the CallModel as it is; nothing goes to the people's ledger.
+  const owner = makeProject();
+  try {
+    await owner.measure();
+    const model = fakeModel([GOOD_REPLY]);
+    const money = createPersonMoney({ db: owner.db, config: () => people, callModel: model.callModel });
+    const read = await readConventions({ db: owner.db, config: people, callModel: money.callModelFor("owner") }, "shop");
+    assert.equal(read.status, "read");
+    assert.equal(readingSentence(read), " Rules suggested for you to check: 2.");
+    assert.deepEqual(owner.personSpend, [], "the owner's reading is not a person's spending");
+  } finally {
+    owner.cleanup();
+  }
+
+  // A person with $4.95 of their $5.00 left spent: the call is allowed only what is left, and its cost is theirs.
+  const person = makeProject({ personSpent: { "github:7": 4.95 } });
+  try {
+    await person.measure();
+    const model = fakeModel([GOOD_REPLY]);
+    const money = createPersonMoney({ db: person.db, config: () => people, callModel: model.callModel });
+    const read = await readConventions({ db: person.db, config: people, callModel: money.callModelFor("github:7") }, "shop");
+    assert.equal(read.status, "read");
+    assert.ok(Math.abs(model.requests[0]!.maxUsd - 0.05) < 1e-9, "the person's call is lowered to what is left of their month");
+    assert.deepEqual(person.personSpend.at(-1), { owner: "github:7", usd: 0.03 }, "and its cost is written to their ledger");
+  } finally {
+    person.cleanup();
+  }
+
+  // A person whose month is used up: refused before any model call, said in the job's last line; the index stands.
+  const spent = makeProject({ personSpent: { "github:8": 5 } });
+  try {
+    await spent.measure();
+    const model = fakeModel([GOOD_REPLY]);
+    const money = createPersonMoney({ db: spent.db, config: () => people, callModel: model.callModel });
+    const read = await readConventions({ db: spent.db, config: people, callModel: money.callModelFor("github:8") }, "shop");
+    assert.equal(read.status, "not read");
+    assert.equal(model.requests.length, 0, "no model call");
+    assert.match(readingSentence(read), /^ Rules not read: Your monthly limit of \$5\.00 is used up\. It starts again on 1 [A-Z][a-z]+\. No model call was made\.$/);
+    assert.ok(spent.state.profile, "the index's profile is still there");
+  } finally {
+    spent.cleanup();
+  }
+});
+
+test("W4: no key gives 'Rules not read' in the job's last line, and nothing new to read says so at $0", async () => {
+  const p = makeProject();
+  try {
+    await p.measure();
+    const none = await readConventions({ db: p.db, config: parseConfig({}), callModel: fakeModel([GOOD_REPLY]).callModel }, "shop");
+    assert.match(readingSentence(none), /^ Rules not read: no way to call Claude is set up \(/);
+    const model = fakeModel([GOOD_REPLY]);
+    await readConventions({ db: p.db, config, callModel: model.callModel }, "shop");
+    const kept = await readConventions({ db: p.db, config, callModel: model.callModel }, "shop");
+    assert.equal(readingSentence(kept), " No new rules to read: nothing they depend on changed.");
+    assert.equal(model.requests.length, 1);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test("W4: every index job on the screen goes through indexAndRead, which reads with the money of whoever's project it is", () => {
+  const web = readFileSync(new URL("./web.ts", import.meta.url), "utf8");
+  assert.equal(web.match(/\bindexRepo\(/g)?.length, 1, "indexRepo is called in one place on the screen");
+  const helper = web.slice(web.indexOf("async function indexAndRead("), web.indexOf("async function boxesInBackground("));
+  assert.match(helper, /indexRepo\(/);
+  assert.match(helper, /readConventions\)\(\{ db, config, callModel: money\.callModelFor\(ownerKey\(who\)\) \}, name\)/);
+  assert.equal(web.match(/await indexAndRead\(job, who, root, name\)/g)?.length, 4, "Add from a folder, from GitHub and from an upload, and Refresh");
 });

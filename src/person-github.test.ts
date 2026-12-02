@@ -217,6 +217,8 @@ before(async () => {
       },
       // Indexing a copy embeds its chunks: zeros will do.
       loadEmbedder: async () => (async (texts: string[]) => texts.map(() => new Array(384).fill(0))) as Embedder,
+      // After an index, the rules reader (the project's way, W4): not what these tests are about.
+      readConventions: async () => ({ status: "not read", why: "not in these tests.", costUsd: 0, reading: null }),
       staticDir: path.join(import.meta.dirname, "..", "web"),
       envFile: path.join(dir, ".env"),
       proposalsDir,
@@ -329,7 +331,7 @@ test("a person's repository list is what they gave the App, with their own token
 test("copying and Refresh use the person's own token, and the owner's still use DEVCREW_GITHUB_TOKEN", async () => {
   const copied = await job(a, "/api/projects/github", { repository: "alpha-person/a-new" });
   assert.equal(copied.state, "done", String(copied.message));
-  assert.equal(copied.message, "The project is ready.", "the finished copy's message is whole (no Promise in it)");
+  assert.equal(copied.message, "The project is ready. Rules not read: not in these tests.", "the finished copy's message is whole (no Promise in it), with the rules reader's sentence last (W4)");
   assert.deepEqual(copies.at(-1), { owner: "alpha-person", repo: "a-new", token: tokenOf.get(alpha.id) });
   assert.equal(owners.get("a-new"), "github:5001", "the copy is the person's");
   await job(a, "/api/projects/a-new/refresh", {});

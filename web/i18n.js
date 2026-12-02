@@ -1100,6 +1100,12 @@ arabic({
   "The project is ready.{0}": "المشروع جاهز.{0}",
   "Up to date: {0} files re-read, {1} unchanged.": "محدَّث: أُعيدت قراءة {0} ملف، و{1} بلا تغيير.",
   "Up to date: {0} files re-read, {1} unchanged.{2}": "محدَّث: أُعيدت قراءة {0} ملف، و{1} بلا تغيير.{2}",
+  // The project's way (W4): the rules reader's last sentence at the end of an index job.
+  "Reading how the project writes code.": "نقرأ طريقة المشروع في كتابة الكود.",
+  "{0} Rules suggested for you to check: {1}.": "{0} قواعد مقترحة لتراجعها: {1}.",
+  "{0} No new rules to read: nothing they depend on changed.": "{0} لا قواعد جديدة للقراءة: لم يتغيّر شيء تعتمد عليه.",
+  "{0} Rules not read: {1}": "{0} لم تُقرأ القواعد: {1}",
+  "Rules not read: {0}": "لم تُقرأ القواعد: {0}",
   "Its test boxes are being built in the background ({0}); the Projects page shows how each one is doing.": "صناديق اختباره تُبنى في الخلفية ({0})؛ وصفحة المشاريع تعرض حال كل واحد منها.",
   "Its tests were found ({0}), but they are not run: test boxes are turned off on this screen.": "وُجدت اختباراته ({0})، لكنها لا تعمل: صناديق الاختبار مطفأة على هذه الشاشة.",
   "Bringing in new commits from GitHub.": "نجلب الـ commits الجديدة من GitHub.",
