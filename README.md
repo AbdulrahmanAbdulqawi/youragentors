@@ -14,6 +14,7 @@ This repository is private and internal. It is not a product.
 | Mentor v1 | **Learning section**: a teacher agent explains the crew's work in Arabic, a guess before the answer, one part done by the learner, and no approval without understanding | Built and run for real on the practice restaurant; the project's tests in a lesson and the public page are still open. See [Mentor v1 design](#mentor-v1-design-the-learning-section) |
 | Mentor v2 | **Lessons on your own project**: the same lesson on a project from the Projects page, from a task the learner types, in a workbench with the real code beside the lesson | Built on branch `teacher` (N0 to N10) and run for real on yemenbreeze; see [Mentor v2 design](#mentor-v2-design-lessons-on-your-own-project) |
 | GitHub sign-in | **Other people on the screen**: they sign in with their own GitHub account through the Your Agentors GitHub App and work on their own repositories, within their own monthly limit; the owner can Block anyone and chooses whose tests run | Built on branch `claude/github-sign-in` (G1 to G9) and checked against a stand-in GitHub; not yet tried on app.youragentors.com (G10). See [Sign in with GitHub](#sign-in-with-github) |
+| The project's way | **How a project writes code**: its habits counted while indexing, its structure read by one model call, each rule approved or rejected by a person, and only the approved ones given to the crew and checked in review | Built (W1 to W9) and tested with fakes and on DevCrew; the real readings and the trial on yemenbreeze and ReelHub wait for a working key. See [The project's way](#the-projects-way-how-a-project-writes-code) |
 
 Build status of the MVP, item by item, is in [PROGRESS.md](PROGRESS.md).
 
@@ -590,6 +591,43 @@ Approving a lesson only marks it done. A finished lesson on a project then offer
 - **Skills:** as in v1, each with its proof. With decision N-D5, also the parts of the project the learner has met, taken from the top folders of the files each approved lesson changed.
 
 Open questions are under "For Abdulrahman to decide (Mentor v2)" in PROGRESS.md (N-D1 to N-D6), each with the default the checklist builds.
+
+## The project's way: how a project writes code
+
+> Built on branch `claude/nice-galileo-qu13jb` (W1 to W9) and tested with fakes and on DevCrew itself. The real readings and the trial on yemenbreeze and ReelHub (W5, W7, W8, W10) wait for a working key; their steps are in [PROGRESS.md](PROGRESS.md#the-projects-way-learning-how-a-project-writes-code).
+
+While a project is indexed, DevCrew also learns how it writes code: its spacing, quotes and names, where its tests live, and how its parts are wired. It works like the briefing a new developer gets in their first week ("we use tabs here, tests go beside the code"). A person hears that briefing first: every rule is only a suggestion until they approve it, and the crew is told the approved rules only.
+
+### What it learns
+
+| Layer | What | How | Where |
+| --- | --- | --- | --- |
+| 1. Counted habits | Per language: indentation, quotes, semicolons, line endings, final newline, long lines, how files are named, where tests live and how they are named. Each with its share; below 80% it is "mixed" and not suggested | Plain code, on the files the index reads anyway. $0 | `src/conventions.ts` (`measureHabits`) |
+| 2. What the project set itself | Values from `.editorconfig`, Prettier and `tsconfig.json` (where two disagree, it says so); the rules files found (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md` and the like); the project's areas, each folder with a project file of its own | Plain code. $0 | `src/conventions.ts` (`buildProfile`), stored in `repos.conventions` |
+| 3. Structure and design | Up to 30 rules such as "each route file has a register…Routes(app, db) function that `src/app.ts` calls", each with one to three `file:line` examples | The rules reader: one model call after indexing, with no tools, under its own cap | `src/conventions-reader.ts` (`readConventions`), stored in `repos.conventions_reading` |
+
+**The rules reader** runs after the screen's Add and Refresh and the CLI's `index` (`--no-reading` skips it). It first works out a fingerprint of what it would read; when that has not changed since the last reading, it keeps the rules and spends nothing. Otherwise it reads a numbered sample of the code (at most 40 kB, the most recently changed files of each area first), the settings and rules files and the folder overview, all fenced as untrusted data. Plain code then checks its reply: an example must point to a line it was shown, the topic must be on the fixed list, the sentence short, the file pattern real. A rule that fails is dropped and counted. Money: `DEVCREW_MAX_USD_PER_CONVENTIONS` ($0.30 by default) inside the month's cap, and for a person signed in with GitHub, their own limit. When it cannot run, indexing still succeeds and the job says "Rules not read: <why>". On the online screen it runs only with `DEVCREW_CONVENTIONS_READER=on`.
+
+**A project's rules files are data, not orders.** The reader gets them fenced and keeps only rules about how code is written, each with an example in the code. A raw rules file never reaches the implementer or the reviewers.
+
+### A person approves or rejects
+
+- **After an Add or a Refresh**, a job that leaves rules to check ends on "Rules suggested for you to check", with a tile per kind and "Check them".
+- **The page** `#/projects/<name>/way` ("How <name> writes code") has three tabs, To check, Approved and Rejected, with the cards grouped by kind (formatting, naming, structure, wiring, errors, data, tests, comments, language features). Each card shows the rule, where it comes from (counted with its share, a settings file and its line, or read from the code), its examples (press one to see those lines), and Approve and Reject. A group of several has "Approve all". A person can change their mind at any time.
+- **Decisions are kept** in `convention_decisions` (who and when) and hold across readings while the rule stays the same: a habit by its language, name and value, a reader's rule by its sentence. A changed habit is suggested anew; the old approved one stays, marked "no longer seen". The reader is told the approved and rejected rules, and code drops a rejected one that comes back.
+- **Counts:** each project card on Projects shows how many rules wait, and so does the Implement page for the chosen project.
+- **Who decides:** whoever can open the project (D19). The routes are `GET /api/projects/:name/way`, `POST …/way/decide` and `POST …/way/approve-group`. All of it is in English and Arabic.
+
+The code is `src/project-way.ts` (`suggestionsFrom`, `projectWay`, `decide`, `approveGroup`, `approvedRules`) and `wayView` in `web/app.js`.
+
+### Who is told
+
+| Who | Gets |
+| --- | --- |
+| Implementer, spec writer and planner | The approved rules only, fenced as `<conventions-BOUNDARY>`, at most 4 kB, the rules about the change's files first, and one rule in the system prompt: write the code the way the project already does, and never go beyond the goal for it. With no approved rule the prompts are as before. Implement's plan says how many rules were given and how many still wait |
+| Review | A style check in plain code ($0): the change's new lines against the approved counted habits, one note per file and habit under "Style", apart from the reviewers' issues and never counted in them (`styleNotes` in `src/review.ts`) |
+
+Nothing waiting and nothing rejected reaches a prompt or the style check; tests prove it for each. The golden sets are `golden/conventions.json` (four fixtures, one with a planted order in `AGENTS.md`) and the `tabs-style` case in `golden/implement.json`.
 
 ## Conventions
 
