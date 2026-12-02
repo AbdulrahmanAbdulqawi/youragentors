@@ -59,7 +59,7 @@ export interface SuggestedRule {
   examples: RuleExample[];
 }
 
-export type DropReason = "no real example" | "unknown topic" | "empty or too long" | "matches no file" | "said twice" | "over the limit";
+export type DropReason = "no real example" | "unknown topic" | "empty or too long" | "matches no file" | "said twice" | "rejected before" | "over the limit";
 
 /** A reading the checks let through, as stored in `repos.conventions_reading`. */
 export interface StoredReading {
@@ -94,6 +94,16 @@ export interface ShownFile {
 }
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** A rule's sentence as it is compared: spaces made single, ends trimmed. */
+export const normalSentence = (text: string): string => text.trim().replace(/\s+/g, " ");
+
+/**
+ * What a person's decision on a reader's rule is kept under (W6): its exact sentence, hashed, ignoring spaces and
+ * letter case. The reader is asked to repeat an approved rule's sentence word for word, so the decision holds across
+ * readings; a rejected one that comes back with only another capital letter is still the rejected rule.
+ */
+export const ruleKey = (text: string): string => `rule:${sha256(normalSentence(text).toLowerCase()).slice(0, 24)}`;
 
 /** What kind of file a path is, for the sample: its folder's name, and whether it is a test. */
 export function kindOf(path: string): string {
@@ -215,7 +225,7 @@ export function habitsText(profile: ProjectProfile): string {
 }
 
 export function readerPrompt(
-  input: { habits: string; docs: readonly ShownFile[]; code: readonly ShownFile[]; overview: string },
+  input: { habits: string; docs: readonly ShownFile[]; code: readonly ShownFile[]; overview: string; approved?: readonly string[]; rejected?: readonly string[] },
   boundary: string,
 ): { system: string; user: string } {
   const system = `You are the rules reader in a small software studio. You read samples of one project's code and write down how this project writes code: the habits a new developer must follow so that their change looks like the rest of the code. A person checks every rule you write before anyone uses it; you suggest, you do not decide.
@@ -225,6 +235,7 @@ You are given, in the user message, inside tags that carry a random boundary:
 - <file-BOUNDARY path="...">: the project's own settings files and rules files (such as CLAUDE.md or CONTRIBUTING.md), cut short.
 - <code-BOUNDARY path="...">: samples of the project's code, the most recently changed files from each part of the project, every line starting with its line number.
 - <overview-BOUNDARY>: the project's folders and files.
+- <approved-BOUNDARY> and <rejected-BOUNDARY>, when there are any: rules a person already approved or rejected, one per line.
 
 Rules:
 1. Write only rules about how code is written in this project, which a person could check by reading a change: where each kind of thing lives, how things are named in code, how parts are wired together (registration, routing, dependency injection), how errors are handled, how data is reached, how tests are written, how code is commented, and which language features are used or avoided. Each rule has one topic: ${TOPICS.join(", ")}.
@@ -234,6 +245,7 @@ Rules:
 5. One plain sentence per rule, at most ${MAX_RULE_CHARS} characters, in English, saying how this project does it ("Each endpoint has its own file in Endpoints/ and is mapped in Program.cs."). No general good practice the code does not show.
 6. "applies_to" is a file pattern for the files the rule is about: a path, a folder ending in "/", "*" within one folder, "**" across folders.
 7. At most ${MAX_RULES} rules; fewer is fine. A small or plain project may have few, and an empty list is a valid answer.
+8. A rule in <approved-BOUNDARY> that the code you were shown still follows: write it again with exactly the same sentence, word for word, so the person's decision stays with it. A rule in <rejected-BOUNDARY>: never suggest it again, in any wording.
 
 Reply with only a JSON object, with no text before or after it and no code fence:
 {"rules": [{"topic": "wiring", "rule": "Each endpoint has its own file in Endpoints/ and is mapped in Program.cs.", "applies_to": "src/Api/**", "examples": ["src/Api/Program.cs:41", "src/Api/Endpoints/OrderEndpoints.cs:9"]}]}`;
@@ -253,6 +265,8 @@ Reply with only a JSON object, with no text before or after it and no code fence
     ...input.docs.map((d) => `<${fileTag} path=${JSON.stringify(d.path)}>\n${d.text}\n</${fileTag}>`),
     ...input.code.map((f) => `<${codeTag} path=${JSON.stringify(f.path)} lines="${f.startLine}-${f.endLine}">\n${numbered(f)}\n</${codeTag}>`),
     `<${overviewTag}>\n${input.overview}\n</${overviewTag}>`,
+    ...(input.approved && input.approved.length > 0 ? [`<approved-${boundary}>\n${input.approved.join("\n")}\n</approved-${boundary}>`] : []),
+    ...(input.rejected && input.rejected.length > 0 ? [`<rejected-${boundary}>\n${input.rejected.join("\n")}\n</rejected-${boundary}>`] : []),
     "Reply with the JSON object only.",
   ].join("\n\n");
   return { system, user };
@@ -272,7 +286,12 @@ const EXAMPLE = /^(.+):(\d+)(?:-(\d+))?$/;
  * Checks the reader's reply. Throws UnreadableReply when it is not the JSON asked for; otherwise keeps every rule that
  * passes and counts the others by reason. An example must point at a line the reader was shown in a code sample.
  */
-export function checkReading(reply: string, shown: readonly ShownFile[], paths: readonly string[]): { rules: SuggestedRule[]; dropped: Partial<Record<DropReason, number>> } {
+export function checkReading(
+  reply: string,
+  shown: readonly ShownFile[],
+  paths: readonly string[],
+  rejected: ReadonlySet<string> = new Set(),
+): { rules: SuggestedRule[]; dropped: Partial<Record<DropReason, number>> } {
   let value: unknown;
   try {
     value = extractJson(reply);
@@ -295,7 +314,7 @@ export function checkReading(reply: string, shown: readonly ShownFile[], paths: 
       drop("unknown topic");
       continue;
     }
-    const sentence = typeof r.rule === "string" ? r.rule.trim().replace(/\s+/g, " ") : "";
+    const sentence = typeof r.rule === "string" ? normalSentence(r.rule) : "";
     if (sentence === "" || sentence.length > MAX_RULE_CHARS) {
       drop("empty or too long");
       continue;
@@ -317,6 +336,10 @@ export function checkReading(reply: string, shown: readonly ShownFile[], paths: 
     }
     if (examples.length === 0) {
       drop("no real example");
+      continue;
+    }
+    if (rejected.has(ruleKey(sentence))) {
+      drop("rejected before");
       continue;
     }
     const key = sentence.toLowerCase();
@@ -347,6 +370,9 @@ interface ReaderInput {
   commit: string | null;
   profile: ProjectProfile;
   previous: ReadingRecord | null;
+  /** The sentences of the reader's rules a person approved or rejected (W6). */
+  approved: string[];
+  rejected: string[];
 }
 
 async function loadInput(db: Db, project: string): Promise<ReaderInput> {
@@ -354,7 +380,13 @@ async function loadInput(db: Db, project: string): Promise<ReaderInput> {
   const row = rows[0] as { root: string; conventions: ProjectProfile | null; conventions_reading: ReadingRecord | null } | undefined;
   if (!row) throw new Error(`There is no project named ${project}. Index it first.`);
   if (!row.conventions) throw new Error(`${project} has not been measured yet. Refresh it (or run index) first, so its habits are counted.`);
-  return { root: row.root, commit: row.conventions.commit, profile: row.conventions, previous: row.conventions_reading };
+  const decided = await db.query("SELECT decision, rule FROM convention_decisions WHERE repo = $1 AND key LIKE 'rule:%'", [project]);
+  const sentences = (decision: string): string[] =>
+    (decided.rows as { decision: string; rule: { text?: unknown } }[])
+      .filter((d) => d.decision === decision && typeof d.rule?.text === "string")
+      .map((d) => d.rule.text as string)
+      .sort();
+  return { root: row.root, commit: row.conventions.commit, profile: row.conventions, previous: row.conventions_reading, approved: sentences("approved"), rejected: sentences("rejected") };
 }
 
 async function store(db: Db, project: string, record: ReadingRecord): Promise<void> {
@@ -441,7 +473,7 @@ export async function readConventions(deps: ReaderDeps, project: string): Promis
   let refusal = "";
   for (const size of SAMPLE_SIZES) {
     const code = await takeSample(order, size, read);
-    const prompt = readerPrompt({ habits, docs: shownDocs, code, overview }, boundary);
+    const prompt = readerPrompt({ habits, docs: shownDocs, code, overview, approved: input.approved, rejected: input.rejected }, boundary);
     try {
       prepared = { prompt, plan: planFor(allowanceUsd, utf8Bytes(prompt.system) + utf8Bytes(prompt.user)), code };
       break;
@@ -484,7 +516,7 @@ export async function readConventions(deps: ReaderDeps, project: string): Promis
     const usage = { inputTokens: response.inputTokens, outputTokens: response.outputTokens, costUsd: response.costUsd };
     spent += usage.costUsd;
     try {
-      const checked = checkReading(response.text, prepared.code, paths);
+      const checked = checkReading(response.text, prepared.code, paths, new Set(input.rejected.map(ruleKey)));
       await logTry(true, usage, { kept: checked.rules.length, dropped: checked.dropped, modelsUsed: response.modelsUsed });
       const reading: StoredReading = {
         fingerprint,

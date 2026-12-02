@@ -51,6 +51,7 @@ import type { Embedder } from "./embed.ts";
 import { describeSuite, type FoundSuite } from "./detect-tests.ts";
 import { indexRepo, type IndexResult } from "./indexer.ts";
 import { readConventions, type ReadingOutcome } from "./conventions-reader.ts";
+import { approveGroup, decide, GROUP_ORDER, projectWay, UnknownRule, type WayGroup } from "./project-way.ts";
 import { buildBoxes, currentRecipes, isBuilding, suiteKey } from "./test-boxes.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
 import { gitRead } from "./repo.ts";
@@ -1536,6 +1537,45 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             ...(r.plain ? { plain: r.plain } : {}),
           })),
         };
+      },
+    },
+    {
+      // The project's way (W6): the suggestions to check, and the approved and rejected rules, of one of `who`'s
+      // projects; another person's answers 404 (D19).
+      method: "GET",
+      pattern: /^\/api\/projects\/([^/]+)\/way$/,
+      whose: "theirs",
+      run: async (match, _request, _url, who) => projectWay(db, (await project(decodeURIComponent(match[1]!), who)).name),
+    },
+    {
+      // Approve or reject one rule: a suggestion waiting, or one already decided (a person may change their mind).
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/way\/decide$/,
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const { name } = await project(decodeURIComponent(match[1]!), who);
+        const body = await readJson(request);
+        const key = text(body, "key");
+        const decision = body.decision;
+        if (decision !== "approved" && decision !== "rejected") throw new HttpError(400, 'A decision is "approved" or "rejected".');
+        try {
+          return await decide(db, name, key, decision, ownerKey(who));
+        } catch (error) {
+          if (error instanceof UnknownRule) throw new HttpError(404, "That rule is no longer suggested here. Reload the page.");
+          throw error;
+        }
+      },
+    },
+    {
+      // "Approve all in this group": every suggestion of one group still waiting.
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/way\/approve-group$/,
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const { name } = await project(decodeURIComponent(match[1]!), who);
+        const group = text(await readJson(request), "group");
+        if (!(GROUP_ORDER as readonly string[]).includes(group)) throw new HttpError(400, "There is no such group of rules.");
+        return approveGroup(db, name, group as WayGroup, ownerKey(who));
       },
     },
     {

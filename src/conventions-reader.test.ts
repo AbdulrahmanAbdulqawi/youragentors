@@ -43,7 +43,7 @@ const FILES: Record<string, string> = {
 };
 
 /** A small git project, its profile (layers 1 and 2) as the index would store it, and a fake database around it. */
-function makeProject(options: { spent?: number; personSpent?: Record<string, number> } = {}) {
+function makeProject(options: { spent?: number; personSpent?: Record<string, number>; decided?: { decision: string; text: string }[] } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "devcrew-reader-"));
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: root, encoding: "utf8" });
   git("init", "-q", "-b", "main");
@@ -71,6 +71,9 @@ function makeProject(options: { spent?: number; personSpent?: Record<string, num
       }
       if (sql.includes("SUM(cost_usd)")) return { rows: [{ spent: options.spent ?? 0 }] };
       if (sql.includes("INSERT INTO runs")) runs.push(params ?? []);
+      if (sql.startsWith("SELECT decision, rule FROM convention_decisions")) {
+        return { rows: (options.decided ?? []).map((d) => ({ decision: d.decision, rule: { text: d.text } })) };
+      }
       if (sql.startsWith("SELECT root, conventions, conventions_reading")) {
         return { rows: [{ root, conventions: state.profile, conventions_reading: state.record }] };
       }
@@ -374,6 +377,33 @@ test("switched off on this screen (DEVCREW_CONVENTIONS_READER=off), nothing is r
     assert.equal(model.requests.length, 0);
     assert.equal(outcome.costUsd, 0);
     assert.equal(readingSentence(outcome), " Rules not read: the rules reader is off on this screen (DEVCREW_CONVENTIONS_READER).");
+  } finally {
+    p.cleanup();
+  }
+});
+
+// ------------------------------------------------------------------------- W6: what a person decided reaches the reader
+
+test("W6: the reader is told the approved and rejected rules, fenced, and a rejected sentence it repeats is dropped", async () => {
+  const p = makeProject({
+    decided: [
+      { decision: "rejected", text: "Services are registered in Program.cs with AddScoped." },
+      { decision: "approved", text: "Each group of endpoints has its own static class in Endpoints/." },
+    ],
+  });
+  try {
+    await p.measure();
+    const model = fakeModel([GOOD_REPLY]);
+    const outcome = await readConventions({ db: p.db, config, callModel: model.callModel }, "shop");
+    assert.equal(outcome.status, "read");
+    if (outcome.status !== "read") return;
+    assert.deepEqual(outcome.reading.rules.map((r) => r.rule), ["Each group of endpoints has its own static class in Endpoints/."]);
+    assert.equal(outcome.reading.dropped["rejected before"], 2, "the rejected sentence came back, and its lower-case twin, and both were dropped");
+    assert.equal(outcome.reading.dropped["said twice"], undefined, "its lower-case twin was dropped as rejected, not as a repeat");
+    const user = model.requests[0]!.user;
+    assert.match(user, /<approved-[0-9a-f]{12}>\nEach group of endpoints has its own static class in Endpoints\/\.\n<\/approved-[0-9a-f]{12}>/);
+    assert.match(user, /<rejected-[0-9a-f]{12}>\nServices are registered in Program\.cs with AddScoped\.\n<\/rejected-[0-9a-f]{12}>/);
+    assert.match(model.requests[0]!.system, /never suggest it again/);
   } finally {
     p.cleanup();
   }

@@ -1106,6 +1106,8 @@ arabic({
   "{0} No new rules to read: nothing they depend on changed.": "{0} لا قواعد جديدة للقراءة: لم يتغيّر شيء تعتمد عليه.",
   "{0} Rules not read: {1}": "{0} لم تُقرأ القواعد: {1}",
   "Rules not read: {0}": "لم تُقرأ القواعد: {0}",
+  "That rule is no longer suggested here. Reload the page.": "لم تعد هذه القاعدة مقترحة هنا. أعد تحميل الصفحة.",
+  "There is no such group of rules.": "لا توجد مجموعة قواعد بهذا الاسم.",
   "Its test boxes are being built in the background ({0}); the Projects page shows how each one is doing.": "صناديق اختباره تُبنى في الخلفية ({0})؛ وصفحة المشاريع تعرض حال كل واحد منها.",
   "Its tests were found ({0}), but they are not run: test boxes are turned off on this screen.": "وُجدت اختباراته ({0})، لكنها لا تعمل: صناديق الاختبار مطفأة على هذه الشاشة.",
   "Bringing in new commits from GitHub.": "نجلب الـ commits الجديدة من GitHub.",
