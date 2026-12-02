@@ -43,6 +43,7 @@ import { buildErrors, type LiveTests, MAX_BUILD_ERRORS } from "./test-progress.t
 import { type BaseRunCache, runTestSuites, type TestOutcome } from "./test-run.ts";
 import { indexSearchTool, type ReviewResult, reviewAsJson, runReview } from "./review.ts";
 import type { Spec } from "./spec.ts";
+import { type CrewWay, crewWay, wayText } from "./project-way.ts";
 
 /** The implementer's share of an implement run's allowance; the review gets the rest, up to its own cap. */
 export const IMPLEMENTER_SHARE = 0.5;
@@ -137,6 +138,8 @@ export interface PlannedImplement {
   /** Whether the prompt offers `search`: runImplement must then be given the index. */
   searchAvailable: boolean;
   prepared: PreparedImplementer;
+  /** The project's way (W7): approved rules, how many fit in the prompt, and how many still wait; undefined when no project was named. */
+  way?: { approved: number; shown: number; waiting: number };
 }
 
 /**
@@ -145,12 +148,20 @@ export interface PlannedImplement {
  * DiffError when the repository or the base is not what was asked for.
  */
 export async function planImplement(
-  deps: Pick<ImplementDeps, "db" | "config"> & { searchAvailable: boolean },
+  deps: Pick<ImplementDeps, "db" | "config"> & {
+    searchAvailable: boolean;
+    /** The project, whose approved rules the implementer is given (W7). */
+    project?: string;
+    /** The rules themselves, in place of the project's: for a fixture that is not indexed (the golden set). */
+    way?: CrewWay;
+  },
   repoPath: string,
   base: string,
   spec: Spec,
 ): Promise<PlannedImplement> {
   const { config } = deps;
+  const crew = deps.way ?? (deps.project ? await crewWay(deps.db, deps.project) : undefined);
+  const way = crew ? wayText(crew.rules, spec.files) : { text: "", shown: 0 };
   const repoRoot = await resolveRepo(repoPath);
   const baseCommit = await resolveCommit(repoRoot, base);
   const allowanceUsd = allowanceForRun(
@@ -162,6 +173,7 @@ export async function planImplement(
     price: priceFor(config.model).price,
     toolNames: readingToolNames(deps.searchAvailable),
     repoFiles: await fileList(repoRoot, baseCommit),
+    way: way.text,
   });
   return {
     repoRoot,
@@ -171,7 +183,17 @@ export async function planImplement(
     reviewCapUsd: Math.min(config.budget.maxUsdPerReview, allowanceUsd * (1 - IMPLEMENTER_SHARE)),
     searchAvailable: deps.searchAvailable,
     prepared,
+    ...(crew ? { way: { approved: crew.rules.length, shown: way.shown, waiting: crew.waiting } } : {}),
   };
+}
+
+/** What the plan says of the project's way (W7), or nothing when no project was named. */
+export function describeWay(way: PlannedImplement["way"]): string | undefined {
+  if (!way) return undefined;
+  const waiting = way.waiting > 0 ? `; ${way.waiting} more wait for you on the project's page` : "";
+  if (way.approved === 0) return `The project's way: no approved rules yet, so the implementer is told none${waiting}.`;
+  const fit = way.shown < way.approved ? ` (${way.shown} fit in its prompt)` : "";
+  return `The project's way: ${way.approved} approved rule${way.approved === 1 ? "" : "s"} given to the implementer${fit}${waiting}.`;
 }
 
 /** The plan in a few lines, for the terminal. */
@@ -185,7 +207,8 @@ export function describePlan(config: Config, planned: PlannedImplement): string 
     `Budget: allowance $${planned.allowanceUsd.toFixed(2)} (cap $${config.budget.maxUsdPerImplement.toFixed(2)}): ` +
       `implementer $${plan.allowanceUsd.toFixed(2)}, up to ${plan.toolCalls} tool calls while that lasts; ` +
       `review of the proposal up to $${planned.reviewCapUsd.toFixed(2)}. Model ${config.model}.`,
-  ].join("\n");
+    describeWay(planned.way),
+  ].filter((line) => line !== undefined).join("\n");
 }
 
 /** What one round did: the first proposal, or a fix of DevCrew's own findings (v3, item 2.2). */

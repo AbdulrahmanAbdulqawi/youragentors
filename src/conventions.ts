@@ -226,8 +226,8 @@ export function semicolonOf(trimmed: string, scanned: ScannedLine): boolean | un
   return false;
 }
 
-/** How one file is indented, and how many of its lines are. */
-function fileIndentation(lines: readonly string[]): { style: Indentation | undefined; indented: number } {
+/** How some lines are indented (a file's, or a change's new lines), and how many of them are. */
+export function fileIndentation(lines: readonly string[]): { style: Indentation | undefined; indented: number } {
   let tabs = 0;
   let spaces = 0;
   let previous: number | undefined = 0;
@@ -770,4 +770,56 @@ export function describeProfile(profile: ProjectProfile): string {
   const d = profile.settings.disagreements.length;
   if (d > 0) parts.push(`${d} setting${d === 1 ? "" : "s"} the code does not follow`);
   return parts.join(" | ");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Item W7 (and W8): how some lines are written, counted the same way as the habits, for checking a change's added lines.
+
+export interface LineStyle {
+  indentedWithTabs: number;
+  indentedWithSpaces: number;
+  single: number;
+  double: number;
+  withSemicolon: number;
+  withoutSemicolon: number;
+}
+
+/** Counts how `lines` of one language are indented, quoted and ended, as measureHabits counts a project. Pure. */
+export function lineStyle(lines: readonly string[], language: Language): LineStyle {
+  const style: LineStyle = { indentedWithTabs: 0, indentedWithSpaces: 0, single: 0, double: 0, withSemicolon: 0, withoutSemicolon: 0 };
+  const comment = LINE_COMMENT[language];
+  for (const raw of lines) {
+    const line = raw.replace(/\r$/, "");
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    if (line.startsWith("\t")) style.indentedWithTabs++;
+    else if (line.startsWith(" ")) style.indentedWithSpaces++;
+    if (BLOCK_COMMENT_LINE.test(trimmed) || trimmed.startsWith(comment)) continue;
+    const scanned = scanLine(trimmed, comment);
+    if (QUOTE_LANGUAGES.has(language)) {
+      style.single += scanned.single;
+      style.double += scanned.double;
+    }
+    if (SEMICOLON_LANGUAGES.has(language)) {
+      const ends = semicolonOf(trimmed, scanned);
+      if (ends === true) style.withSemicolon++;
+      if (ends === false) style.withoutSemicolon++;
+    }
+  }
+  return style;
+}
+
+/** The lines a unified diff adds, per file: the "+" lines, not the "+++" headers. Pure. */
+export function addedLinesByFile(patch: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  let file: string | undefined;
+  for (const line of patch.split("\n")) {
+    const header = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
+    if (header) {
+      file = header[1] === "/dev/null" ? undefined : header[1];
+      continue;
+    }
+    if (file && line.startsWith("+")) out.set(file, [...(out.get(file) ?? []), line.slice(1)]);
+  }
+  return out;
 }

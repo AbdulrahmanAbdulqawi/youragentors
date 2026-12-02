@@ -432,3 +432,26 @@ test("a person whose GitHub is forgotten is asked to sign in again, and is never
   assert.match(JSON.parse(list.text).error, /Sign in with GitHub again/);
   assert.deepEqual(since(from), [], "GitHub was not asked anything, with anyone's token");
 });
+
+test("the project's way (W6): a person sees and decides only on their own project's rules; another's answers 404", async () => {
+  // Fresh sessions: earlier tests sign people out and forget them.
+  const a = await signIn(alpha);
+  const b = await signIn(beta);
+  const owner = sessionOf(await send("POST", "/api/sign-in", undefined, { password }));
+  // Their own project: its way, empty here because this stand-in database never measured it.
+  const own = await send("GET", "/api/projects/a-proj/way", a);
+  assert.equal(own.status, 200, own.text);
+  assert.deepEqual(JSON.parse(own.text).toCheck, []);
+  // Another person's project, and the owner's, answer as if they did not exist, before anything is read or decided.
+  for (const [who, name] of [[b, "a-proj"], [a, "shop"], [owner, "a-proj"]] as const) {
+    assert.equal((await send("GET", `/api/projects/${name}/way`, who)).status, 404);
+    assert.equal((await send("POST", `/api/projects/${name}/way/decide`, who, { key: "habit:typescript:indentation:2 spaces", decision: "approved" })).status, 404);
+    assert.equal((await send("POST", `/api/projects/${name}/way/approve-group`, who, { group: "formatting" })).status, 404);
+  }
+  // On their own project, a bad request is refused in plain words; an unknown rule is a 404 that says to reload.
+  assert.equal((await send("POST", "/api/projects/a-proj/way/decide", a, { key: "habit:x", decision: "maybe" })).status, 400);
+  assert.equal((await send("POST", "/api/projects/a-proj/way/approve-group", a, { group: "everything" })).status, 400);
+  const unknown = await send("POST", "/api/projects/a-proj/way/decide", a, { key: "habit:typescript:indentation:2 spaces", decision: "approved" });
+  assert.equal(unknown.status, 404);
+  assert.match(JSON.parse(unknown.text).error, /no longer suggested here/);
+});

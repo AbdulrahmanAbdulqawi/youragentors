@@ -811,6 +811,22 @@ async function jobView(id) {
   const spentOf = h("span", { class: "spent-of" }, "");
   const ranFor = h("span", { class: "spent-of" }, "");
   /** Once the job has ended: the bot in its last pose, and the stamp says how it ended. */
+  // A refresh that left rules for the person to check (W9): what was suggested, by kind, and "Check them".
+  const waySuggested = (job) => {
+    title.textContent = tr("Rules suggested for you to check.");
+    ended("wave", "Needs you.");
+    fill(progress);
+    fill(extra, h("div", { class: "way-suggested" },
+      h("p", { class: "way-count" }, h("strong", { class: "way-big" }, String(job.way.toCheck)), h("span", {}, "rules suggested")),
+      h("ul", { class: "way-kinds", "aria-label": "By kind" }, job.way.groups.map(([group, n]) => {
+        const [tile, label] = WAY_GROUPS[group] ?? WAY_GROUPS.structure;
+        return h("li", { title: `${tr(label)}: ${n}` }, h("span", { class: "way-tile" }, icon(tile, { size: 52 }), h("span", { class: "count-badge" }, String(n))), h("span", {}, label));
+      })),
+      h("p", { class: "small muted" }, "Until you approve them, the crew is told nothing new about how this project writes code."),
+      h("div", { class: "row" },
+        h("a", { class: "btn primary big", href: `#/projects/${encodeURIComponent(job.project)}/way` }, icon("rule-suggest", { size: 18, tone: "current", stamp: false }), "Check them"),
+        h("a", { class: "btn", href: "#/projects" }, "Later"))));
+  };
   const ended = (pose, words) => {
     fill(figure, bot(pose, { size: 96, label: tr(words), live: false, halo: true }));
     stamp.textContent = tr(words).replace(/\.$/, "");
@@ -882,6 +898,7 @@ async function jobView(id) {
     if (job.state === "done" && job.kind === "plan") return void (location.hash = `#/implement/plan/${job.id}`);
     if (job.state === "done" && job.kind === "plan-run") return void (location.hash = `#/implement/runs/${job.id}`);
     if (job.state === "done" && job.kind === "implement" && job.proposalId) return void (location.hash = `#/proposal/${encodeURIComponent(job.proposalId)}`);
+    if (job.state === "done" && job.kind === "refresh" && job.way?.toCheck > 0) return void waySuggested(job);
     if (job.state === "done") return void (location.hash = "#/projects");
     title.textContent = tr("That did not work.");
     ended("stopped", "Stopped.");
@@ -1594,6 +1611,10 @@ async function projectsView() {
         h("button", { class: `btn${p.state === "stale" ? " primary" : ""}`, type: "button", disabled: Boolean(busy) || othersBusy || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) },
           icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Refresh"),
         h("a", { class: "btn dashed", href: "#/review" }, icon("station-review", { size: 14, tone: "current", stamp: false }), "Review a change"),
+        // The project's way (W9): how it writes code, with the rules waiting for you as a gold count.
+        h("a", { class: `btn${p.rulesToCheck > 0 ? " way-waiting" : ""}`, href: `#/projects/${encodeURIComponent(p.name)}/way`, title: p.rulesToCheck > 0 ? t("{0} rules to check", p.rulesToCheck) : tr("How it writes code") },
+          icon("rule-suggest", { size: 14, tone: "current", stamp: false }), "How it writes code",
+          p.rulesToCheck > 0 && h("span", { class: "count-badge" }, String(p.rulesToCheck))),
         h("button", { class: "btn danger-quiet", type: "button", disabled: Boolean(busy), onclick: () => removeProjectDialog(p, status) }, "Remove…")),
       h("div", { class: "kicker" }, p.root));
   });
@@ -1618,6 +1639,140 @@ async function projectsView() {
     sheet,
     chart,
     cards.length > 0 ? h("div", { class: "sheet-grid" }, cards) : h("div", { class: "sheet" }, h("p", { class: "body" }, "No projects yet. Add one above.")))];
+}
+
+// ---------------------------------------------------------------- the project's way (W9)
+
+/** Each kind of rule: its tile (web/icons.js) and its name on the page. */
+const WAY_GROUPS = {
+  formatting: ["way-formatting", "Formatting"],
+  naming: ["way-naming", "Naming"],
+  structure: ["way-structure", "Where things live"],
+  wiring: ["way-wiring", "Wiring"],
+  errors: ["way-errors", "Errors"],
+  data: ["way-data", "Data"],
+  tests: ["way-tests", "Tests"],
+  comments: ["way-comments", "Comments"],
+  "language features": ["way-language", "Language features"],
+};
+const WAY_TABS = [["check", "To check", "rule-suggest"], ["approved", "Approved", "crew-correctness"], ["rejected", "Rejected", "way-reject"]];
+const WAY_EMPTY = {
+  check: "Nothing to check. The crew follows the rules you approved from its next run.",
+  approved: "No rules approved yet. Until you approve some, the crew is told nothing about how this project writes code.",
+  rejected: "Nothing rejected.",
+};
+
+/**
+ * How a project writes code (the project's way, W9): the suggestions to check, the approved and the rejected rules,
+ * grouped by kind; each card with where it comes from and its examples, whose lines open on press. Approve and Reject
+ * are the person's decision, kept on the server (src/project-way.ts); only approved rules reach the crew.
+ */
+async function wayView(name) {
+  const base = `/api/projects/${encodeURIComponent(name)}/way`;
+  let way = await api(base);
+  let tab = "check";
+  let open = "";
+  const error = h("div", {});
+  const tabs = h("div", { class: "way-tabs", role: "group", "aria-label": "Rules" });
+  const body = h("div", { class: "way-body" });
+  const side = h("aside", { class: "way-side" });
+  const listOf = { check: () => way.toCheck, approved: () => way.approved, rejected: () => way.rejected };
+
+  const send = async (path, payload) => {
+    try {
+      way = await api(`${base}/${path}`, payload);
+      fill(error);
+      draw();
+    } catch (problem) {
+      fill(error, failure(problem));
+    }
+  };
+
+  const source = (r) => {
+    if (r.source.kind === "counted") {
+      const share = Math.round((r.source.share ?? 0) * 100);
+      const bar = h("span", { class: "way-meter-fill" });
+      bar.style.width = `${share}%`;
+      return h("span", { class: "way-source from-count", title: t("Counted: {0} of what was read", `${share}%`) },
+        icon("ui-bars", { size: 14, tone: "current", stamp: false }), h("span", { class: "way-meter", "aria-hidden": "true" }, bar), `${share}%`);
+    }
+    if (r.source.kind === "settings") return h("span", { class: "way-source from-settings", title: tr("Set in the project's own settings file") }, icon("run-spec", { size: 14, tone: "current", stamp: false }), asIs(r.source.from ?? ""));
+    return h("span", { class: "way-source from-code", title: tr("Read from the code by the rules reader") }, icon("rule-suggest", { size: 14, tone: "current", stamp: false }), "Read from the code");
+  };
+
+  const linesOf = (ex) => {
+    const lines = way.lines?.[`${ex.path}:${ex.line}`];
+    return h("figure", { class: "cited way-lines" },
+      h("figcaption", {}, asIs(ex.path), " · ", t("line {0}", ex.line)),
+      lines
+        ? h("pre", { dir: "ltr" }, lines.map((l) => h("span", { class: `way-line${l.hit ? " hit" : ""}` }, h("span", { class: "cited-n" }, String(l.n)), l.text)))
+        : h("p", { class: "small muted" }, "This file has changed since, so its lines cannot be shown."));
+  };
+
+  const card = (r) => {
+    const decided = r.decision;
+    const pressed = (ex) => open === `${r.key}|${ex.path}:${ex.line}`;
+    const shown = r.examples.find(pressed);
+    return h("article", { class: `way-card${decided ? ` ${decided}` : ""}` },
+      decided && h("span", { class: `way-stamp ${decided}`, "aria-hidden": "true" }, decided === "approved" ? "Approved" : "Rejected"),
+      h("div", { class: "way-main" },
+        h("p", { class: "way-rule", dir: "ltr", lang: "en" }, asIs(r.text)),
+        h("div", { class: "way-meta" },
+          source(r),
+          r.examples.map((ex) => h("button", { class: `way-example${pressed(ex) ? " on" : ""}`, type: "button", title: `${ex.path}:${ex.line}`, "aria-expanded": String(pressed(ex)),
+            onclick: () => { open = pressed(ex) ? "" : `${r.key}|${ex.path}:${ex.line}`; draw(); } },
+            icon("run-index", { size: 14, tone: "current", stamp: false }), asIs(`${ex.path.split("/").pop()}:${ex.line}`)))),
+        decided === "approved" && r.seen === false && h("p", { class: "notice warn" }, "No longer seen in the code. It stays approved until you reject it."),
+        shown && linesOf(shown),
+        decided && h("p", { class: "small muted" }, t("Decided {0}", when(r.at)))),
+      h("div", { class: "way-actions" },
+        decided !== "rejected" && h("button", { class: "way-decide reject", type: "button", onclick: () => send("decide", { key: r.key, decision: "rejected" }) }, icon("way-reject", { size: 40, stamp: false }), "Reject"),
+        decided !== "approved" && h("button", { class: "way-decide approve", type: "button", onclick: () => send("decide", { key: r.key, decision: "approved" }) }, icon("crew-correctness", { size: 40, stamp: false }), "Approve")));
+  };
+
+  const group = ([id, rules]) => {
+    const [tile, label] = WAY_GROUPS[id] ?? WAY_GROUPS.structure;
+    return h("section", { class: "way-group", "aria-label": label },
+      h("div", { class: "way-group-head" }, icon(tile, { size: 40 }), h("h2", {}, label), h("span", { class: "count-badge" }, String(rules.length)),
+        tab === "check" && rules.length > 1 && h("button", { class: "btn", type: "button", onclick: () => send("approve-group", { group: id }) },
+          icon("ui-check", { size: 14, tone: "current", stamp: false }), t("Approve all {0}", rules.length))),
+      rules.map(card));
+  };
+
+  const crew = () => {
+    const waiting = way.toCheck.length;
+    const row = (stamp, count, targets, said) => h("div", { class: "way-crew-row" },
+      icon(stamp, { size: 34, stamp: false }), h("strong", {}, String(count)), h("span", { class: "way-arrow" }, icon("ui-arrow", { size: 16, tone: "muted", stamp: false })),
+      h("span", { class: "way-crew-targets" }, targets.map((name) => icon(name, { size: 28, stamp: false }))), h("span", { class: "small muted" }, said));
+    return h("section", { class: "sheet way-crew", "aria-label": "What the crew gets" },
+      h("div", { class: "row" }, bot(waiting > 0 ? "wave" : "cheer", { size: 80, live: false }),
+        h("p", { class: "way-count" }, h("strong", { class: "way-big" }, String(waiting)), h("span", {}, waiting > 0 ? "need you" : "all checked"))),
+      row("crew-correctness", way.approved.length, ["crew-planner", "crew-implementer", "crew-correctness"], "the crew follows these"),
+      row("rule-suggest", waiting, ["ui-lock"], "not used yet"),
+      row("way-reject", way.rejected.length, ["ui-lock"], "never used"));
+  };
+
+  const draw = () => {
+    fill(tabs, WAY_TABS.map(([id, label, stamp]) => h("button", { class: `way-tab${tab === id ? " on" : ""}`, type: "button", "aria-pressed": String(tab === id), onclick: () => { tab = id; open = ""; draw(); } },
+      icon(stamp, { size: 28, stamp: false }), label, h("span", { class: "count-badge" }, String(listOf[id]().length)))));
+    const byGroup = new Map();
+    for (const r of listOf[tab]()) byGroup.set(r.group, [...(byGroup.get(r.group) ?? []), r]);
+    fill(body, byGroup.size === 0 ? h("div", { class: "way-empty" }, WAY_EMPTY[tab]) : [...byGroup].map(group));
+    fill(side, crew(), h("p", { class: "small way-note" }, "A Refresh that finds nothing new costs nothing and keeps your decisions."));
+  };
+  draw();
+
+  return [h("section", { class: "page way-page" },
+    h("p", { class: "kicker" }, h("a", { href: "#/projects" }, "Projects"), " / ", asIs(name)),
+    h("div", { class: "page-head" }, h("h1", { class: "page-title" }, t("How {0} writes code", name))),
+    h("p", { class: "way-facts" },
+      way.commit && h("span", {}, t("Counted at {0}", way.commit.slice(0, 7))),
+      way.readAt && h("span", {}, t("Rules read {0}", when(way.readAt)))),
+    way.notRead && h("p", { class: "notice warn" }, t("Rules not read: {0}", way.notRead)),
+    way.commit === null && h("p", { class: "notice" }, "This project has not been read yet. Refresh it on Projects first."),
+    error,
+    tabs,
+    h("div", { class: "way-cols" }, body, side))];
 }
 
 // ---------------------------------------------------------------- ask
@@ -2668,6 +2823,16 @@ async function newChangeView() {
     }
   }
   project.addEventListener("change", loadBranches);
+  // The project's way (W9): rules waiting for the person on the chosen project; the crew uses only the approved ones.
+  const waiting = h("div", {});
+  const showWaiting = () => {
+    const n = projects.find((p) => p.name === project.value)?.rulesToCheck ?? 0;
+    fill(waiting, n > 0 && h("p", { class: "notice info" }, icon("rule-suggest", { size: 16, tone: "current", stamp: false }), " ",
+      t("{0} rules to check on this project: the crew follows only the ones you approve.", n), " ",
+      h("a", { href: `#/projects/${encodeURIComponent(project.value)}/way` }, "Check them")));
+  };
+  project.addEventListener("change", showWaiting);
+  showWaiting();
   draft.addEventListener("click", async () => {
     if (!ticket.value.trim()) return fill(status, h("div", { class: "notice" }, "Write the ticket first."));
     draft.disabled = true;
@@ -2692,6 +2857,7 @@ async function newChangeView() {
         h("div", { class: "pair" },
           h("div", { class: "field" }, h("label", { for: "n-project" }, "Project"), project),
           h("div", { class: "field" }, h("label", { for: "n-base" }, "Starting from"), base)),
+        waiting,
         h("div", { class: "field" }, h("label", { for: "n-ticket" }, "The ticket"), ticket),
         h("hr", { class: "divider" }),
         h("div", { class: "pair" },
@@ -4162,7 +4328,8 @@ async function route() {
   const here = location.hash;
   let content;
   try {
-    if (section === "projects") content = await projectsView();
+    if (section === "projects" && id && sub === "way") content = await wayView(decodeURIComponent(id));
+    else if (section === "projects") content = await projectsView();
     else if (section === "ask") content = await askView();
     else if (section === "history") content = await historyView();
     else if (section === "settings") content = await settingsView();

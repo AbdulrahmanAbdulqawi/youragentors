@@ -63,6 +63,17 @@ const STAMPS = {
   "rule-secrets": tile([sh(circle(25, 31, 5.5), "", G, 2.5), sh("M30.5 31H45v5M41 31v4", "", G, 2.5), sh("M18 46L46 18", "", R, 3, "", draw("2.6s", true))]),
   "rule-readonly": tile([sh("M20 15h16l8 8v26H20z", P, G, 2.5), sh("M36 15v8h8", "", G, 2), sh("M27 35h11v9H27z", Y, G, 2), sh("M29.5 35v-3a3 3 0 0 1 6 0v3", "", G, 2, "", shut("2.4s"))]),
   "rule-saved": tile([sh("M18 16h24l6 6v26H18z", P, G, 2.5), sh("M24 16v10h14V16", "", G, 2), sh("M24 48V36h16v12", Y, G, 2, "", bob(-1.5, "2s"))]),
+  // The project's way (W9): a square tile for each kind of rule, as drawn on the canvas, and a red stamp for Reject.
+  "way-formatting": tile([sh("M18 20h28", "", G, 3), sh("M18 29h6v16h-6z", Y, G, 1.5), sh("M28 32h18", "", G, 3), sh("M28 42h13", "", G, 3)]),
+  "way-naming": tile([sh("M15 24h21l11 8-11 8H15z", Y, G, 2.5), sh(circle(22, 32, 2.5), P, G, 2)]),
+  "way-structure": tile([sh("M14 21h12l4 4h20v21H14z", P, G, 2.5), sh("M30 31h11v10H30z", Y, G, 2)]),
+  "way-wiring": tile([sh("M24 30l15-7M24 34l15 7", "", G, 2.5), sh(circle(20, 32, 5), Y, G, 2), sh(circle(43, 22, 4), P, G, 2), sh(circle(43, 42, 4), P, G, 2)]),
+  "way-errors": tile([sh("M16 32h12", "", G, 3), sh("M28 32l11-9M28 32l11 9", "", G, 3), sh(circle(43, 20, 4), Y, G, 2), sh("M40 41l6 6M46 41l-6 6", "", R, 2.5)]),
+  "way-data": tile([sh("M20 22c0-4 24-4 24 0v20c0 4-24 4-24 0z", P, G, 2.5), sh("M20 22c0 4 24 4 24 0", "", G, 2), sh("M20 32c0 4 24 4 24 0", "", Y, 2.5)]),
+  "way-tests": tile([sh("M23.5 39h17l3 5.5a1.6 1.6 0 0 1-1.4 2.5H21.9a1.6 1.6 0 0 1-1.4-2.5z", Y), sh("M28 17h8M29 17v10l-9 15.5a2.6 2.6 0 0 0 2.3 3.9h19.4a2.6 2.6 0 0 0 2.3-3.9L35 27V17", "", G, 2.5)]),
+  "way-comments": tile([sh("M16 18h32v20H30l-8 7v-7h-6z", P, G, 2.5), sh("M22 25h20M22 31h13", "", G, 2)]),
+  "way-language": tile([sh("M25 22l-8 10 8 10M39 22l8 10-8 10", "", G, 3), sh("M35 18l-6 28", "", Y, 3)]),
+  "way-reject": stampOf([sh("M24 24l16 16M40 24L24 40", "", R, 4.5)]),
 };
 
 // Plain ink glyphs (no stamp border) for menus, lists and buttons: one ink colour, chosen for the ground they sit on.
@@ -81,6 +92,9 @@ const GLYPHS = {
   "ui-check": ["M12 34l13 13 27-28"],
   "ui-alert": ["M32 8l26 46H6z", "M32 26v12", "M32 46v0.5"],
   "ui-lock": ["M16 30h32v24H16z", "M22 30v-8a10 10 0 0 1 20 0v8"],
+  // The project's way (W9): an arrow to whom a rule goes, and bars for a habit that was counted.
+  "ui-arrow": ["M10 32h40", "M38 20l12 12-12 12"],
+  "ui-bars": ["M14 52V38", "M26 52V24", "M38 52V32", "M50 52V14"],
 };
 // "current" takes the colour of the text around it (a menu link: muted, then light when it is the page you are on).
 const INK = { ink: G, light: "#eef5f2", gold: Y, muted: "#a9c2bb", current: "currentColor" };

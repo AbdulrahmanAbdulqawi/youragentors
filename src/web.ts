@@ -48,12 +48,13 @@ import { checkpointInfo, type Db, readCheckpoint, writeCheckpoint } from "./db.t
 import { checkpointKey, checkpointStore } from "./checkpoint.ts";
 import { DiffError, readChange, resolveCommit } from "./diff.ts";
 import type { Embedder } from "./embed.ts";
-import { describeSuite, type FoundSuite } from "./detect-tests.ts";
+import { describeSuite, type FoundSuite, safePath } from "./detect-tests.ts";
 import { indexRepo, type IndexResult } from "./indexer.ts";
 import { readConventions, type ReadingOutcome } from "./conventions-reader.ts";
+import { approveGroup, decide, GROUP_ORDER, projectWay, type ProjectWay, UnknownRule, type WayGroup } from "./project-way.ts";
 import { buildBoxes, currentRecipes, isBuilding, suiteKey } from "./test-boxes.ts";
 import { CHOICES, type Choice } from "./decisions.ts";
-import { gitRead } from "./repo.ts";
+import { gitRead, readTextFile } from "./repo.ts";
 import { EXTRA_ROUNDS, planImplement, proposalFiles, runImplement } from "./implement.ts";
 import { adviseFix, FIX_ADVICE_MAX_USD, type FixAdviceInput, prepareFixAdvisor } from "./fix-advisor.ts";
 import { specOffersMigrations } from "./edits.ts";
@@ -344,6 +345,8 @@ interface Job {
   startedAt: string;
   /** The review's run id, once it has finished. */
   reviewId?: number;
+  /** After an index (W9): the project's suggested rules waiting to be checked, in all and by group. */
+  way?: { toCheck: number; groups: [string, number][] };
   /** For a pr job: the proposal, and once it is open, the draft pull request and its branch. */
   proposalId?: string;
   prUrl?: string;
@@ -492,6 +495,35 @@ const SECURITY_HEADERS = {
 };
 
 /** The request handler, and the jobs it runs. One job at a time: they share the budget and the CPU. */
+/** How many lines are shown around an example's line on the project's way page (W9). */
+const EXAMPLE_AROUND = 2;
+
+/**
+ * The project's way with the lines each example points to (W9), read from the project as the index reads it, two
+ * lines either side. Only a rule's own example paths are read, and only safe relative ones (detect-tests' safePath);
+ * a file gone since is shown without lines. The text is the project's: the page shows it as text, never as HTML.
+ */
+export async function withLines(root: string, way: ProjectWay): Promise<ProjectWay & { lines: Record<string, { n: number; text: string; hit: boolean }[]> }> {
+  const lines: Record<string, { n: number; text: string; hit: boolean }[]> = {};
+  const files = new Map<string, string[] | undefined>();
+  for (const rule of [...way.toCheck, ...way.approved, ...way.rejected]) {
+    for (const { path: file, line } of rule.examples) {
+      const key = `${file}:${line}`;
+      if (key in lines || !safePath(file)) continue;
+      if (!files.has(file)) {
+        const read = await readTextFile(root, file);
+        files.set(file, "text" in read ? read.text.replace(/\r\n?/g, "\n").split("\n") : undefined);
+      }
+      const text = files.get(file);
+      if (!text || line < 1 || line > text.length) continue;
+      const from = Math.max(1, line - EXAMPLE_AROUND);
+      const to = Math.min(text.length, line + EXAMPLE_AROUND);
+      lines[key] = text.slice(from - 1, to).map((t, i) => ({ n: from + i, text: t.slice(0, 300), hit: from + i === line }));
+    }
+  }
+  return { ...way, lines };
+}
+
 /**
  * The project's way (W4): the rules reader's outcome as the last sentence of an index job, in words the screen has
  * the Arabic for (web/i18n.js). How many rules wait for the person; that nothing new was read; or why none were.
@@ -860,6 +892,11 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     const result = await indexRepo(db, await embed(), config, root, name, { log: (line) => ((job.message = line), countFrom(job, line)) });
     job.message = "Reading how the project writes code.";
     const outcome = await (deps.readConventions ?? readConventions)({ db, config, callModel: money.callModelFor(ownerKey(who)) }, name);
+    // What now waits for the person, by group, so the job's page can say it and offer "Check them" (W9).
+    const waiting = (await projectWay(db, name)).toCheck;
+    const groups = new Map<string, number>();
+    for (const r of waiting) groups.set(r.group, (groups.get(r.group) ?? 0) + 1);
+    job.way = { toCheck: waiting.length, groups: [...groups] };
     return { result, reading: readingSentence(outcome) };
   }
 
@@ -1195,7 +1232,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     // Set when the fix first starts, so a cut-off fix carried on stops where the first meant to.
     const lastRound = typeof body.lastRound === "number" && Number.isInteger(body.lastRound) ? body.lastRound : offer.round + EXTRA_ROUNDS;
     // Planned on exactly what it was built on: the same copy and commit (for a stacked one, DevCrew's stack copy).
-    const planned = await planImplement({ db, config, searchAvailable: true }, view.repoRoot, view.baseCommit, offer.spec);
+    const planned = await planImplement({ db, config, searchAvailable: true, project: view.project }, view.repoRoot, view.baseCommit, offer.spec);
     const testSuites = await getTestSuites(db, view.project);
     const more = lastRound - offer.round;
     // A cut-off fix run carries on from its own steps when it saved any; else it starts from the finished run's.
@@ -1444,6 +1481,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
                   }
                 : null,
               boxesBuilding: isBuilding(row.name),
+              // The project's way (W9): suggestions waiting for the person.
+              rulesToCheck: (await projectWay(db, row.name)).toCheck.length,
               state: head === undefined ? "missing" : head === row.commit_sha ? "current" : "stale",
             };
           }),
@@ -1536,6 +1575,48 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             ...(r.plain ? { plain: r.plain } : {}),
           })),
         };
+      },
+    },
+    {
+      // The project's way (W6): the suggestions to check, and the approved and rejected rules, of one of `who`'s
+      // projects; another person's answers 404 (D19).
+      method: "GET",
+      pattern: /^\/api\/projects\/([^/]+)\/way$/,
+      whose: "theirs",
+      run: async (match, _request, _url, who) => {
+        const { name, root } = await project(decodeURIComponent(match[1]!), who);
+        return withLines(root, await projectWay(db, name));
+      },
+    },
+    {
+      // Approve or reject one rule: a suggestion waiting, or one already decided (a person may change their mind).
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/way\/decide$/,
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const { name, root } = await project(decodeURIComponent(match[1]!), who);
+        const body = await readJson(request);
+        const key = text(body, "key");
+        const decision = body.decision;
+        if (decision !== "approved" && decision !== "rejected") throw new HttpError(400, 'A decision is "approved" or "rejected".');
+        try {
+          return await withLines(root, await decide(db, name, key, decision, ownerKey(who)));
+        } catch (error) {
+          if (error instanceof UnknownRule) throw new HttpError(404, "That rule is no longer suggested here. Reload the page.");
+          throw error;
+        }
+      },
+    },
+    {
+      // "Approve all in this group": every suggestion of one group still waiting.
+      method: "POST",
+      pattern: /^\/api\/projects\/([^/]+)\/way\/approve-group$/,
+      whose: "theirs",
+      run: async (match, request, _url, who) => {
+        const { name, root } = await project(decodeURIComponent(match[1]!), who);
+        const group = text(await readJson(request), "group");
+        if (!(GROUP_ORDER as readonly string[]).includes(group)) throw new HttpError(400, "There is no such group of rules.");
+        return withLines(root, await approveGroup(db, name, group as WayGroup, ownerKey(who)));
       },
     },
     {
@@ -2044,7 +2125,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const root = await readAt(projectRoot, base, who);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a ticket over the budget is refused with nothing spent.
-        const prepared = await prepareSpecWriter({ db, config, toolNames: readingToolNames(true) }, ticket, root, baseCommit);
+        const prepared = await prepareSpecWriter({ db, config, toolNames: readingToolNames(true), project: name }, ticket, root, baseCommit);
         return start(who, "spec", name, "The spec writer is reading the ticket and the project.", async (job) => {
           const tools = readingTools(
             root,
@@ -2071,7 +2152,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const root = await readAt(projectRoot, base, who);
         const baseCommit = await resolveCommit(root, base);
         // Planned before the job starts, so a request over the budget is refused with nothing spent.
-        const prepared = await preparePlanner({ db, config, toolNames: readingToolNames(true) }, ask, root, baseCommit);
+        const prepared = await preparePlanner({ db, config, toolNames: readingToolNames(true), project: name }, ask, root, baseCommit);
         return start(who, "plan", name, "The planner is reading the request and the project.", async (job) => {
           const tools = readingTools(
             root,
@@ -2296,7 +2377,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     const spec = approvedSpec(body);
     const { name, root } = await project(text(body, "project"), who);
     const base = ref(body, "base");
-    const planned = await planImplement({ db, config, searchAvailable: true }, await readAt(root, base, who), base, spec);
+    const planned = await planImplement({ db, config, searchAvailable: true, project: name }, await readAt(root, base, who), base, spec);
     return { spec, name, planned };
   }
 

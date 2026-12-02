@@ -208,7 +208,7 @@ export function implementWithPipeline(deps: { db: Db; config: Config; callModel:
   return async (args) => {
     // The run's own cap is the lesson's money left, never more than the usual cap per change.
     const capped: Config = { ...deps.config, budget: { ...deps.config.budget, maxUsdPerImplement: Math.min(deps.config.budget.maxUsdPerImplement, args.capUsd) } };
-    const planned = await planImplement({ db: deps.db, config: capped, searchAvailable: false }, args.root, args.baseCommit, args.spec);
+    const planned = await planImplement({ db: deps.db, config: capped, searchAvailable: false, ...(args.project ? { project: args.project } : {}) }, args.root, args.baseCommit, args.spec);
     const suites = args.project ? await getTestSuites(deps.db, args.project) : [];
     const outcome = await runImplement(
       {
@@ -265,7 +265,7 @@ export function specWriterForLessons(deps: { db: Db; config: Config; callModel: 
   return async (args) => {
     // The spec writer's own cap is what the lesson may spend on its plan, never more than the usual cap per run.
     const capped: Config = { ...deps.config, budget: { ...deps.config.budget, maxUsdPerRun: Math.min(deps.config.budget.maxUsdPerRun, args.capUsd) } };
-    const prepared = await prepareSpecWriter({ db: deps.db, config: capped, toolNames: readingToolNames(false) }, args.ticket, args.root, args.baseCommit);
+    const prepared = await prepareSpecWriter({ db: deps.db, config: capped, toolNames: readingToolNames(false), project: args.project }, args.ticket, args.root, args.baseCommit);
     const draft = await writeSpecDraft(
       {
         db: deps.db,

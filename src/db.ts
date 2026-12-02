@@ -56,6 +56,18 @@ export async function migrate(db: Db): Promise<void> {
     -- The project's way (W3): the rules reader's last good reading and, when the latest did not happen, why
     -- ({ reading, notRead }). NULL: never read.
     ALTER TABLE repos ADD COLUMN IF NOT EXISTS conventions_reading jsonb;
+    -- The project's way (W6): a person's decision on each suggested rule, kept under the rule's key (a habit's
+    -- language, name and value, or a hash of a reader's rule's exact sentence) with the rule as it was when decided.
+    -- decided_by is whose decision it was: "owner" or "github:<id>" (D19).
+    CREATE TABLE IF NOT EXISTS convention_decisions (
+      repo       text NOT NULL REFERENCES repos(name) ON DELETE CASCADE,
+      key        text NOT NULL,
+      decision   text NOT NULL CHECK (decision IN ('approved', 'rejected')),
+      rule       jsonb NOT NULL,
+      decided_by text NOT NULL,
+      decided_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (repo, key)
+    );
 
     -- v5 (decision D14): one test box (a Docker image DevCrew built from its own
     -- recipe) per suite found. state: building, ready or failed; detail: the end of
