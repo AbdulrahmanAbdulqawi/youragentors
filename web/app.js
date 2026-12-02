@@ -3069,6 +3069,8 @@ async function planView(jobId) {
   const job = await api(`/api/jobs/${jobId}`);
   if (job.kind !== "plan" || !job.plan) throw new Error("This plan is no longer here. Plan it again from Implement.");
   const { project, base, notes, shared } = job.plan;
+  // What has run of this plan, by spec name: the newest result, with its proposal (2026-12-02).
+  const ran = job.ran ?? {};
   // The person's work so far comes back from the server, where the plan page keeps it: a reload or a restart of
   // DevCrew loses no edit, answer or approval.
   if (!plans.has(jobId)) {
@@ -3088,6 +3090,11 @@ async function planView(jobId) {
       specs: state.specs.map((s) => ({ number: s.number, spec: s.spec })),
       approved: Object.fromEntries(state.approved),
     }).catch((error) => fill(status, h("div", { class: "notice bad", role: "alert" }, t("Your changes to the plan could not be kept: {0}", error.message))));
+
+  /** A spec that has run: how it came out, and its proposal. */
+  const ranLine = (r) => h("p", { class: "row small plan-ran" },
+    h("span", { class: `tag ${r.status === "ready" ? "ok" : statusOf(r.status ?? r.state).tag}` }, t("Ran: {0}", tr(statusOf(r.status ?? r.state).label))),
+    r.proposalId && h("a", { href: `#/proposal/${encodeURIComponent(r.proposalId)}` }, "Open its proposal"));
 
   const card = (s) => {
     const approved = state.approved.get(s.number);
@@ -3122,6 +3129,8 @@ async function planView(jobId) {
       h("p", { class: "small mono muted" }, s.spec.files.join(" · ")),
       s.removed.length > 0 && h("p", { class: "small muted" }, "DevCrew removed: ", s.removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
       // Its own agent, started when the specs it builds on are done and ready, from their proposals (decision D11).
+      ran[`spec-${s.number}`] && ranLine(ran[`spec-${s.number}`]),
+      readyBefore(s) && h("p", { class: "small muted" }, "Not run again: the specs after it start from its proposal."),
       waits && h("p", { class: "small muted" }, s.after.length === 1
         ? t("Runs after spec {0}, as its own agent, starting from that spec's proposal. If it does not end ready, this one is skipped.", s.after[0])
         : t("Runs after spec {0}, as its own agent, starting from their proposals. If one does not end ready, this one is skipped.", s.after.join(", "))),
@@ -3129,7 +3138,10 @@ async function planView(jobId) {
       approved && h("p", { class: "small muted" }, t("Costs at most {0} on its own.", money(approved.allowanceUsd))));
   };
 
-  const ready = state.specs.filter((s) => state.approved.has(s.number));
+  // A spec that already ran and is ready is not run (and paid for) again: the specs after it start from its proposal,
+  // as the plan runner does for an approved spec left out of a run (D11, 2026-11-22).
+  const readyBefore = (s) => ran[`spec-${s.number}`]?.status === "ready";
+  const ready = state.specs.filter((s) => state.approved.has(s.number) && !readyBefore(s));
   const run = h("button", { class: "btn primary big", type: "button", disabled: ready.length === 0 },
     ready.length === 0 ? "Approve a spec to run it" : t("Run {0}", plural(ready.length, "approved spec")));
   run.addEventListener("click", async () => {
@@ -3188,7 +3200,9 @@ async function planRunView(jobId) {
       h("div", { class: "kicker" }, job.project),
       h("h1", { class: "display" }, "The proposals."),
       h("p", { class: "lede" }, crewLine(job.message))),
-    h("p", { class: "note small muted" }, "Open each one to read it; a ready one can become its own draft pull request."));
+    h("p", { class: "note small muted" }, "Open each one to read it; a ready one can become its own draft pull request."),
+    // Back to the plan, to approve and run its next spec (2026-12-02).
+    job.fromPlan && h("a", { class: "btn primary", href: `#/implement/plan/${job.fromPlan}` }, icon("crew-planner", { size: 16, tone: "current", stamp: false }), "Back to the plan"));
   // The tag's colour follows the proposal's status: ready green, not ready amber, did not finish red.
   const tone = (r) => (r.status === "ready" ? "ok" : statusOf(r.status ?? r.state).tag);
   const row = (r) => h("div", { class: "card spec-card" },
@@ -3229,7 +3243,7 @@ const testLine = (run) => run.timedOut ? "timed out"
     : run.exitCode === 0 ? "pass" : t("fail (exit {0})", run.exitCode);
 
 async function proposalsView() {
-  const [proposals, status] = await Promise.all([api("/api/proposals"), api("/api/status")]);
+  const [proposals, status, plans] = await Promise.all([api("/api/proposals"), api("/api/status"), api("/api/plans")]);
   const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
   const busy = status.job;
   // How a proposal came out, as a colour and a stamp: ready, its pull request open, not ready, or did not finish.
@@ -3289,6 +3303,17 @@ async function proposalsView() {
       ["rule-merge", "You merge", "A ready proposal can become a draft pull request after you type yes. DevCrew never merges."],
     ]),
     running,
+    // The person's plans: the way back to approve and run the next spec once one has run (2026-12-02).
+    plans.length > 0 && h("section", { class: "sheet", "aria-label": "Your plans" },
+      h("h2", { class: "sheet-k" }, "Your plans"),
+      h("ol", { class: "ledger-rows" }, plans.map((plan) =>
+        h("li", {},
+          h("a", { class: `ledger-row edge-${plan.ran >= plan.specs ? "ready" : "not-ready"}`, href: `#/implement/plan/${plan.id}` },
+            h("span", { class: "ledger-row-name" },
+              h("strong", { dir: "auto" }, plan.request),
+              h("span", { class: "ledger-row-meta" }, h("span", { class: "chip" }, plan.project), when(plan.startedAt))),
+            h("span", { class: "small" }, t("{0} of {1} specs run, {2} ready", plan.ran, plan.specs, plan.ready)),
+            h("span", { class: "btn" }, "Open the plan")))))),
     chart,
     proposals.length === 0
       ? h("div", { class: "sheet" }, h("p", { class: "body" }, "No proposals yet. They appear here after an implement run."))
@@ -3494,7 +3519,10 @@ async function proposalView(id) {
   return [h("section", { class: "page pc-page" },
     meta, hero, card,
     h("section", { class: "pc-details", "aria-label": "Details" }, tabList, sheet),
-    h("a", { class: "btn pc-back", href: "#/implement" }, "All proposals"))];
+    h("div", { class: "row pc-back" },
+      // Made from a plan: back to it, to approve and run the next spec (2026-12-02).
+      p.fromPlan && h("a", { class: "btn primary", href: `#/implement/plan/${p.fromPlan}` }, icon("crew-planner", { size: 16, tone: "current", stamp: false }), "Back to the plan"),
+      h("a", { class: "btn", href: "#/implement" }, "All proposals")))];
 }
 
 // ---------------------------------------------------------------- router

@@ -1175,6 +1175,38 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     }, { tests: testSuites.length > 0, request: { route: "implement", body }, ...(from ? { carriedFrom: from.id } : {}) });
   }
 
+  /** The plan a plan run ran specs of, when it was started from that plan's page and the plan is still kept. */
+  const planOfRun = (run: Job): string | undefined => {
+    const id = run.kind === "plan-run" ? run.request?.body.plan : undefined;
+    return typeof id === "string" && jobs.get(id)?.kind === "plan" ? id : undefined;
+  };
+
+  /**
+   * What has run of one plan (2026-12-02: after running one spec there was no way back to approve the next): by spec
+   * name, the newest result among the person's own plan runs started from that plan's page.
+   */
+  function ranOfPlan(planId: string, who: Who): Record<string, { state: string; status?: string; proposalId?: string; run: string; at: string }> {
+    const ran: Record<string, { state: string; status?: string; proposalId?: string; run: string; at: string }> = {};
+    const runs = [...jobs.values()].filter((j) => j.kind === "plan-run" && jobIsMine(j, who) && planOfRun(j) === planId);
+    for (const run of runs.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))) {
+      for (const r of run.results ?? []) {
+        ran[r.name] = { state: r.state, ...(r.status ? { status: r.status } : {}), ...(r.proposalId ? { proposalId: r.proposalId } : {}), run: run.id, at: run.startedAt };
+      }
+    }
+    return ran;
+  }
+
+  /** The plan a proposal's spec came from, when a plan run of the person's made it from a plan still kept. */
+  function planOfProposal(id: string, who: Who): string | undefined {
+    for (const job of jobs.values()) {
+      if (job.kind === "plan-run" && jobIsMine(job, who) && job.results?.some((r) => r.proposalId === id)) {
+        const plan = planOfRun(job);
+        if (plan) return plan;
+      }
+    }
+    return undefined;
+  }
+
   /**
    * Where a proposal's saved steps are kept (src/checkpoint.ts): under the implement or fix run that made it, or under
    * its spec's name in the plan run that did. Several when a plan run was carried on: the run that carried it on lists
@@ -1387,7 +1419,11 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       pattern: /^\/api\/jobs\/([0-9a-f]{12})$/,
       whose: "theirs",
       run: async (match, _request, _url, who) => {
-        return jobView(await ownJob(match[1]!, who));
+        const job = await ownJob(match[1]!, who);
+        // A plan: what has run of it, so its page shows which spec is next; a plan run: its plan, for the way back.
+        if (job.kind === "plan" && job.plan) return { ...jobView(job), ran: ranOfPlan(job.id, who) };
+        const fromPlan = job.kind === "plan-run" ? planOfRun(job) : undefined;
+        return fromPlan ? { ...jobView(job), fromPlan } : jobView(job);
       },
     },
     {
@@ -2078,8 +2114,11 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         // Whether "Fix it" can run, and the proposals made by fixing this one (2026-11-23).
         const offer = await fixOffer(view);
         const fixedBy = (await ownProposals(who)).filter((p) => p.fixes === id).map((p) => ({ id: p.id, status: p.status, startedAt: p.startedAt }));
+        await loaded;
+        const fromPlan = planOfProposal(id, who);
         return {
           ...view,
+          ...(fromPlan ? { fromPlan } : {}),
           fix: offer.can ? { can: true, rounds: EXTRA_ROUNDS, limitUsd: config.budget.maxUsdPerImplement, noteChars: FIX_NOTE_CHARS, adviceUsd: Math.min(config.budget.maxUsdPerRun, FIX_ADVICE_MAX_USD) } : { can: false, why: offer.why },
           fixedBy,
         };
@@ -2152,6 +2191,33 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           const draft = await writeSpecDraft({ db, config, callModel: money.callModelFor(ownerKey(who)), tools, ...watching(job) }, ticket, prepared, { repoRoot: root, base, baseCommit, project: name });
           job.draft = { project: name, base, spec: draft.spec, notes: draft.notes, removed: draft.removed };
           job.message = "The draft is ready for you to read and edit.";
+        });
+      },
+    },
+    {
+      // The person's plans, newest first, with how many of their specs have run: the way back to approve the next
+      // spec once one has run (2026-12-02).
+      method: "GET",
+      pattern: /^\/api\/plans$/,
+      whose: "theirs",
+      run: async (_match, _request, _url, who) => {
+        await loaded;
+        const plans = [...jobs.values()]
+          .filter((j) => j.kind === "plan" && j.state === "done" && j.plan && j.plan.specs.length > 1 && jobIsMine(j, who))
+          .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+        return plans.map((j) => {
+          const ran = ranOfPlan(j.id, who);
+          const first = j.plan!.specs[0]!.spec;
+          return {
+            id: j.id,
+            project: j.project,
+            base: j.plan!.base,
+            startedAt: j.startedAt,
+            request: first.ticket.split("\n")[0]!.slice(0, 160),
+            specs: j.plan!.specs.length,
+            ran: Object.keys(ran).length,
+            ready: Object.values(ran).filter((r) => r.status === "ready").length,
+          };
         });
       },
     },

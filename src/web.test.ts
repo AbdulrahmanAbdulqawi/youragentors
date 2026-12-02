@@ -1095,6 +1095,22 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     assert.ok(done.activity.find((a: { text: string; stage?: boolean }) => a.text === "spec-1: Putting the change in a copy of the project and running the code checks.").stage);
     assert.ok(Math.abs(done.spentSoFarUsd - done.spentUsd) < 1e-9, `${done.spentSoFarUsd} vs ${done.spentUsd}`);
 
+    // 3b. Run from the plan's page (2026-12-02): one spec runs, and the way back to approve the next is kept. The plan
+    // is under "Your plans" with how far it has run, it says which spec ran and how, and the run and its proposal
+    // both point back to it. A run started without the plan points nowhere.
+    const fromPage = await call("POST", "/api/plans/run", { origin, body: { project: "shop", base: "main", plan: planId, specs: [approved] } });
+    assert.equal(fromPage.status, 200, fromPage.text);
+    const oneRun = await waitForJob(JSON.parse(fromPage.text).id);
+    assert.equal(oneRun.state, "done", oneRun.message);
+    assert.equal(oneRun.fromPlan, planId);
+    const listed = JSON.parse((await call("GET", "/api/plans")).text).find((p: { id: string }) => p.id === planId);
+    assert.deepEqual([listed.specs, listed.ran, listed.ready, listed.request], [2, 1, 1, "Set a to 2, then to 3."]);
+    const planNow = JSON.parse((await call("GET", `/api/jobs/${planId}`)).text);
+    assert.deepEqual([Object.keys(planNow.ran), planNow.ran["spec-1"].status, planNow.ran["spec-1"].proposalId], [["spec-1"], "ready", oneRun.results[0].proposalId]);
+    assert.equal(JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(oneRun.results[0].proposalId)}`)).text).fromPlan, planId);
+    assert.equal(done.fromPlan, undefined, "started without the plan");
+    assert.equal(JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(done.results[0].proposalId)}`)).text).fromPlan, undefined);
+
     // 4. A spec that builds on another runs as its own agent on that spec's proposal (D11), and says so. Its exact
     // family tree is saved (2026-11-23), and its pull request goes into that one's, so that one must be open first.
     const onTop = { name: "spec-2", spec: { ...other.spec, goal: "a is 4.", checks: [{ id: "is-4", file: "a.js", pattern: "= 4;", must: "match", why: "x" }] }, after: ["spec-1"] };

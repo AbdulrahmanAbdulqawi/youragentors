@@ -866,6 +866,12 @@ arabic({
   "The proposals.": "الاقتراحات.",
   "Open each one to read it; a ready one can become its own draft pull request.": "افتح كل واحد لتقرأه؛ والجاهز منها يمكن أن يصبح مسودة pull request مستقلة.",
   "Open the proposal": "افتح الاقتراح",
+  "Ran: {0}": "شُغّلت: {0}",
+  "Open its proposal": "افتح اقتراحها",
+  "Not run again: the specs after it start from its proposal.": "لا تُشغَّل مرة أخرى: المواصفات التي بعدها تبدأ من اقتراحها.",
+  "Your plans": "خططك",
+  "{0} of {1} specs run, {2} ready": "شُغّلت {0} من {1} مواصفات، {2} جاهزة",
+  "Open the plan": "افتح الخطة",
   "{0} of {1} spent": "صُرف {0} من {1}",
   "not ready": "غير جاهز",
 });
