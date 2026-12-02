@@ -50,6 +50,8 @@ const schema = z.object({
   DEVCREW_MAX_USD_PER_LESSON: usd("DEVCREW_MAX_USD_PER_LESSON", 1),
   // Mentor v2, decision N-D3: what one lesson on the learner's own project may spend, its plan, run and teacher together.
   DEVCREW_MAX_USD_PER_PROJECT_LESSON: usd("DEVCREW_MAX_USD_PER_PROJECT_LESSON", 5),
+  // The project's way (W3): what one reading of a project's structure and design rules may spend.
+  DEVCREW_MAX_USD_PER_CONVENTIONS: usd("DEVCREW_MAX_USD_PER_CONVENTIONS", 0.3),
   DEVCREW_REVIEW_MIN_CONFIDENCE: z.coerce
     .number({ error: "DEVCREW_REVIEW_MIN_CONFIDENCE must be a number" })
     .min(0, "DEVCREW_REVIEW_MIN_CONFIDENCE must be between 0 and 1")
@@ -183,6 +185,8 @@ export interface Config {
     readonly maxUsdPerLesson: number;
     /** What one lesson on the learner's own project may spend: its plan, implement run and teacher together (N-D3). */
     readonly maxUsdPerProjectLesson: number;
+    /** The project's way (W3): what one reading of a project's rules may spend. */
+    readonly maxUsdPerConventions: number;
     /** What one person who signed in with GitHub may spend in a calendar month (decision D19). */
     readonly maxUsdPerPersonMonth: number;
   };
@@ -316,6 +320,9 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
     if (e.DEVCREW_MAX_USD_PER_PROJECT_LESSON > e.DEVCREW_MAX_USD_PER_MONTH) {
       problems.push("DEVCREW_MAX_USD_PER_PROJECT_LESSON cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
     }
+    if (e.DEVCREW_MAX_USD_PER_CONVENTIONS > e.DEVCREW_MAX_USD_PER_MONTH) {
+      problems.push("DEVCREW_MAX_USD_PER_CONVENTIONS cannot be larger than DEVCREW_MAX_USD_PER_MONTH");
+    }
     // DEVCREW_MAX_USD_PER_IMPLEMENT is not checked against the month: an implement
     // run's allowance is already the smaller of the two (allowanceForRun), and the
     // Settings page, which cannot change this cap, would otherwise refuse a monthly
@@ -356,6 +363,7 @@ export function parseConfig(env: Record<string, string | undefined>): Config {
       maxUsdPerPlan: e.DEVCREW_MAX_USD_PER_PLAN,
       maxUsdPerLesson: e.DEVCREW_MAX_USD_PER_LESSON,
       maxUsdPerProjectLesson: e.DEVCREW_MAX_USD_PER_PROJECT_LESSON,
+      maxUsdPerConventions: e.DEVCREW_MAX_USD_PER_CONVENTIONS,
       maxUsdPerPersonMonth: e.DEVCREW_MAX_USD_PER_PERSON_MONTH,
     }),
     databaseUrl: e.DATABASE_URL,
@@ -557,6 +565,15 @@ export const ADJUSTABLE = [
     min: 0.5,
     max: 20,
     read: (c: Config) => c.budget.maxUsdPerProjectLesson,
+  },
+  {
+    key: "DEVCREW_MAX_USD_PER_CONVENTIONS",
+    label: "Limit per reading of a project's way",
+    help: "The most one reading of how a project writes code may cost: its structure and design, after Add or Refresh. A Refresh that finds nothing new reads nothing and costs nothing.",
+    unit: "usd",
+    min: 0.05,
+    max: 5,
+    read: (c: Config) => c.budget.maxUsdPerConventions,
   },
   {
     key: "DEVCREW_REVIEW_MIN_CONFIDENCE",

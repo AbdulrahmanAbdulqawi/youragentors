@@ -53,6 +53,9 @@ export async function migrate(db: Db): Promise<void> {
     -- The project's way (W2): how the project writes code when it was last indexed, layers 1 and 2
     -- ({ commit, habits, settings, rulesFiles, areas }). NULL: not measured yet.
     ALTER TABLE repos ADD COLUMN IF NOT EXISTS conventions jsonb;
+    -- The project's way (W3): the rules reader's last good reading and, when the latest did not happen, why
+    -- ({ reading, notRead }). NULL: never read.
+    ALTER TABLE repos ADD COLUMN IF NOT EXISTS conventions_reading jsonb;
 
     -- v5 (decision D14): one test box (a Docker image DevCrew built from its own
     -- recipe) per suite found. state: building, ready or failed; detail: the end of

@@ -32,6 +32,8 @@ const SPEND_KIND: Record<string, string> = {
   "ask-plain": "questions",
   "implement-plan": "plans and specs",
   "implement-spec": "plans and specs",
+  // The project's way (W3): reading how a project writes code, after Add or Refresh.
+  conventions: "reading projects",
 };
 /** Runs that belong to none of your projects: DevCrew testing itself (the golden sets, fixtures). */
 export const OWN_TESTS = "DevCrew's own tests";
