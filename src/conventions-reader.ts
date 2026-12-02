@@ -383,6 +383,9 @@ export async function readConventions(deps: ReaderDeps, project: string): Promis
     return { status: "not read", why, costUsd: spent, reading: previous };
   };
 
+  // Switched off on this screen (DEVCREW_CONVENTIONS_READER): nothing is read and nothing is spent, and it says so.
+  if (!config.conventions.reader) return notRead("the rules reader is off on this screen (DEVCREW_CONVENTIONS_READER).");
+
   const docs: { path: string; text: string }[] = [];
   for (const path of docPaths(input.profile)) {
     const text = await read(path);

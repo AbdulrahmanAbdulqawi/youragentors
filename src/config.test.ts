@@ -448,3 +448,13 @@ test("the config is frozen", () => {
     (config.budget as { maxUsdPerRun: number }).maxUsdPerRun = 999;
   }, TypeError);
 });
+
+test("the rules reader is on unless set off, except on the online screen, where it waits for the approve page (the project's way)", () => {
+  const online = { DEVCREW_WEB_PUBLIC_URL: "https://devcrew.example.com", DEVCREW_WEB_PASSWORD: "correct horse battery" };
+  assert.equal(parseConfig({}).conventions.reader, true);
+  assert.equal(parseConfig({ DEVCREW_CONVENTIONS_READER: "off" }).conventions.reader, false);
+  assert.equal(parseConfig(online).conventions.reader, false);
+  assert.equal(parseConfig({ ...online, DEVCREW_CONVENTIONS_READER: "on" }).conventions.reader, true);
+  assert.equal(parseConfig({ ...online, DEVCREW_CONVENTIONS_READER: "" }).conventions.reader, false, "empty is unset");
+  assert.throws(() => parseConfig({ DEVCREW_CONVENTIONS_READER: "yes" }), /DEVCREW_CONVENTIONS_READER must be "on" or "off"/);
+});

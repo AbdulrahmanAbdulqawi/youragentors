@@ -362,3 +362,19 @@ test("W4: every index job on the screen goes through indexAndRead, which reads w
   assert.match(helper, /readConventions\)\(\{ db, config, callModel: money\.callModelFor\(ownerKey\(who\)\) \}, name\)/);
   assert.equal(web.match(/await indexAndRead\(job, who, root, name\)/g)?.length, 4, "Add from a folder, from GitHub and from an upload, and Refresh");
 });
+
+test("switched off on this screen (DEVCREW_CONVENTIONS_READER=off), nothing is read or spent, and it says so", async () => {
+  const p = makeProject();
+  try {
+    await p.measure();
+    const model = fakeModel([GOOD_REPLY]);
+    const off = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_CONVENTIONS_READER: "off" });
+    const outcome = await readConventions({ db: p.db, config: off, callModel: model.callModel }, "shop");
+    assert.equal(outcome.status, "not read");
+    assert.equal(model.requests.length, 0);
+    assert.equal(outcome.costUsd, 0);
+    assert.equal(readingSentence(outcome), " Rules not read: the rules reader is off on this screen (DEVCREW_CONVENTIONS_READER).");
+  } finally {
+    p.cleanup();
+  }
+});
