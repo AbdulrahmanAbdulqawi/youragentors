@@ -927,7 +927,13 @@ async function jobView(id) {
       });
       return void fill(extra, h("div", { class: "row" }, go, back), status);
     }
-    fill(extra, back);
+    // A plan whose reply could not be read, even asked twice: what the planner wrote, as text only, so the person can
+    // see it, or copy it to whoever looks into it, without opening the database (2026-12-02).
+    const wrote = job.reply && h("details", { class: "wrote" },
+      h("summary", { class: "linkbtn" }, "What the planner wrote"),
+      h("p", { class: "small muted" }, "Its reply as it came: the start, and where it could not be read."),
+      h("pre", { class: "code fail-msg", dir: "ltr" }, job.reply));
+    fill(extra, wrote, back);
   }
   poll();
   return [page];

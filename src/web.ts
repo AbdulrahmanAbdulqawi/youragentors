@@ -70,7 +70,7 @@ import type { Finding, ReviewerResult } from "./reviewer.ts";
 import { type Issue, renderReview, synthesize } from "./synthesize.ts";
 import { parseSpec, type Spec, SpecError } from "./spec.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
-import { MAX_PLAN_SPECS, preparePlanner, writePlanDraft } from "./planner.ts";
+import { MAX_PLAN_SPECS, PlanReplyUnreadable, preparePlanner, writePlanDraft } from "./planner.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { createGitHubSignIn, createTokenKeeper, SignInAgainError, SignInError } from "./github-sign-in.ts";
@@ -333,6 +333,12 @@ interface Job {
   state: "running" | "done" | "failed";
   /** One line for the person: what is happening, or what went wrong. */
   message: string;
+  /**
+   * A plan that failed because no try's reply could be read: what the planner wrote (its start, and where it broke),
+   * shown on the job's page so the person can see it without opening the database (2026-12-02). The model's text:
+   * shown as text only.
+   */
+  reply?: string;
   /** What the job is doing, in plain words, as it goes: stages and tool calls, newest last (src/activity.ts). */
   activity?: { at: string; text: string; stage?: boolean }[];
   /** What the job has spent so far, while it runs. */
@@ -827,6 +833,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         endSteps();
         job.state = "failed";
         job.message = error instanceof Error ? error.message : String(error);
+        if (error instanceof PlanReplyUnreadable) job.reply = error.reply;
         void persist(job);
       },
     );

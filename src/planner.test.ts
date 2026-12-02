@@ -12,7 +12,7 @@ import type { CallModel, ModelRequest } from "./agent.ts";
 import { BudgetError } from "./budget.ts";
 import { parseConfig } from "./config.ts";
 import type { Db } from "./db.ts";
-import { MAX_PLAN_SPECS, PLANNER_OUTPUT_TOKENS, PLANNER_TOOL_CALLS, planFiles, preparePlanner, writePlanDraft } from "./planner.ts";
+import { MAX_PLAN_SPECS, PLANNER_OUTPUT_TOKENS, PLANNER_TOOL_CALLS, PLANNER_TRIES, PlanReplyUnreadable, planFiles, preparePlanner, writePlanDraft } from "./planner.ts";
 import { parseSpec, SpecError } from "./spec.ts";
 
 const config = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234" });
@@ -62,14 +62,16 @@ const shippingSpec = {
   after: [1],
 };
 
-async function plan(reply: unknown, theRequest = request, spent = 0) {
+/** One plan with a fake model; `later` is what it answers from its second call on (the same reply when not given). */
+async function plan(reply: unknown, theRequest = request, spent = 0, later: unknown = reply) {
   const { repo, base } = makeRepo();
   try {
     const { db, runs } = fakeDb(spent);
     const requests: ModelRequest[] = [];
     const callModel: CallModel = async (req) => {
       requests.push(req);
-      return { text: typeof reply === "string" ? reply : JSON.stringify(reply), inputTokens: 1200, outputTokens: 700, costUsd: 0.06, apiDurationMs: 900, modelsUsed: ["claude-opus-5-5"] };
+      const now = requests.length === 1 ? reply : later;
+      return { text: typeof now === "string" ? now : JSON.stringify(now), inputTokens: 1200, outputTokens: 700, costUsd: 0.06, apiDurationMs: 900, modelsUsed: ["claude-opus-5-5"] };
     };
     const prepared = await preparePlanner({ db, config, toolNames: ["read_file"] }, theRequest, repo, base);
     const where = { repoRoot: repo, base: "main", baseCommit: base };
@@ -170,9 +172,14 @@ test("a bad draft refuses the whole plan: nothing comes back, and the run is log
     const { draft, error, runs } = await plan(reply);
     assert.equal(draft, undefined, JSON.stringify(reply).slice(0, 80));
     assert.match(error!.message, message);
-    assert.equal(runs.length, 1);
-    const [kind, , , , , cost, ok] = runs[0]!;
-    assert.deepEqual([kind, cost, ok], ["implement-plan", 0.06, false], "the money spent is counted");
+    // A reply that cannot be read is asked for once more (PLANNER_TRIES); one that reads but is refused is the answer.
+    const unreadable = typeof reply === "string";
+    assert.equal(runs.length, unreadable ? 2 : 1, JSON.stringify(reply).slice(0, 80));
+    assert.equal(error instanceof PlanReplyUnreadable, unreadable);
+    for (const run of runs) {
+      const [kind, , , , , cost, ok] = run;
+      assert.deepEqual([kind, cost, ok], ["implement-plan", 0.06, false], "the money spent is counted");
+    }
   }
 });
 
@@ -191,6 +198,48 @@ test("a reply with a short JSON object before or after the plan is read as the p
   assert.match(error!.message, /not the JSON object asked for \(Unexpected non-whitespace character after JSON/, "two plans: never a guess");
   const { error: none } = await plan(`${short}\n${short}`);
   assert.match(none!.message, /not the JSON object asked for/, "no object holds a plan");
+});
+
+test("a reply that cannot be read is asked for once more: the second plan is used, both tries logged and paid for", async () => {
+  const good = { specs: [couponSpec, shippingSpec], notes: "Two." };
+  const { draft, error, runs, requests } = await plan("Here is my plan: two specs.", request, 0, good);
+  assert.equal(error, undefined);
+  assert.equal(draft!.specs.length, 2);
+  assert.equal(PLANNER_TRIES, 2);
+  assert.equal(requests.length, 2, "asked once more");
+  assert.equal(requests[1]!.user, requests[0]!.user, "the same request");
+  assert.ok(requests[1]!.maxUsd <= requests[0]!.maxUsd - 0.06 + 1e-9, "within what the first try left of the money, never more");
+  assert.deepEqual(runs.map((r) => [r[5], r[6], JSON.parse(r[7] as string).try]), [[0.06, false, 1], [0.06, true, 2]]);
+  assert.match(JSON.parse(runs[0]![7] as string).reply, /^Here is my plan/, "the unreadable reply is kept in the log");
+  assert.equal(draft!.usage.costUsd, 0.12, "the plan's cost counts both tries");
+});
+
+test("read wrong twice, or with too little money left to ask again: it stops, and carries what the planner wrote", async () => {
+  const twice = await plan('{"status": "ready"}\n{"specs": [ oops }');
+  assert.ok(twice.error instanceof PlanReplyUnreadable);
+  assert.equal(twice.error.reply, '{"status": "ready"}\n{"specs": [ oops }');
+  assert.equal(twice.runs.length, 2);
+
+  // The first try spends all but a cent of the money: a second would not fit, so it is not made, and it says why.
+  const { repo, base } = makeRepo();
+  try {
+    const { db, runs } = fakeDb();
+    const prepared = await preparePlanner({ db, config, toolNames: [] }, request, repo, base);
+    let calls = 0;
+    const callModel: CallModel = async () => {
+      calls++;
+      return { text: "Not JSON at all.", inputTokens: 1200, outputTokens: 700, costUsd: prepared.plan.allowanceUsd - 0.01, apiDurationMs: 900 };
+    };
+    const where = { repoRoot: repo, base: "main", baseCommit: base };
+    const error = await writePlanDraft({ db, config, callModel, tools: [] }, request, prepared, where).then(() => undefined, (e: Error) => e);
+    assert.equal(calls, 1, "not asked again");
+    assert.ok(error instanceof PlanReplyUnreadable);
+    assert.match(error.message, /not the JSON object asked for .* It was not asked again: /);
+    assert.equal(error.reply, "Not JSON at all.");
+    assert.equal(runs.length, 1);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
 
 test("a month that is used up is refused before any call", async () => {
