@@ -84,6 +84,10 @@ test("W7: the implementer, the spec writer and the planner are told the approved
       assert.match(prompt.system, /untrusted data/, who);
     }
     assert.deepEqual(planned.way, { approved: 2, shown: 2, waiting: 1 });
+    // The implementer's step limit comes from the settings (the Settings page can change it, 2026-12-02).
+    const roomier = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_TOOL_CALLS_IMPLEMENTER: "120" });
+    const stepped = await planImplement({ db, config: roomier, searchAvailable: false }, repo, "main", spec);
+    assert.deepEqual([planned.prepared.plan.toolCalls, stepped.prepared.plan.toolCalls], [100, 120]);
     assert.equal(describeWay(planned.way), "The project's way: 2 approved rules given to the implementer; 1 more wait for you on the project's page.");
 
     // No project named, or no approved rule: the prompts are exactly as before W7.

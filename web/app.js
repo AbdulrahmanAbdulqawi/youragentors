@@ -2157,6 +2157,9 @@ function limitIcon(key) {
   if (/PER_IMPLEMENT/.test(key)) return icon("crew-implementer", { size: 40 });
   if (/PER_PLAN/.test(key)) return icon("crew-planner", { size: 40 });
   if (/CONFIDENCE/.test(key)) return icon("rule-suggest", { size: 40 });
+  if (/TOOL_CALLS_IMPLEMENTER/.test(key)) return icon("crew-implementer", { size: 40 });
+  if (/TOOL_CALLS_(PLANNER|SPEC_WRITER)/.test(key)) return icon("crew-planner", { size: 40 });
+  if (/PERSON_MAX_REPO_MB/.test(key)) return icon("rule-readonly", { size: 40 });
   return icon("crew-you", { size: 40 });
 }
 
@@ -2165,7 +2168,9 @@ async function settingsView() {
   const status = h("div", { role: "status" });
   const list = h("div", { class: "settings" });
 
-  const show = (value, unit) => (unit === "usd" ? money(value) : String(value));
+  const show = (value, unit) => (unit === "usd" ? money(value) : unit === "mb" ? t("{0} MB", value) : String(value));
+  // Where a value comes from when the page has not changed it (2026-12-02: a change here wins over all of these).
+  const from = { environment: "Coolify or the environment", file: ".env", default: "the default" };
 
   async function save(changes, done) {
     try {
@@ -2178,37 +2183,46 @@ async function settingsView() {
     }
   }
 
+  const GROUPS = [
+    ["money", "Money"],
+    ["steps", "Steps: tool calls in one run"],
+    ["people", "People who sign in with GitHub"],
+  ];
+
+  function row(s) {
+    const whole = s.unit === "count" || s.unit === "mb";
+    const input = h("input", {
+      id: `s-${s.key}`,
+      type: "number",
+      inputmode: whole ? "numeric" : "decimal",
+      min: s.min,
+      max: s.max,
+      step: s.unit === "mb" ? "10" : whole ? "1" : "0.05",
+      value: s.value,
+    });
+    return h("article", { class: "limit-row" },
+      h("span", { class: "limit-icon", "aria-hidden": "true" }, limitIcon(s.key)),
+      h("div", { class: "limit-text" },
+        h("label", { class: "setting-label", for: `s-${s.key}` }, s.label),
+        h("p", { class: "small muted" }, s.help)),
+      h("div", { class: "setting-input" }, s.unit === "usd" && h("span", { class: "prefix", "aria-hidden": "true" }, "$"), input),
+      h("div", { class: "row small limit-state" },
+        h("span", { class: s.source === "page" ? "strong" : "muted" },
+          s.source === "page" ? t("Changed here. Without this change: {0}, from {1}.", show(s.without.value, s.unit), tr(from[s.without.source]))
+            : s.source === "default" ? "The default."
+            : t("From {0}. A change here wins over it.", tr(from[s.source]))),
+        h("div", { class: "spacer" }),
+        s.source === "page" && h("button", { class: "linkbtn", type: "button", onclick: () => save({ [s.key]: null }, t("{0}: your change is undone.", s.label)) }, "Undo my change"),
+        h("button", { class: "btn", type: "button", onclick: () => save({ [s.key]: Number(input.value) }, t("{0} saved.", s.label)) }, "Save")),
+      s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd >= s.value &&
+        h("div", { class: "notice" }, t("This month has already spent {0}, so nothing can run until the limit is above that.", money(spentUsd))),
+      s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd < s.value && spentLine(s.value));
+  }
+
   function draw() {
-    fill(list, settings.map((s) => {
-      const locked = s.source === "environment";
-      const input = h("input", {
-        id: `s-${s.key}`,
-        type: "number",
-        inputmode: "decimal",
-        min: s.min,
-        max: s.max,
-        step: "0.05",
-        value: s.value,
-        disabled: locked,
-      });
-      return h("article", { class: "limit-row" },
-        h("span", { class: "limit-icon", "aria-hidden": "true" }, limitIcon(s.key)),
-        h("div", { class: "limit-text" },
-          h("label", { class: "setting-label", for: `s-${s.key}` }, s.label),
-          h("p", { class: "small muted" }, s.help)),
-        h("div", { class: "setting-input" }, s.unit === "usd" && h("span", { class: "prefix", "aria-hidden": "true" }, "$"), input),
-        h("div", { class: "row small limit-state" },
-          h("span", { class: s.source === "default" ? "muted" : "strong" },
-            locked ? "Set outside DevCrew (shell or Docker), so it is locked here."
-              : s.source === "file" && s.value === s.default ? "Written in .env, with the same value as the default."
-              : s.source === "file" ? t("Changed. The default is {0}.", show(s.default, s.unit))
-              : "The default."),
-          h("div", { class: "spacer" }),
-          !locked && s.source === "file" && h("button", { class: "linkbtn", type: "button", onclick: () => save({ [s.key]: null }, t("{0} is back to {1}.", s.label, show(s.default, s.unit))) }, "Reset to default"),
-          !locked && h("button", { class: "btn", type: "button", onclick: () => save({ [s.key]: Number(input.value) }, t("{0} saved.", s.label)) }, "Save")),
-        s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd >= s.value &&
-          h("div", { class: "notice" }, t("This month has already spent {0}, so nothing can run until the limit is above that.", money(spentUsd))),
-        s.key === "DEVCREW_MAX_USD_PER_MONTH" && spentUsd < s.value && spentLine(s.value));
+    fill(list, GROUPS.map(([group, title]) => {
+      const rows = settings.filter((s) => s.group === group);
+      return rows.length > 0 && h("div", { class: "limit-group" }, h("h3", { class: "limit-group-title" }, title), rows.map(row));
     }));
   }
 
@@ -2227,11 +2241,11 @@ async function settingsView() {
       class: "btn",
       type: "button",
       onclick: () => {
-        const changes = Object.fromEntries(settings.filter((s) => s.source === "file").map((s) => [s.key, null]));
-        if (Object.keys(changes).length === 0) return fill(status, h("div", { class: "notice good-notice" }, "Everything is already at its default."));
-        save(changes, "Every limit is back to its default.");
+        const changes = Object.fromEntries(settings.filter((s) => s.source === "page").map((s) => [s.key, null]));
+        if (Object.keys(changes).length === 0) return fill(status, h("div", { class: "notice good-notice" }, "Nothing was changed here."));
+        save(changes, "Every change made here is undone.");
       },
-    }, icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Reset all to defaults");
+    }, icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Undo all my changes");
 
   // The house rules, as stamps: what DevCrew never does, whatever the settings (CLAUDE.md's hard boundaries).
   const house = h("section", { class: "sheet", "aria-label": "House rules" },
@@ -2249,7 +2263,7 @@ async function settingsView() {
     h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "Settings"), resetAll),
     rules([
       ["rule-capped", "Checked first", "The limits stop DevCrew before it spends: a review that could cost more than its limit is refused before anything is spent. Raise the limits to test more; reset them when you are done."],
-      ["rule-saved", "On this computer", "The limits, keys and tokens are saved in DevCrew's .env file. The command line uses them too."],
+      ["rule-saved", "Changed here, kept", "A limit changed here is kept in DevCrew's database and wins over .env and Coolify's settings, on this screen and on the command line. Keys and tokens are saved in .env."],
     ]),
     status,
     h("section", { class: "sheet", "aria-label": "Limits" }, h("h2", { class: "sheet-k" }, "Limits"), list),
@@ -3055,6 +3069,8 @@ async function planView(jobId) {
   const job = await api(`/api/jobs/${jobId}`);
   if (job.kind !== "plan" || !job.plan) throw new Error("This plan is no longer here. Plan it again from Implement.");
   const { project, base, notes, shared } = job.plan;
+  // What has run of this plan, by spec name: the newest result, with its proposal (2026-12-02).
+  const ran = job.ran ?? {};
   // The person's work so far comes back from the server, where the plan page keeps it: a reload or a restart of
   // DevCrew loses no edit, answer or approval.
   if (!plans.has(jobId)) {
@@ -3074,6 +3090,11 @@ async function planView(jobId) {
       specs: state.specs.map((s) => ({ number: s.number, spec: s.spec })),
       approved: Object.fromEntries(state.approved),
     }).catch((error) => fill(status, h("div", { class: "notice bad", role: "alert" }, t("Your changes to the plan could not be kept: {0}", error.message))));
+
+  /** A spec that has run: how it came out, and its proposal. */
+  const ranLine = (r) => h("p", { class: "row small plan-ran" },
+    h("span", { class: `tag ${r.status === "ready" ? "ok" : statusOf(r.status ?? r.state).tag}` }, t("Ran: {0}", tr(statusOf(r.status ?? r.state).label))),
+    r.proposalId && h("a", { href: `#/proposal/${encodeURIComponent(r.proposalId)}` }, "Open its proposal"));
 
   const card = (s) => {
     const approved = state.approved.get(s.number);
@@ -3108,6 +3129,8 @@ async function planView(jobId) {
       h("p", { class: "small mono muted" }, s.spec.files.join(" · ")),
       s.removed.length > 0 && h("p", { class: "small muted" }, "DevCrew removed: ", s.removed.map((r) => `${r.entry} (${r.reason})`).join("; ")),
       // Its own agent, started when the specs it builds on are done and ready, from their proposals (decision D11).
+      ran[`spec-${s.number}`] && ranLine(ran[`spec-${s.number}`]),
+      readyBefore(s) && h("p", { class: "small muted" }, "Not run again: the specs after it start from its proposal."),
       waits && h("p", { class: "small muted" }, s.after.length === 1
         ? t("Runs after spec {0}, as its own agent, starting from that spec's proposal. If it does not end ready, this one is skipped.", s.after[0])
         : t("Runs after spec {0}, as its own agent, starting from their proposals. If one does not end ready, this one is skipped.", s.after.join(", "))),
@@ -3115,7 +3138,10 @@ async function planView(jobId) {
       approved && h("p", { class: "small muted" }, t("Costs at most {0} on its own.", money(approved.allowanceUsd))));
   };
 
-  const ready = state.specs.filter((s) => state.approved.has(s.number));
+  // A spec that already ran and is ready is not run (and paid for) again: the specs after it start from its proposal,
+  // as the plan runner does for an approved spec left out of a run (D11, 2026-11-22).
+  const readyBefore = (s) => ran[`spec-${s.number}`]?.status === "ready";
+  const ready = state.specs.filter((s) => state.approved.has(s.number) && !readyBefore(s));
   const run = h("button", { class: "btn primary big", type: "button", disabled: ready.length === 0 },
     ready.length === 0 ? "Approve a spec to run it" : t("Run {0}", plural(ready.length, "approved spec")));
   run.addEventListener("click", async () => {
@@ -3174,7 +3200,9 @@ async function planRunView(jobId) {
       h("div", { class: "kicker" }, job.project),
       h("h1", { class: "display" }, "The proposals."),
       h("p", { class: "lede" }, crewLine(job.message))),
-    h("p", { class: "note small muted" }, "Open each one to read it; a ready one can become its own draft pull request."));
+    h("p", { class: "note small muted" }, "Open each one to read it; a ready one can become its own draft pull request."),
+    // Back to the plan, to approve and run its next spec (2026-12-02).
+    job.fromPlan && h("a", { class: "btn primary", href: `#/implement/plan/${job.fromPlan}` }, icon("crew-planner", { size: 16, tone: "current", stamp: false }), "Back to the plan"));
   // The tag's colour follows the proposal's status: ready green, not ready amber, did not finish red.
   const tone = (r) => (r.status === "ready" ? "ok" : statusOf(r.status ?? r.state).tag);
   const row = (r) => h("div", { class: "card spec-card" },
@@ -3215,7 +3243,7 @@ const testLine = (run) => run.timedOut ? "timed out"
     : run.exitCode === 0 ? "pass" : t("fail (exit {0})", run.exitCode);
 
 async function proposalsView() {
-  const [proposals, status] = await Promise.all([api("/api/proposals"), api("/api/status")]);
+  const [proposals, status, plans] = await Promise.all([api("/api/proposals"), api("/api/status"), api("/api/plans")]);
   const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
   const busy = status.job;
   // How a proposal came out, as a colour and a stamp: ready, its pull request open, not ready, or did not finish.
@@ -3275,6 +3303,17 @@ async function proposalsView() {
       ["rule-merge", "You merge", "A ready proposal can become a draft pull request after you type yes. DevCrew never merges."],
     ]),
     running,
+    // The person's plans: the way back to approve and run the next spec once one has run (2026-12-02).
+    plans.length > 0 && h("section", { class: "sheet", "aria-label": "Your plans" },
+      h("h2", { class: "sheet-k" }, "Your plans"),
+      h("ol", { class: "ledger-rows" }, plans.map((plan) =>
+        h("li", {},
+          h("a", { class: `ledger-row edge-${plan.ran >= plan.specs ? "ready" : "not-ready"}`, href: `#/implement/plan/${plan.id}` },
+            h("span", { class: "ledger-row-name" },
+              h("strong", { dir: "auto" }, plan.request),
+              h("span", { class: "ledger-row-meta" }, h("span", { class: "chip" }, plan.project), when(plan.startedAt))),
+            h("span", { class: "small" }, t("{0} of {1} specs run, {2} ready", plan.ran, plan.specs, plan.ready)),
+            h("span", { class: "btn" }, "Open the plan")))))),
     chart,
     proposals.length === 0
       ? h("div", { class: "sheet" }, h("p", { class: "body" }, "No proposals yet. They appear here after an implement run."))
@@ -3480,7 +3519,10 @@ async function proposalView(id) {
   return [h("section", { class: "page pc-page" },
     meta, hero, card,
     h("section", { class: "pc-details", "aria-label": "Details" }, tabList, sheet),
-    h("a", { class: "btn pc-back", href: "#/implement" }, "All proposals"))];
+    h("div", { class: "row pc-back" },
+      // Made from a plan: back to it, to approve and run the next spec (2026-12-02).
+      p.fromPlan && h("a", { class: "btn primary", href: `#/implement/plan/${p.fromPlan}` }, icon("crew-planner", { size: 16, tone: "current", stamp: false }), "Back to the plan"),
+      h("a", { class: "btn", href: "#/implement" }, "All proposals")))];
 }
 
 // ---------------------------------------------------------------- router

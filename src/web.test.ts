@@ -140,6 +140,8 @@ const queries: { sql: string; params: unknown[] }[] = [];
 const runLog = fakeRuns();
 // A run's saved steps (src/checkpoint.ts), as the checkpoints table would keep them: by key, as JSON.
 const checkpointRows = new Map<string, Record<string, unknown>>();
+// The limits changed on the Settings page (src/setting-overrides.ts), as setting_overrides would keep them.
+const overrideRows = new Map<string, { value: string; setBy: string }>();
 const db = {
   query: async (sql: string, params: unknown[] = []) => {
     queries.push({ sql, params });
@@ -148,6 +150,14 @@ const db = {
     if (sql.startsWith("INSERT INTO checkpoints")) {
       checkpointRows.set(String(params[0]), JSON.parse(String(params[1])));
       return { rowCount: 1, rows: [] };
+    }
+    if (sql.includes("to_regclass('setting_overrides')")) return { rowCount: 1, rows: [{ present: true }] };
+    if (sql.startsWith("SELECT key, value FROM setting_overrides")) return { rowCount: overrideRows.size, rows: [...overrideRows].map(([key, r]) => ({ key, value: r.value })) };
+    if (sql.includes("INSERT INTO setting_overrides")) {
+      const wanted = JSON.parse(String(params[0])) as Record<string, string>;
+      for (const key of [...overrideRows.keys()]) if (!(key in wanted)) overrideRows.delete(key);
+      for (const [key, value] of Object.entries(wanted)) if (overrideRows.get(key)?.value !== value) overrideRows.set(key, { value, setBy: String(params[1]) });
+      return { rowCount: 0, rows: [] };
     }
     if (sql.includes("FROM checkpoints WHERE key = $1")) {
       const d = checkpointRows.get(String(params[0]));
@@ -641,26 +651,33 @@ test("a decision is recorded for a finding of that review, and for nothing else"
   assert.equal(queries.filter((q) => q.sql.includes("INSERT")).length, 0, "nothing was written");
 });
 
-test("the Settings page changes a limit in .env, and only from its own page", async () => {
+test("the Settings page changes a limit in the database, over .env and the environment, and only from its own page", async () => {
   const origin = `http://127.0.0.1:${port}`;
-  const shown = JSON.parse((await call("GET", "/api/settings")).text);
-  assert.equal(shown.settings.find((s: { key: string }) => s.key === "DEVCREW_MAX_USD_PER_REVIEW").value, 2);
+  const review = (text: string) => JSON.parse(text).settings.find((s: { key: string }) => s.key === "DEVCREW_MAX_USD_PER_REVIEW");
+  assert.equal(review((await call("GET", "/api/settings")).text).value, 2);
+  const env = readFileSync(envFile, "utf8");
 
-  const saved = await call("POST", "/api/settings", { origin, body: { changes: { DEVCREW_MAX_USD_PER_REVIEW: 3.5 } } });
+  const saved = await call("POST", "/api/settings", { origin, body: { changes: { DEVCREW_MAX_USD_PER_REVIEW: 3.5, DEVCREW_TOOL_CALLS_IMPLEMENTER: 150 } } });
   assert.equal(saved.status, 200, saved.text);
-  assert.match(readFileSync(envFile, "utf8"), /^DEVCREW_MAX_USD_PER_REVIEW=3\.5$/m);
-  // The new limit is in force at once.
-  const status = JSON.parse((await call("GET", "/api/status")).text);
-  assert.equal(status.reviewCapUsd, 3.5);
+  assert.deepEqual([review(saved.text).value, review(saved.text).source], [3.5, "page"]);
+  assert.deepEqual([...overrideRows].map(([key, r]) => [key, r.value, r.setBy]), [["DEVCREW_MAX_USD_PER_REVIEW", "3.5", "owner"], ["DEVCREW_TOOL_CALLS_IMPLEMENTER", "150", "owner"]], "kept in the database, with who changed it");
+  assert.equal(readFileSync(envFile, "utf8"), env, ".env is not written for a limit");
+  // The new limit is in force at once, and the page shows it as changed here.
+  assert.equal(JSON.parse((await call("GET", "/api/status")).text).reviewCapUsd, 3.5);
+  assert.equal(review((await call("GET", "/api/settings")).text).source, "page");
 
   const refused = await call("POST", "/api/settings", { origin: "https://evil.example", body: { changes: { DEVCREW_MAX_USD_PER_MONTH: 500 } } });
   assert.equal(refused.status, 403);
   const invalid = await call("POST", "/api/settings", { origin, body: { changes: { DATABASE_URL: 1 } } });
   assert.equal(invalid.status, 400);
-  assert.doesNotMatch(readFileSync(envFile, "utf8"), /DATABASE_URL|=500/);
+  const notWhole = await call("POST", "/api/settings", { origin, body: { changes: { DEVCREW_PERSON_MAX_PROJECTS: 2.5 } } });
+  assert.equal(notWhole.status, 400);
+  assert.equal(JSON.parse(notWhole.text).error, "Not saved: Projects per person must be a whole number.", "only what is wrong, no .env advice");
+  assert.equal(overrideRows.size, 2, "a refused change keeps nothing");
 
-  const reset = await call("POST", "/api/settings", { origin, body: { changes: { DEVCREW_MAX_USD_PER_REVIEW: null } } });
+  const reset = await call("POST", "/api/settings", { origin, body: { changes: { DEVCREW_MAX_USD_PER_REVIEW: null, DEVCREW_TOOL_CALLS_IMPLEMENTER: null } } });
   assert.equal(reset.status, 200);
+  assert.equal(overrideRows.size, 0);
   assert.equal(JSON.parse((await call("GET", "/api/status")).text).reviewCapUsd, 2);
 });
 
@@ -1077,6 +1094,22 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     assert.ok(texts.includes("spec-9: The review is done: 0 must fix, 0 worth fixing, 0 minor."), texts.join(" | "));
     assert.ok(done.activity.find((a: { text: string; stage?: boolean }) => a.text === "spec-1: Putting the change in a copy of the project and running the code checks.").stage);
     assert.ok(Math.abs(done.spentSoFarUsd - done.spentUsd) < 1e-9, `${done.spentSoFarUsd} vs ${done.spentUsd}`);
+
+    // 3b. Run from the plan's page (2026-12-02): one spec runs, and the way back to approve the next is kept. The plan
+    // is under "Your plans" with how far it has run, it says which spec ran and how, and the run and its proposal
+    // both point back to it. A run started without the plan points nowhere.
+    const fromPage = await call("POST", "/api/plans/run", { origin, body: { project: "shop", base: "main", plan: planId, specs: [approved] } });
+    assert.equal(fromPage.status, 200, fromPage.text);
+    const oneRun = await waitForJob(JSON.parse(fromPage.text).id);
+    assert.equal(oneRun.state, "done", oneRun.message);
+    assert.equal(oneRun.fromPlan, planId);
+    const listed = JSON.parse((await call("GET", "/api/plans")).text).find((p: { id: string }) => p.id === planId);
+    assert.deepEqual([listed.specs, listed.ran, listed.ready, listed.request], [2, 1, 1, "Set a to 2, then to 3."]);
+    const planNow = JSON.parse((await call("GET", `/api/jobs/${planId}`)).text);
+    assert.deepEqual([Object.keys(planNow.ran), planNow.ran["spec-1"].status, planNow.ran["spec-1"].proposalId], [["spec-1"], "ready", oneRun.results[0].proposalId]);
+    assert.equal(JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(oneRun.results[0].proposalId)}`)).text).fromPlan, planId);
+    assert.equal(done.fromPlan, undefined, "started without the plan");
+    assert.equal(JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(done.results[0].proposalId)}`)).text).fromPlan, undefined);
 
     // 4. A spec that builds on another runs as its own agent on that spec's proposal (D11), and says so. Its exact
     // family tree is saved (2026-11-23), and its pull request goes into that one's, so that one must be open first.

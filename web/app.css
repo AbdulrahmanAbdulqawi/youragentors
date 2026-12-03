@@ -1121,13 +1121,17 @@ hr.tear { width: 100%; margin: 0; border: 0; border-top: 2px dashed var(--line-3
 @media (max-width: 720px) { .history-list a { grid-template-columns: minmax(0, 1fr) auto; } .history-list .row-cost { display: none; } }
 
 /* Settings: each limit as a ledger row with its stamp, then the house rules as stamps, then keys and tokens. */
-.settings > .limit-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 180px; gap: 6px 16px; align-items: center; padding: 16px 0; border-top: 1px dashed var(--line); }
-.settings > .limit-row:first-child { border-top: 0; padding-top: 4px; }
+/* Three groups (2026-12-02): money, steps, people; each under its heading. */
+.limit-group { display: flex; flex-direction: column; }
+.limit-group + .limit-group { margin-top: 10px; padding-top: 18px; border-top: 1px solid var(--line); }
+.limit-group-title { margin: 0 0 4px; font: 600 12px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.limit-group > .limit-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 180px; gap: 6px 16px; align-items: center; padding: 16px 0; border-top: 1px dashed var(--line); }
+.limit-group-title + .limit-row { border-top: 0; padding-top: 4px; }
 .limit-icon { grid-row: span 2; align-self: start; }
 .limit-text { min-width: 0; }
 .limit-state { grid-column: 2 / -1; }
 .limit-row > .spent, .limit-row > .notice { grid-column: 2 / -1; max-width: none; }
-@media (max-width: 720px) { .settings > .limit-row { grid-template-columns: 44px minmax(0, 1fr); } .limit-row .setting-input { grid-column: 2; flex: none; } }
+@media (max-width: 720px) { .limit-group > .limit-row { grid-template-columns: 44px minmax(0, 1fr); } .limit-row .setting-input { grid-column: 2; flex: none; } }
 .house-rules { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 18px; }
 .house-rules li { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; cursor: help; }
 .house-rules strong { font-size: 14px; }

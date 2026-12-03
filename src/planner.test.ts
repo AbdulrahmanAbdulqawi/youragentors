@@ -104,6 +104,17 @@ test("a good split: two draft specs in order, each keeping the request as receiv
   assert.ok(prepared.plan.firstTurnUsd <= prepared.plan.allowanceUsd);
   assert.equal(prepared.plan.toolCalls, PLANNER_TOOL_CALLS, "money, not an up-front worst case, limits the planner's calls (D12)");
   assert.equal(PLANNER_TOOL_CALLS, 40);
+  // The Settings page's ceiling (2026-12-02), when changed, replaces the default, in the plan and in the prompt.
+  const { repo, base } = makeRepo();
+  try {
+    const changed = parseConfig({ ANTHROPIC_API_KEY: "sk-ant-test-000000001234", DEVCREW_TOOL_CALLS_PLANNER: "12" });
+    const twelve = await preparePlanner({ db: fakeDb().db, config: changed, toolNames: ["read_file"] }, request, repo, base);
+    assert.equal(twelve.plan.toolCalls, 12);
+    assert.match(twelve.prompt.system, /You may make up to 12 tool calls/);
+    assert.equal(twelve.again(twelve.plan.allowanceUsd).plan.toolCalls, 12, "a second try keeps it");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 
   // The folder: plan.md and one draft per spec, which implement refuses until its draft line is deleted.
   const files = planFiles(draft);

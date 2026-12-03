@@ -43,7 +43,7 @@ import {
   UPLOAD_MAX_FILES,
 } from "./project-sources.ts";
 import { BudgetError, spendThisMonth, spentThisMonth } from "./budget.ts";
-import { adjustableSettings, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey, updateSettings } from "./config.ts";
+import { adjustableSettings, changedOverrides, type Config, ConfigError, KeyError, keySettings, reloadConfig, updateKey } from "./config.ts";
 import { checkpointInfo, type Db, readCheckpoint, writeCheckpoint } from "./db.ts";
 import { checkpointKey, checkpointStore } from "./checkpoint.ts";
 import { DiffError, readChange, resolveCommit } from "./diff.ts";
@@ -71,6 +71,7 @@ import { type Issue, renderReview, synthesize } from "./synthesize.ts";
 import { parseSpec, type Spec, SpecError } from "./spec.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { MAX_PLAN_SPECS, PlanReplyUnreadable, preparePlanner, writePlanDraft } from "./planner.ts";
+import { loadOverrides, saveOverrides } from "./setting-overrides.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { createGitHubSignIn, createTokenKeeper, SignInAgainError, SignInError } from "./github-sign-in.ts";
@@ -878,9 +879,6 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     };
   }
 
-  /** The most projects one person may have here, and the biggest repository they may copy, in KB (decision G-D5). */
-  const PERSON_PROJECTS = 3;
-  const PERSON_REPO_MAX_KB = 300 * 1024;
 
   /** For a scan: the indexer's "embedded 640/2270" lines, as a real count of the project read so far. */
   const countFrom = (job: Job, line: string) => {
@@ -1177,6 +1175,38 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
     }, { tests: testSuites.length > 0, request: { route: "implement", body }, ...(from ? { carriedFrom: from.id } : {}) });
   }
 
+  /** The plan a plan run ran specs of, when it was started from that plan's page and the plan is still kept. */
+  const planOfRun = (run: Job): string | undefined => {
+    const id = run.kind === "plan-run" ? run.request?.body.plan : undefined;
+    return typeof id === "string" && jobs.get(id)?.kind === "plan" ? id : undefined;
+  };
+
+  /**
+   * What has run of one plan (2026-12-02: after running one spec there was no way back to approve the next): by spec
+   * name, the newest result among the person's own plan runs started from that plan's page.
+   */
+  function ranOfPlan(planId: string, who: Who): Record<string, { state: string; status?: string; proposalId?: string; run: string; at: string }> {
+    const ran: Record<string, { state: string; status?: string; proposalId?: string; run: string; at: string }> = {};
+    const runs = [...jobs.values()].filter((j) => j.kind === "plan-run" && jobIsMine(j, who) && planOfRun(j) === planId);
+    for (const run of runs.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))) {
+      for (const r of run.results ?? []) {
+        ran[r.name] = { state: r.state, ...(r.status ? { status: r.status } : {}), ...(r.proposalId ? { proposalId: r.proposalId } : {}), run: run.id, at: run.startedAt };
+      }
+    }
+    return ran;
+  }
+
+  /** The plan a proposal's spec came from, when a plan run of the person's made it from a plan still kept. */
+  function planOfProposal(id: string, who: Who): string | undefined {
+    for (const job of jobs.values()) {
+      if (job.kind === "plan-run" && jobIsMine(job, who) && job.results?.some((r) => r.proposalId === id)) {
+        const plan = planOfRun(job);
+        if (plan) return plan;
+      }
+    }
+    return undefined;
+  }
+
   /**
    * Where a proposal's saved steps are kept (src/checkpoint.ts): under the implement or fix run that made it, or under
    * its spec's name in the plan run that did. Several when a plan run was carried on: the run that carried it on lists
@@ -1307,7 +1337,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "GET",
       pattern: /^\/api\/settings$/,
       whose: "owner-only",
-      run: async (_match, _request, _url, who) => ({ settings: adjustableSettings(envFile), spentUsd: await spentThisMonth(db) }),
+      run: async (_match, _request, _url, who) => ({ settings: adjustableSettings(envFile, undefined, await loadOverrides(db)), spentUsd: await spentThisMonth(db) }),
     },
     {
       // This month's spending per kind and per day, from the run log, for every project or one (History's charts).
@@ -1348,9 +1378,19 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         if (typeof changes !== "object" || changes === null || Array.isArray(changes)) {
           throw new HttpError(400, "Nothing to change.");
         }
-        const settings = updateSettings(envFile, changes as Record<string, unknown>);
-        config = reloadConfig(envFile);
-        return { settings, spentUsd: await spentThisMonth(db) };
+        // Kept in the database, on top of .env and the environment (Coolify's settings included): checked whole first,
+        // so a limit is either changed with the rest still valid or not changed at all (2026-12-02).
+        let next: Record<string, string>;
+        try {
+          next = changedOverrides(envFile, await loadOverrides(db), changes as Record<string, unknown>);
+        } catch (error) {
+          // Only what is wrong: the .env advice of a ConfigError does not fit a change made on this page.
+          if (error instanceof ConfigError) throw new HttpError(400, `Not saved: ${error.problems.join("; ")}.`);
+          throw error;
+        }
+        await saveOverrides(db, next, ownerKey(who));
+        config = reloadConfig(envFile, next);
+        return { settings: adjustableSettings(envFile, undefined, next), spentUsd: await spentThisMonth(db) };
       },
     },
     {
@@ -1369,7 +1409,8 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const body = await readJson(request);
         if (running()) throw new HttpError(409, "Wait until the current job has finished before changing keys.");
         const keys = updateKey(envFile, body.key, body.value);
-        config = reloadConfig(envFile);
+        // The limits changed on this page stay on top of the new keys.
+        config = reloadConfig(envFile, await loadOverrides(db));
         return keys;
       },
     },
@@ -1378,7 +1419,11 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       pattern: /^\/api\/jobs\/([0-9a-f]{12})$/,
       whose: "theirs",
       run: async (match, _request, _url, who) => {
-        return jobView(await ownJob(match[1]!, who));
+        const job = await ownJob(match[1]!, who);
+        // A plan: what has run of it, so its page shows which spec is next; a plan run: its plan, for the way back.
+        if (job.kind === "plan" && job.plan) return { ...jobView(job), ran: ranOfPlan(job.id, who) };
+        const fromPlan = job.kind === "plan-run" ? planOfRun(job) : undefined;
+        return fromPlan ? { ...jobView(job), fromPlan } : jobView(job);
       },
     },
     {
@@ -1696,7 +1741,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           // A person's limits (decision G-D5): a few projects, none too big, so the server's disk is not filled.
           const owners = await projectOwners(db);
           const theirs = (await db.query("SELECT name FROM repos")).rows.filter((row: { name: string }) => ownerOfProject(owners, row.name) === ownerKey(who));
-          if (theirs.length >= PERSON_PROJECTS) throw new HttpError(409, `You have ${PERSON_PROJECTS} projects, the most one person can have here. Remove one first.`);
+          if (theirs.length >= config.limits.person.maxProjects) throw new HttpError(409, `You have ${theirs.length} projects; one person can have at most ${config.limits.person.maxProjects} here. Remove one first.`);
           let sizeKb: number;
           try {
             sizeKb = await gh.reader.repositorySizeKb(owner, repo);
@@ -1704,7 +1749,7 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
             if (error instanceof GitHubError) throw new HttpError(400, error.message);
             throw error;
           }
-          if (sizeKb > PERSON_REPO_MAX_KB) throw new HttpError(409, `${owner}/${repo} is ${Math.round(sizeKb / 1024)} MB on GitHub; a person can copy up to ${PERSON_REPO_MAX_KB / 1024} MB here.`);
+          if (sizeKb > config.limits.person.maxRepoMb * 1024) throw new HttpError(409, `${owner}/${repo} is ${Math.round(sizeKb / 1024)} MB on GitHub; a person can copy up to ${config.limits.person.maxRepoMb} MB here.`);
         }
         const name = (typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : repo).toLowerCase();
         if (!PROJECT_NAME.test(name)) throw new HttpError(400, "A project name can only have letters, digits, dots, dashes and underscores.");
@@ -2069,8 +2114,11 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         // Whether "Fix it" can run, and the proposals made by fixing this one (2026-11-23).
         const offer = await fixOffer(view);
         const fixedBy = (await ownProposals(who)).filter((p) => p.fixes === id).map((p) => ({ id: p.id, status: p.status, startedAt: p.startedAt }));
+        await loaded;
+        const fromPlan = planOfProposal(id, who);
         return {
           ...view,
+          ...(fromPlan ? { fromPlan } : {}),
           fix: offer.can ? { can: true, rounds: EXTRA_ROUNDS, limitUsd: config.budget.maxUsdPerImplement, noteChars: FIX_NOTE_CHARS, adviceUsd: Math.min(config.budget.maxUsdPerRun, FIX_ADVICE_MAX_USD) } : { can: false, why: offer.why },
           fixedBy,
         };
@@ -2143,6 +2191,33 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           const draft = await writeSpecDraft({ db, config, callModel: money.callModelFor(ownerKey(who)), tools, ...watching(job) }, ticket, prepared, { repoRoot: root, base, baseCommit, project: name });
           job.draft = { project: name, base, spec: draft.spec, notes: draft.notes, removed: draft.removed };
           job.message = "The draft is ready for you to read and edit.";
+        });
+      },
+    },
+    {
+      // The person's plans, newest first, with how many of their specs have run: the way back to approve the next
+      // spec once one has run (2026-12-02).
+      method: "GET",
+      pattern: /^\/api\/plans$/,
+      whose: "theirs",
+      run: async (_match, _request, _url, who) => {
+        await loaded;
+        const plans = [...jobs.values()]
+          .filter((j) => j.kind === "plan" && j.state === "done" && j.plan && j.plan.specs.length > 1 && jobIsMine(j, who))
+          .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+        return plans.map((j) => {
+          const ran = ranOfPlan(j.id, who);
+          const first = j.plan!.specs[0]!.spec;
+          return {
+            id: j.id,
+            project: j.project,
+            base: j.plan!.base,
+            startedAt: j.startedAt,
+            request: first.ticket.split("\n")[0]!.slice(0, 160),
+            specs: j.plan!.specs.length,
+            ran: Object.keys(ran).length,
+            ready: Object.values(ran).filter((r) => r.status === "ready").length,
+          };
         });
       },
     },
@@ -2528,7 +2603,11 @@ export async function serve(deps: WebDeps): Promise<{ server: Server; url: strin
     allowedHosts.push(new URL(publicUrl).host);
     allowedOrigins.push(publicUrl);
   }
-  const handle = createApp(deps, allowedHosts, allowedOrigins);
+  // The limits changed on the Settings page win over .env and the environment from the first request on (2026-12-02).
+  // Ones that no longer fit the rest of the settings stop the start, saying why: a lowered limit is never skipped.
+  const overrides = await loadOverrides(deps.db);
+  const config = Object.keys(overrides).length > 0 ? reloadConfig(deps.envFile ?? ".env", overrides) : deps.config;
+  const handle = createApp({ ...deps, config }, allowedHosts, allowedOrigins);
   server.on("request", (request, response) => void handle(request, response));
   return { server, url: publicUrl ?? `http://localhost:${actualPort}` };
 }

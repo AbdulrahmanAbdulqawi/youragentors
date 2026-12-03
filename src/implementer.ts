@@ -346,13 +346,13 @@ ${editing ? "Make the change with your edit tools, then reply with the handoff o
   return { system, user };
 }
 
-/** The implementer's plan: its tool calls are limited by money, up to IMPLEMENTER_TOOL_CALLS (decision D12). */
+/** The implementer's plan: its tool calls are limited by money, up to a ceiling (decision D12): IMPLEMENTER_TOOL_CALLS by default, the Settings page's when changed. */
 export type ImplementerPlan = TurnPlan;
 
 /** Plans the implementer's call turn by turn (planByTurn). Throws BudgetError, with no model call made, when not even its first turn fits. */
-export function planImplementer(shape: { allowanceUsd: number; price: Price; promptBytes: number }): ImplementerPlan {
+export function planImplementer(shape: { allowanceUsd: number; price: Price; promptBytes: number; ceiling?: number }): ImplementerPlan {
   return planByTurn(
-    { ...shape, outputLimit: IMPLEMENTER_OUTPUT_TOKENS, answerBytes: IMPLEMENTER_TOOL_BYTES, ceiling: IMPLEMENTER_TOOL_CALLS },
+    { ...shape, outputLimit: IMPLEMENTER_OUTPUT_TOKENS, answerBytes: IMPLEMENTER_TOOL_BYTES, ceiling: shape.ceiling ?? IMPLEMENTER_TOOL_CALLS },
     (firstTurnUsd) =>
       `This spec cannot be implemented within $${shape.allowanceUsd.toFixed(2)}: its prompt is ` +
       `${shape.promptBytes.toLocaleString("en-US")} bytes (up to ${maxTokens(shape.promptBytes).toLocaleString("en-US")} tokens), ` +
@@ -371,6 +371,8 @@ export interface PreparedImplementer {
   toolNames: string[];
   /** The project's approved rules as the prompt shows them (W7), kept for feedback rounds; "" when none. */
   way: string;
+  /** The most tool calls a round may make (the Settings page's, or IMPLEMENTER_TOOL_CALLS), kept for feedback rounds. */
+  maxToolCalls: number;
 }
 
 /**
@@ -380,23 +382,25 @@ export interface PreparedImplementer {
 export async function prepareImplementer(
   spec: Spec,
   readBase: ReadBase,
-  budget: { allowanceUsd: number; price: Price; toolNames: string[]; repoFiles: string; way?: string },
+  budget: { allowanceUsd: number; price: Price; toolNames: string[]; repoFiles: string; way?: string; maxToolCalls?: number },
 ): Promise<PreparedImplementer> {
   const way = budget.way ?? "";
+  const maxToolCalls = budget.maxToolCalls ?? IMPLEMENTER_TOOL_CALLS;
   const files = await gatherFiles(spec.files, readBase);
   const boundary = randomBytes(6).toString("hex");
   // A spec that allows a migrations folder gets add_migration: dotnet ef writes the migration, never the model (2026-11-23).
   const own: readonly string[] = [...SESSION_TOOL_NAMES, ...(specOffersMigrations(spec.files) ? [MIGRATION_TOOL] : [])];
   const toolNames = [...own, ...budget.toolNames.filter((name) => !own.includes(name))];
   // Sized with the most tool calls the prompt can mention; the real prompt is no longer.
-  const sized = implementerPrompt(spec, files, budget.repoFiles, boundary, { names: toolNames, maxCalls: IMPLEMENTER_TOOL_CALLS }, undefined, way);
+  const sized = implementerPrompt(spec, files, budget.repoFiles, boundary, { names: toolNames, maxCalls: maxToolCalls }, undefined, way);
   const plan = planImplementer({
     allowanceUsd: budget.allowanceUsd,
     price: budget.price,
     promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user),
+    ceiling: maxToolCalls,
   });
   const prompt = implementerPrompt(spec, files, budget.repoFiles, boundary, { names: toolNames, maxCalls: plan.toolCalls }, undefined, way);
-  return { prompt, plan, files, boundary, repoFiles: budget.repoFiles, toolNames, way };
+  return { prompt, plan, files, boundary, repoFiles: budget.repoFiles, toolNames, way, maxToolCalls };
 }
 
 /**
@@ -415,8 +419,8 @@ export function prepareFeedbackRound(
   );
   const make = (maxCalls: number) =>
     implementerPrompt(spec, files, first.repoFiles, first.boundary, { names: first.toolNames, maxCalls }, feedback, first.way);
-  const sized = make(IMPLEMENTER_TOOL_CALLS);
-  const plan = planImplementer({ ...budget, promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user) });
+  const sized = make(first.maxToolCalls);
+  const plan = planImplementer({ ...budget, promptBytes: utf8Bytes(sized.system) + utf8Bytes(sized.user), ceiling: first.maxToolCalls });
   return { ...first, prompt: make(plan.toolCalls), plan, files };
 }
 
