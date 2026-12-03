@@ -412,7 +412,7 @@ test("the push and its checks go to GitHub's https address with the one token as
   }
 });
 
-test("a proposal built on another goes into that one's pull request branch, checked file for file, and joins its GitHub stack when asked (2026-11-23)", async () => {
+test("asked for its own pull request, a proposal built on another goes into that one's branch, checked file for file, and joins its GitHub stack when asked (2026-11-23)", async () => {
   const w = makeWorld();
   try {
     // Spec 1's proposal is pull request #7 on its devcrew/* branch: the base with a = 2.
@@ -443,7 +443,8 @@ test("a proposal built on another goes into that one's pull request branch, chec
     await assert.rejects(planOpenPr(childDir, { run: w.run, github: w.github, now: NOW, fetchBranch }), /does not know yet exactly which of their proposals/);
     writeFileSync(path.join(childDir, "built-on.json"), JSON.stringify({ builtOn: [{ spec: "spec-1", proposalId: parentId }], testedOn: spec1, how: "recorded", recordedAt: NOW.toISOString() }));
 
-    const plan = await planOpenPr(childDir, { run: w.run, github: w.github, now: NOW, fetchBranch });
+    const plan = await planOpenPr(childDir, { run: w.run, github: w.github, now: NOW, fetchBranch, own: true });
+    assert.equal(plan.addTo, undefined, "its own pull request, as asked");
     assert.deepEqual(plan.parent, { spec: "spec-1", proposalId: parentId, url: "https://github.com/acme/shop/pull/7", branch: parentBranch });
     assert.equal(plan.baseBranch, parentBranch, "into spec 1's pull request branch");
     assert.equal(plan.fix, false, "not a fix of that pull request");
@@ -481,6 +482,74 @@ test("a proposal built on another goes into that one's pull request branch, chec
     rmSync(path.join(parentDir, "pr.json"));
     rmSync(path.join(childDir, "pr.json"), { force: true });
     await assert.rejects(planOpenPr(childDir, { run: w.run, github: w.github, now: NOW, fetchBranch }), /built on spec-1's proposal \(shop-aaaaaaa-.*\), which is not a pull request yet\. Open that one first/);
+  } finally {
+    rmSync(w.root, { recursive: true, force: true });
+  }
+});
+
+test("one branch per plan (D21): the first spec opens the plan's pull request, each next spec is one more commit on it, never forced", async () => {
+  const w = makeWorld();
+  try {
+    const request = "Give projects a stable id, and make names unique per owner.";
+    // Spec 1 of a plan of three: its pull request is named after the plan and says the next specs come as commits.
+    const first = await planOpenPr(w.proposal, { run: w.run, github: w.github, now: NOW, plan: { request, specs: 3 } });
+    assert.equal(first.branch, "devcrew/plan-give-projects-a-stable-id-and-make-20261118-1130");
+    assert.equal(first.title, request);
+    assert.equal(first.commitTitle, "Raise a to 2.", "the commit keeps the spec's own words");
+    assert.match(first.body, /A plan of 3 specs, on one branch\.\*\* This pull request starts with its first spec\. Your Agentors adds each next spec here as one more commit/);
+    assert.equal(first.addTo, undefined);
+    const opened = await openPr(first, { run: w.run, github: w.github, confirm: async () => true });
+    assert.equal(opened!.url, "https://github.com/acme/shop/pull/7");
+    const planBranch = first.branch;
+    const spec1 = git(w.bare, "rev-parse", planBranch).trim();
+    const proposals = path.join(w.root, "proposals");
+    const one = path.join(proposals, "shop-aaaaaaa-2026-11-18T11-30-00-000Z");
+    mkdirSync(one, { recursive: true });
+    writeFileSync(path.join(one, "result.json"), JSON.stringify({ status: "ready", headline: "Ready.", repoRoot: w.target, base: "main", baseCommit: w.base }));
+    writeFileSync(path.join(one, "pr.json"), JSON.stringify({ url: opened!.url, branch: planBranch, commit: spec1, openedAt: NOW.toISOString() }));
+    // A plan of one spec is a plain change: named after its goal and titled after its spec, as before.
+    const alone = await planOpenPr(w.proposal, { run: w.run, github: w.github, now: NOW, plan: { request, specs: 1 } });
+    assert.deepEqual([alone.branch, alone.title], ["devcrew/raise-a-to-2-keep-the-rest-20261118-1130", "Raise a to 2."]);
+
+    // Spec 2, built and tested on spec 1's change: added to that pull request as one more commit, no new one.
+    const spec = (id: string, from: string, to: string, builtOn: { spec: string; proposalId: string }[], testedOn: string) => {
+      const dir = path.join(proposals, id);
+      mkdirSync(dir);
+      for (const name of ["handoff.md", "review.md"]) writeFileSync(path.join(dir, name), readFileSync(path.join(w.proposal, name)));
+      writeFileSync(path.join(dir, "spec.json"), JSON.stringify({ ticket: request, title: `Raise a to ${to}`, goal: `Raise a to ${to}.`, files: ["app.js"], checks: [] }));
+      writeFileSync(path.join(dir, "change.patch"), `diff --git a/app.js b/app.js\n--- a/app.js\n+++ b/app.js\n@@ -1 +1 @@\n-const a = ${from};\n+const a = ${to};\n`);
+      writeFileSync(path.join(dir, "result.json"), JSON.stringify({ status: "ready", headline: "Ready.", repoRoot: w.target, base: testedOn, baseCommit: testedOn, edits: { files: ["app.js"] }, stackedOn: builtOn.map((b) => b.spec) }));
+      writeFileSync(path.join(dir, "built-on.json"), JSON.stringify({ builtOn, testedOn, how: "recorded", recordedAt: NOW.toISOString() }));
+      return dir;
+    };
+    git(w.target, "fetch", "-q", w.bare, planBranch);
+    const two = spec("shop-bbbbbbb-2026-11-18T12-00-00-000Z", "2", "3", [{ spec: "spec-1", proposalId: path.basename(one) }], spec1);
+    const fetchBranch = (root: string, branch: string) => fetchPrBranch(root, branch, { dir: path.join(w.root, "copies"), fetchUrl: () => w.bare });
+    const second = await planOpenPr(two, { run: w.run, github: w.github, now: NOW, fetchBranch, plan: { request, specs: 3 } });
+    assert.deepEqual([second.branch, second.addTo], [planBranch, { spec: "spec-1", url: opened!.url }]);
+    assert.match(describePlan(second), /Adds to: +devcrew\/plan-give-projects-a-stable-id-and-make-20261118-1130 +\(one more commit, never forced\)[\s\S]*no new pull request/);
+    const added = await openPr(second, { run: w.run, github: w.github, confirm: async () => true });
+    assert.deepEqual([added!.added, added!.url, w.opened.length], [true, opened!.url, 1], "no second pull request");
+    assert.equal(git(w.bare, "rev-parse", `${planBranch}^`).trim(), spec1, "one commit on top of spec 1, fast-forward");
+    assert.equal(git(w.bare, "show", `${planBranch}:app.js`), "const a = 3;\n");
+    assert.equal(git(w.bare, "log", "-1", "--format=%s", planBranch).trim(), "Raise a to 3", "the commit is named after its spec");
+    const spec2 = added!.commit;
+    git(w.target, "fetch", "-q", w.bare, planBranch);
+    writeFileSync(path.join(two, "pr.json"), JSON.stringify({ url: opened!.url, branch: planBranch, commit: spec2, openedAt: NOW.toISOString(), added: true }));
+
+    // Spec 3, on spec 2: the same branch again. Then someone pushes to it before the yes: git refuses, nothing is lost.
+    const three = spec("shop-ccccccc-2026-11-18T12-30-00-000Z", "3", "4", [{ spec: "spec-1", proposalId: path.basename(one) }, { spec: "spec-2", proposalId: path.basename(two) }], spec2);
+    const third = await planOpenPr(three, { run: w.run, github: w.github, now: NOW, fetchBranch });
+    assert.deepEqual([third.branch, third.addTo?.spec], [planBranch, "spec-2"]);
+    git(w.target, "checkout", "-q", spec2);
+    writeFileSync(path.join(w.target, "app.js"), "const a = 9;\n");
+    git(w.target, "commit", "-q", "-am", "someone else");
+    const theirs = git(w.target, "rev-parse", "HEAD").trim();
+    git(w.target, "push", "-q", w.bare, `HEAD:refs/heads/${planBranch}`);
+    await assert.rejects(openPr(third, { run: w.run, github: w.github, confirm: async () => true }), /has changed on GitHub since this was built on it, so nothing was pushed/);
+    assert.equal(git(w.bare, "rev-parse", planBranch).trim(), theirs, "their commit is kept: never forced");
+    // Planned again now, it is refused before the yes: the branch no longer holds what spec 3 was built on.
+    await assert.rejects(planOpenPr(three, { run: w.run, github: w.github, now: NOW, fetchBranch }), /no longer holds exactly what this proposal was built and tested on/);
   } finally {
     rmSync(w.root, { recursive: true, force: true });
   }
