@@ -1027,6 +1027,44 @@ hr.tear { width: 100%; margin: 0; border: 0; border-top: 2px dashed var(--line-3
 .ledger-row.edge-pr { --edge: #e9b949; }
 .ledger-row.edge-not-ready { --edge: #80868d; }
 .ledger-row.edge-failed { --edge: var(--bad); }
+
+/* Implement by project (2026-12-03, option B of the canvas "Proposals by project"): a button per project, its numbers,
+   each plan as a track of its specs, then its single changes. */
+.proj-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); }
+.proj-tab { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 14px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted); font: 500 15px var(--sans); cursor: pointer; }
+.proj-tab:hover { color: var(--text); }
+.proj-tab[aria-pressed="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+.proj-tab-count { font: 600 12px var(--mono); }
+.proj-tab-next { padding: 1px 8px; border-radius: 99px; background: var(--accent); color: var(--on-accent); font: 600 12px var(--mono); }
+.proj-body { display: flex; flex-direction: column; gap: 22px; }
+.proj-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.proj-stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 14px 16px; border-radius: 12px; background: var(--panel); }
+.proj-stat .k { font: 600 11px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.proj-stat .v { font: 700 24px var(--mono); color: var(--text); }
+.proj-stat .v.good { color: var(--good); }
+.proj-stat .v.warn { color: var(--warn); }
+.proj-stat .v.accent { color: var(--accent-text); }
+@media (max-width: 720px) { .proj-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.plan-head { gap: 8px 14px; align-items: baseline; }
+.plan-title { font-size: 19px; overflow-wrap: anywhere; }
+.plan-open { margin-inline-start: auto; font-weight: 600; }
+.spec-track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.spec-step { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px; border-radius: 10px; border: 2px solid transparent; }
+.spec-step-state { display: flex; gap: 6px; align-items: baseline; font: 700 12px var(--mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.spec-step-n::after { content: "·"; margin-inline-start: 6px; }
+.spec-step-title { font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
+.spec-step a { font-size: 12px; }
+.step-ready { background: var(--good-bg); }
+.step-ready .spec-step-state { color: var(--good); }
+.step-pr { background: rgba(233, 185, 73, 0.2); }
+.step-pr .spec-step-state { color: var(--warn); }
+.step-not-ready { background: var(--warn-bg); }
+.step-not-ready .spec-step-state { color: var(--warn); }
+.step-failed { background: var(--bad-bg); }
+.step-failed .spec-step-state { color: var(--bad); }
+.step-next { border-color: var(--soft-line); border-style: solid; background: var(--soft); }
+.step-next .spec-step-state { color: var(--text); }
+.step-waits { border-color: var(--line-3); border-style: dashed; }
 .ledger-row-name { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ledger-row-name strong { font-size: 16px; overflow-wrap: anywhere; }
 .ledger-row-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font: 12px var(--mono); color: var(--muted); }

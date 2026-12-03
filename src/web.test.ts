@@ -1105,6 +1105,13 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     assert.equal(oneRun.fromPlan, planId);
     const listed = JSON.parse((await call("GET", "/api/plans")).text).find((p: { id: string }) => p.id === planId);
     assert.deepEqual([listed.specs, listed.ran, listed.ready, listed.request], [2, 1, 1, "Set a to 2, then to 3."]);
+    // Implement's track of the plan (option B, 2026-12-03): spec 1 ran ready with its proposal; spec 2 builds on it, so
+    // it is the next to approve. The proposals list says which came from the plan.
+    assert.deepEqual(listed.track.map((t: { number: number; state: string; proposalId?: string }) => [t.number, t.state, t.proposalId ?? null]), [[1, "ready", oneRun.results[0].proposalId], [2, "to-approve", null]]);
+    assert.equal(listed.next, 1);
+    const listing = JSON.parse((await call("GET", "/api/proposals")).text);
+    assert.equal(listing.find((p: { id: string }) => p.id === oneRun.results[0].proposalId).fromPlan, planId);
+    assert.equal(listing.find((p: { id: string }) => p.id === done.results[0].proposalId).fromPlan, undefined, "a run started without the plan: a single change");
     const planNow = JSON.parse((await call("GET", `/api/jobs/${planId}`)).text);
     assert.deepEqual([Object.keys(planNow.ran), planNow.ran["spec-1"].status, planNow.ran["spec-1"].proposalId], [["spec-1"], "ready", oneRun.results[0].proposalId]);
     assert.equal(JSON.parse((await call("GET", `/api/proposals/${encodeURIComponent(oneRun.results[0].proposalId)}`)).text).fromPlan, planId);

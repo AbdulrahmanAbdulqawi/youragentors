@@ -2102,7 +2102,15 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "GET",
       pattern: /^\/api\/proposals$/,
       whose: "theirs",
-      run: async (_match, _request, _url, who) => ownProposals(who),
+      run: async (_match, _request, _url, who) => {
+        // Each with the plan it came from, if any: Implement shows a plan's proposals in its plan, the rest as single
+        // changes (2026-12-02, option B of "Proposals by project").
+        await loaded;
+        return (await ownProposals(who)).map((p) => {
+          const fromPlan = planOfProposal(p.id, who);
+          return fromPlan ? { ...p, fromPlan } : p;
+        });
+      },
     },
     {
       method: "GET",
@@ -2205,18 +2213,36 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const plans = [...jobs.values()]
           .filter((j) => j.kind === "plan" && j.state === "done" && j.plan && j.plan.specs.length > 1 && jobIsMine(j, who))
           .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+        const prOpen = new Set((await ownProposals(who)).filter((p) => p.pullRequest).map((p) => p.id));
         return plans.map((j) => {
           const ran = ranOfPlan(j.id, who);
-          const first = j.plan!.specs[0]!.spec;
+          const plan = j.plan!;
+          const first = plan.specs[0]!.spec;
+          const approved = new Set(Object.keys(plan.saved?.approved ?? {}).map(Number));
+          const readyAt = (n: number) => ran[`spec-${n}`]?.status === "ready";
+          // Each spec where it stands, for the plan's track on Implement: run (ready, pull request open, not ready,
+          // stopped), approved and waiting to run, ready to be approved, or waiting for a spec it builds on.
+          const specs = plan.specs.map((s) => {
+            const r = ran[`spec-${s.number}`];
+            const edited = (plan.saved?.specs.find((e) => e.number === s.number)?.spec ?? s.spec) as { title?: string; goal?: string };
+            const state = r
+              ? r.proposalId && prOpen.has(r.proposalId) ? "pr" : r.status === "ready" ? "ready" : r.status === "not ready" ? "not-ready" : "stopped"
+              : approved.has(s.number) ? "approved"
+              : s.after.every(readyAt) ? "to-approve"
+              : "waits";
+            return { number: s.number, title: edited.title ?? edited.goal ?? `Spec ${s.number}`, after: s.after, state, ...(r?.proposalId ? { proposalId: r.proposalId } : {}) };
+          });
           return {
             id: j.id,
             project: j.project,
-            base: j.plan!.base,
+            base: plan.base,
             startedAt: j.startedAt,
             request: first.ticket.split("\n")[0]!.slice(0, 160),
-            specs: j.plan!.specs.length,
+            specs: plan.specs.length,
             ran: Object.keys(ran).length,
             ready: Object.values(ran).filter((r) => r.status === "ready").length,
+            track: specs,
+            next: specs.filter((s) => s.state === "to-approve" || s.state === "approved").length,
           };
         });
       },

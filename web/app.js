@@ -2762,6 +2762,10 @@ async function newChangeView() {
         h("div", {}, h("a", { class: "btn primary big", href: "#/projects" }, "Go to Projects"))))];
   }
   const project = h("select", { id: "n-project" }, projects.map((p) => h("option", { value: p.name }, p.name)));
+  // Started from a project's tab on Implement: that project is chosen (2026-12-03).
+  const wanted = stored(NEW_CHANGE_PROJECT);
+  store(NEW_CHANGE_PROJECT, null);
+  if (wanted && projects.some((p) => p.name === wanted)) project.value = wanted;
   const base = h("select", { id: "n-base" });
   // As long as the planner takes (8,000 characters): one button for every size of request.
   const ticket = h("textarea", { id: "n-ticket", rows: 7, maxlength: 8000, placeholder: "When a shopper types a coupon code that does not exist, checkout fails with an error. It should charge the full price instead." });
@@ -3242,9 +3246,44 @@ const testLine = (run) => run.timedOut ? "timed out"
   : run.total !== undefined ? t("{0}/{1} pass", run.total - (run.failing?.length ?? 0), run.total)
     : run.exitCode === 0 ? "pass" : t("fail (exit {0})", run.exitCode);
 
+/** The project Implement shows ("" for all), kept in this browser; and the project "New change" starts in, once. */
+const IMPLEMENT_TAB = "devcrew-implement-tab";
+const NEW_CHANGE_PROJECT = "devcrew-new-change-project";
+/** Browser storage can be blocked: then nothing is remembered, and the page still works. */
+const stored = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const store = (key, value) => {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // Storage blocked: nothing is remembered.
+  }
+};
+
+/** Where a plan's spec stands, as its track on Implement shows it (the server's `track[].state`). */
+const SPEC_STATE = {
+  ready: { label: "Ready", tone: "ready" },
+  pr: { label: "PR open", tone: "pr" },
+  "not-ready": { label: "Not ready", tone: "not-ready" },
+  stopped: { label: "Stopped", tone: "failed" },
+  approved: { label: "Approved, to run", tone: "next" },
+  "to-approve": { label: "To approve", tone: "next" },
+  waits: { label: "Waits", tone: "waits" },
+};
+
+/**
+ * Implement: the proposals and plans, a project at a time (2026-12-03, option B of the canvas "Proposals by project",
+ * chosen by Abdulrahman). "All" is every project's list as before; a project shows its numbers, each of its plans as a
+ * track of its specs (where each stands, its proposal, the next to approve), and its changes made outside a plan.
+ */
 async function proposalsView() {
   const [proposals, status, plans] = await Promise.all([api("/api/proposals"), api("/api/status"), api("/api/plans")]);
-  const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
   const busy = status.job;
   // How a proposal came out, as a colour and a stamp: ready, its pull request open, not ready, or did not finish.
   const outcome = (p) => p.pullRequest ? { tone: "pr", stamp: "PR open", said: "Pull request open", ink: "good" }
@@ -3253,7 +3292,13 @@ async function proposalsView() {
         : { tone: "not-ready", stamp: "Not ready", said: statusOf(p.status).label, ink: "warn" };
   const name = (p) => p.title || p.goal || "A change";
   const dearest = Math.max(...proposals.map((p) => p.costUsd), 0.01);
-  const oldestFirst = [...proposals].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+
+  // The projects with something here, the one used last first.
+  const lastAt = new Map();
+  for (const item of [...proposals, ...plans]) lastAt.set(item.project, Math.max(lastAt.get(item.project) ?? 0, Date.parse(item.startedAt)));
+  const names = [...lastAt.keys()].sort((a, b) => lastAt.get(b) - lastAt.get(a));
+  let tab = stored(IMPLEMENT_TAB) ?? "";
+  if (!names.includes(tab)) tab = "";
 
   // What is running now, if anything: one strip on the desk that opens its page.
   const running = busy && h("a", { class: "running-strip", href: `#/job/${busy.id}` },
@@ -3261,19 +3306,7 @@ async function proposalsView() {
     h("span", { class: "running-text" }, h("strong", {}, t("Running now: {0}", busy.project)), busy.message && h("span", { class: "small" }, crewLine(busy.message))),
     typeof busy.spentUsd === "number" && h("span", { class: "running-cost" }, money(busy.spentUsd)));
 
-  // What each proposal cost, oldest on the left, coloured by how it came out.
-  const chart = proposals.length > 0 && h("section", { class: "sheet", "aria-label": "Cost of each proposal" },
-    h("div", { class: "row between chart-head" },
-      h("strong", { class: "chart-total" }, money(total)),
-      h("span", { class: "legend", "aria-hidden": "true" },
-        h("span", {}, h("i", { class: "tone-ready" }), "ready"),
-        h("span", {}, h("i", { class: "tone-pr" }), "pull request"),
-        h("span", {}, h("i", { class: "tone-not-ready" }), "not ready"))),
-    columnChart(oldestFirst.map((p) => ({ value: p.costUsd, tone: outcome(p).tone, title: `${name(p)}: ${money(p.costUsd)}, ${tr(outcome(p).said)}` })),
-      t("{0} by cost, oldest on the left; {1} in all, the dearest {2}", plural(proposals.length, "proposal"), money(total), money(dearest))),
-    h("div", { class: "row between chart-axis" }, h("span", {}, when(oldestFirst[0].startedAt)), h("span", {}, when(oldestFirst.at(-1).startedAt))));
-
-  const rows = proposals.map((p) => {
+  const row = (p) => {
     const o = outcome(p);
     const passed = Math.min(p.checksPassed ?? 0, p.checksTotal ?? 0);
     const checks = p.checksTotal > 0 ? t("{0} of {1} checks passed", p.checksPassed, p.checksTotal) : "no checks";
@@ -3292,32 +3325,100 @@ async function proposalsView() {
           p.files > 0 ? Array.from({ length: files }, () => h("i", {})) : h("span", { class: "small muted" }, "no change")),
         h("span", { class: "row-cost" }, h("span", {}, money(p.costUsd)), h("span", { class: "cost-bar", "aria-hidden": "true" }, bar)),
         h("span", { class: `ledger-stamp ${o.ink}`, title: o.said }, h("span", { "aria-hidden": "true" }, o.stamp), h("span", { class: "sr-only" }, o.said))));
-  });
+  };
+
+  /** Every project, as before: the plans, what each proposal cost, then every proposal. */
+  function allProjects() {
+    const total = proposals.reduce((sum, p) => sum + p.costUsd, 0);
+    const oldestFirst = [...proposals].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+    return [
+      plans.length > 0 && h("section", { class: "sheet", "aria-label": "Your plans" },
+        h("h2", { class: "sheet-k" }, "Your plans"),
+        h("ol", { class: "ledger-rows" }, plans.map((plan) =>
+          h("li", {},
+            h("a", { class: `ledger-row edge-${plan.ran >= plan.specs ? "ready" : "not-ready"}`, href: `#/implement/plan/${plan.id}` },
+              h("span", { class: "ledger-row-name" },
+                h("strong", { dir: "auto" }, plan.request),
+                h("span", { class: "ledger-row-meta" }, h("span", { class: "chip" }, plan.project), when(plan.startedAt))),
+              h("span", { class: "small" }, t("{0} of {1} specs run, {2} ready", plan.ran, plan.specs, plan.ready)),
+              h("span", { class: "btn" }, "Open the plan")))))),
+      proposals.length > 0 && h("section", { class: "sheet", "aria-label": "Cost of each proposal" },
+        h("div", { class: "row between chart-head" },
+          h("strong", { class: "chart-total" }, money(total)),
+          h("span", { class: "legend", "aria-hidden": "true" },
+            h("span", {}, h("i", { class: "tone-ready" }), "ready"),
+            h("span", {}, h("i", { class: "tone-pr" }), "pull request"),
+            h("span", {}, h("i", { class: "tone-not-ready" }), "not ready"))),
+        columnChart(oldestFirst.map((p) => ({ value: p.costUsd, tone: outcome(p).tone, title: `${name(p)}: ${money(p.costUsd)}, ${tr(outcome(p).said)}` })),
+          t("{0} by cost, oldest on the left; {1} in all, the dearest {2}", plural(proposals.length, "proposal"), money(total), money(dearest))),
+        h("div", { class: "row between chart-axis" }, h("span", {}, when(oldestFirst[0].startedAt)), h("span", {}, when(oldestFirst.at(-1).startedAt)))),
+      proposals.length === 0
+        ? h("div", { class: "sheet" }, h("p", { class: "body" }, "No proposals yet. They appear here after an implement run."))
+        : h("ol", { class: "ledger-rows", "aria-label": t("{0}, newest first", plural(proposals.length, "proposal")) }, proposals.map(row)),
+    ];
+  }
+
+  /** One plan as a track of its specs, in order: where each stands, its proposal, and the way to the next. */
+  const planTrack = (plan) => h("section", { class: "sheet", "aria-label": t("Plan: {0}", plan.request) },
+    h("div", { class: "row plan-head" },
+      h("span", { class: "sheet-k" }, "Plan"),
+      h("strong", { class: "plan-title", dir: "auto" }, plan.request),
+      h("a", { class: "plan-open", href: `#/implement/plan/${plan.id}` }, plan.next > 0 ? "Approve the next spec" : "Open the plan")),
+    h("ol", { class: "spec-track", "aria-label": "Its specs, in order" }, plan.track.map((s) => {
+      const state = SPEC_STATE[s.state] ?? SPEC_STATE.waits;
+      return h("li", { class: `spec-step step-${state.tone}` },
+        h("span", { class: "spec-step-state" }, h("span", { class: "spec-step-n" }, String(s.number)), state.label),
+        h("span", { class: "spec-step-title", dir: "auto" }, s.title),
+        s.proposalId && h("a", { href: `#/proposal/${encodeURIComponent(s.proposalId)}` }, "Proposal"));
+    })));
+
+  /** One project: its numbers, its plans, and its changes made outside a plan. */
+  function oneProject(project) {
+    const its = proposals.filter((p) => p.project === project);
+    const single = its.filter((p) => !p.fromPlan);
+    const count = (test) => its.filter(test).length;
+    const tile = (label, value, tone = "") => h("div", { class: "proj-stat" }, h("span", { class: "k" }, label), h("strong", { class: `v ${tone}` }, value));
+    return [
+      h("div", { class: "proj-stats" },
+        tile("Spent on its proposals", money(its.reduce((sum, p) => sum + p.costUsd, 0))),
+        tile("Ready", String(count((p) => !p.pullRequest && p.status === "ready")), "good"),
+        tile("Not ready", String(count((p) => !p.pullRequest && p.status !== "ready")), "warn"),
+        tile("Pull requests", String(count((p) => p.pullRequest)), "accent")),
+      ...plans.filter((plan) => plan.project === project).map(planTrack),
+      h("section", { class: "sheet", "aria-label": "Single changes" },
+        h("h2", { class: "sheet-k" }, "Single changes"),
+        single.length === 0
+          ? h("p", { class: "body muted" }, t("No change outside a plan in {0} yet.", project))
+          : h("ol", { class: "ledger-rows" }, single.map(row))),
+    ];
+  }
+
+  const newChange = h("a", { class: "btn primary", href: "#/implement/new", onclick: () => store(NEW_CHANGE_PROJECT, tab || null) });
+  const tabs = h("div", { class: "proj-tabs", role: "group", "aria-label": "Projects" });
+  const content = h("div", { class: "proj-body" });
+  function draw() {
+    fill(newChange, icon("ui-add", { size: 14, tone: "current", stamp: false }), tab ? t("New change in {0}", tab) : "New change");
+    fill(tabs, ["", ...names].map((project) => {
+      const count = project ? proposals.filter((p) => p.project === project).length : proposals.length;
+      const next = plans.filter((plan) => !project || plan.project === project).reduce((n, plan) => n + plan.next, 0);
+      return h("button", { type: "button", class: "proj-tab", "aria-pressed": String(tab === project), onclick: () => { tab = project; store(IMPLEMENT_TAB, tab); draw(); } },
+        project ? asIs(project) : "All",
+        h("span", { class: "proj-tab-count" }, String(count)),
+        next > 0 && h("span", { class: "proj-tab-next" }, t("{0} next", next)));
+    }));
+    fill(content, tab ? oneProject(tab) : allProjects());
+  }
+  draw();
 
   return [h("section", { class: "page" },
-    h("div", { class: "page-head" },
-      h("h1", { class: "page-title" }, "Proposals"),
-      h("a", { class: "btn primary", href: "#/implement/new" }, icon("ui-add", { size: 14, tone: "current", stamp: false }), "New change")),
+    h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "Proposals"), newChange),
     rules([
       ["rule-suggest", "Never applied", "Your project is only read. Each proposal is a patch you can apply yourself."],
       ["rule-merge", "You merge", "A ready proposal can become a draft pull request after you type yes. DevCrew never merges."],
     ]),
     running,
-    // The person's plans: the way back to approve and run the next spec once one has run (2026-12-02).
-    plans.length > 0 && h("section", { class: "sheet", "aria-label": "Your plans" },
-      h("h2", { class: "sheet-k" }, "Your plans"),
-      h("ol", { class: "ledger-rows" }, plans.map((plan) =>
-        h("li", {},
-          h("a", { class: `ledger-row edge-${plan.ran >= plan.specs ? "ready" : "not-ready"}`, href: `#/implement/plan/${plan.id}` },
-            h("span", { class: "ledger-row-name" },
-              h("strong", { dir: "auto" }, plan.request),
-              h("span", { class: "ledger-row-meta" }, h("span", { class: "chip" }, plan.project), when(plan.startedAt))),
-            h("span", { class: "small" }, t("{0} of {1} specs run, {2} ready", plan.ran, plan.specs, plan.ready)),
-            h("span", { class: "btn" }, "Open the plan")))))),
-    chart,
-    proposals.length === 0
-      ? h("div", { class: "sheet" }, h("p", { class: "body" }, "No proposals yet. They appear here after an implement run."))
-      : h("ol", { class: "ledger-rows", "aria-label": t("{0}, newest first", plural(proposals.length, "proposal")) }, rows))];
+    names.length > 0 && tabs,
+    content)];
 }
 
 /** A commit for a person: its first 7 characters; a branch name as it is. */
