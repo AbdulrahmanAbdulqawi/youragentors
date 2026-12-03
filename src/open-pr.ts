@@ -87,6 +87,17 @@ export function branchName(goal: string, now: Date): string {
 }
 
 /**
+ * devcrew/plan-<words of the plan's request>-<UTC date and time>: the one branch of a plan (decision D21), opened by its
+ * first spec's pull request; each next spec adds one commit to it.
+ */
+export function planBranchName(request: string, now: Date): string {
+  // Cut at a whole word: a plan's request is usually long.
+  const whole = slugOf(request, 200);
+  const words = whole.length <= 36 ? whole : whole.slice(0, 37).replace(/-[^-]*$/, "");
+  return `${BRANCH_PREFIX}plan-${words || "change"}-${stampOf(now)}`;
+}
+
+/**
  * devcrew/<the pull request branch's words>-fix-<UTC date and time>: the new
  * branch of a fix for one of DevCrew's pull requests (decision D9). A fix of a
  * fix keeps the first branch's words.
@@ -300,12 +311,19 @@ export interface PrPlan {
   branch: string;
   files: string[];
   title: string;
+  /** The commit's first line: the spec's own title (a plan's first pull request is titled after the plan). */
+  commitTitle: string;
   body: string;
   patch: string;
   /** The commit the reviewers read, in DevCrew's scratch repository; the body names it until the real one is pushed. */
   reviewedCommit?: string;
   /** Built on another spec's proposal (2026-11-23): the one right under it, whose pull request branch this goes into. */
   parent?: { spec: string; proposalId: string; url: string; branch: string };
+  /**
+   * One branch per plan (decision D21, 2026-12-03): set when this spec is added to the pull request of the spec right
+   * under it, as one more commit on that branch (`branch`, which already exists), never forced; no new pull request.
+   */
+  addTo?: { spec: string; url: string };
   /** The pull request numbers of every proposal under it, bottom first, when all are known: what a GitHub stack joins. */
   stackPrs?: number[];
 }
@@ -337,6 +355,7 @@ function prBody(
   folder: string,
   fixOf?: string,
   parent?: PrPlan["parent"],
+  plan?: { request: string; specs: number },
 ): string {
   const forYou = (spec.forYou ?? []).map((item) => `- [ ] ${item}`).join("\n");
   // What the person decided before anything was built: the pull request's reviewer sees it too.
@@ -349,6 +368,9 @@ function prBody(
       : []),
     ...(parent
       ? ["", `> **Built on ${parent.spec}'s pull request (${parent.url}).** It goes into that branch, so it shows only its own change. Merge that one first.`]
+      : []),
+    ...(plan
+      ? ["", `> **A plan of ${plan.specs} specs, on one branch.** This pull request starts with its first spec. Your Agentors adds each next spec here as one more commit, after a person reads it and types yes; merge it once the plan is done. The plan: ${plan.request}`]
       : []),
     "",
     `**Goal:** ${spec.goal}`,
@@ -377,6 +399,16 @@ export async function planOpenPr(
     now?: Date;
     /** Reads a devcrew/* branch from GitHub into DevCrew's own copy (src/pr-branch.ts fetchPrBranch); tests give their own. */
     fetchBranch?: (targetRoot: string, branch: string) => Promise<{ repoRoot: string; commit: string }>;
+    /**
+     * The plan this proposal's spec is part of, when it has more than one spec (decision D21): its first pull request is
+     * named after the plan, says the next specs come as commits on it, and carries the plan's request as its title.
+     */
+    plan?: { request: string; specs: number };
+    /**
+     * A spec built on another: its own pull request into that one's branch, as before 2026-12-03 (and only then can it
+     * join a GitHub stack, D16), instead of one more commit on the plan's one branch (D21, the default).
+     */
+    own?: boolean;
   },
 ): Promise<PrPlan> {
   const runner = deps.run ?? runProgram;
@@ -442,18 +474,32 @@ export async function planOpenPr(
     throw new OpenPrError(`"${baseBranch}" is not a branch on ${github.owner}/${github.repo}, so a pull request cannot go into it.`);
   }
 
+  // One branch per plan (decision D21): built on the spec right under it, it is one more commit on that one's branch,
+  // which GitHub must still hold exactly as it was built on (the push is refused otherwise: never forced).
+  const addTo = parent !== undefined && !deps.own ? { spec: parent.spec, url: parent.url } : undefined;
+  if (addTo && parent && remoteBaseCommit !== baseCommit) {
+    throw new OpenPrError(`${parent.spec}'s branch ${parent.branch} has moved on GitHub since this proposal was built on it. Run this spec again on top of it.`);
+  }
   // A base on devcrew/ is one of DevCrew's pull requests: this is a fix for it, on a new branch of its own (decision D9).
   const fix = parent === undefined && baseBranch.startsWith(BRANCH_PREFIX);
-  const branch = fix ? fixBranchName(baseBranch, deps.now ?? new Date()) : branchName(spec.goal, deps.now ?? new Date());
-  if (branch === baseBranch || !branch.startsWith(BRANCH_PREFIX)) throw new OpenPrError(`Refusing to push to "${branch}".`);
-  if ((await git(["ls-remote", "--heads", pushUrl, `refs/heads/${branch}`])).trim() !== "") {
+  const firstOfPlan = parent === undefined && !fix && deps.plan !== undefined && deps.plan.specs > 1 ? deps.plan : undefined;
+  const now = deps.now ?? new Date();
+  const branch = addTo && parent ? parent.branch
+    : fix ? fixBranchName(baseBranch, now)
+    : firstOfPlan ? planBranchName(firstOfPlan.request, now)
+    : branchName(spec.goal, now);
+  if (!branch.startsWith(BRANCH_PREFIX) || (!addTo && branch === baseBranch)) throw new OpenPrError(`Refusing to push to "${branch}".`);
+  if (!addTo && (await git(["ls-remote", "--heads", pushUrl, `refs/heads/${branch}`])).trim() !== "") {
     throw new OpenPrError(`The branch ${branch} already exists on ${github.owner}/${github.repo}; open-pr only pushes new branches.`);
   }
 
   const files = Array.isArray(result.edits?.files) ? (result.edits.files as unknown[]).map(String) : [];
   // The spec's own title; for a spec without one, the goal's first sentence, cut at a word near 72 characters.
   const sentence = spec.goal.split(/(?<=\.)\s/)[0]!.trim();
-  const title = spec.title?.trim() || (sentence.length <= 72 ? sentence : `${sentence.slice(0, 71).replace(/\s+\S*$/, "")}…`);
+  const cut = (text: string) => (text.length <= 72 ? text : `${text.slice(0, 71).replace(/\s+\S*$/, "")}…`);
+  const specTitle = spec.title?.trim() || cut(sentence);
+  // A plan's first pull request carries the plan's request as its title: the next specs come as commits on it (D21).
+  const title = firstOfPlan ? cut(firstOfPlan.request.split("\n")[0]!.trim()) : specTitle;
   return {
     proposalDir: dir,
     repoRoot,
@@ -467,11 +513,13 @@ export async function planOpenPr(
     branch,
     files,
     title,
-    body: prBody(result, spec, handoff, review, dir, fix ? baseBranch : undefined, parent),
+    body: prBody(result, spec, handoff, review, dir, fix ? baseBranch : undefined, parent, firstOfPlan),
+    commitTitle: specTitle,
     patch,
     reviewedCommit: typeof result.review?.change?.headCommit === "string" ? result.review.change.headCommit : undefined,
     ...(parent ? { parent } : {}),
     ...(stackPrs ? { stackPrs } : {}),
+    ...(addTo ? { addTo } : {}),
   };
 }
 
@@ -549,6 +597,16 @@ export function describePlan(plan: PrPlan): string {
     plan.remoteBaseCommit === plan.baseCommit
       ? ""
       : `\n  Note: ${plan.baseBranch} has moved on GitHub since the proposal (${plan.baseCommit.slice(0, 7)} -> ${plan.remoteBaseCommit.slice(0, 7)}); the pull request may show conflicts.`;
+  if (plan.addTo) {
+    return [
+      `Repository: ${plan.github.owner}/${plan.github.repo} (${plan.remoteUrl})`,
+      `Adds to:     ${plan.branch}  (one more commit, never forced)`,
+      `  The pull request of ${plan.addTo.spec} (${plan.addTo.url}), the plan's one branch: no new pull request. DevCrew never merges it.`,
+      `Built from:  ${plan.baseCommit.slice(0, 7)} + change.patch from ${path.basename(plan.proposalDir)}`,
+      `Files:       ${plan.files.join(", ")}`,
+      `Commit:      ${plan.commitTitle}`,
+    ].join("\n");
+  }
   return [
     `Repository: ${plan.github.owner}/${plan.github.repo} (${plan.remoteUrl})`,
     `New branch:  ${plan.branch}  (pushed new, never forced)`,
@@ -567,6 +625,8 @@ export interface OpenedPr {
   url: string;
   /** Joined to a GitHub stack, when the person asked: its number, or why it was not joined. */
   stack?: { number: number } | { notJoined: string };
+  /** Added to the plan's pull request as one more commit (decision D21): no pull request of its own. */
+  added?: true;
 }
 
 /**
@@ -586,19 +646,28 @@ export async function openPr(
   },
 ): Promise<OpenedPr | undefined> {
   const runner = deps.run ?? runProgram;
-  if (!(await deps.confirm(`${describePlan(plan)}\n\nType yes to push the branch and open the draft pull request: `))) return undefined;
+  const question = plan.addTo ? "Type yes to add this commit to the plan's pull request: " : "Type yes to push the branch and open the draft pull request: ";
+  if (!(await deps.confirm(`${describePlan(plan)}\n\n${question}`))) return undefined;
 
   // The commit is on GitHub too: it names Your Agentors, as the description does.
-  const message = `${plan.title}\n\nProposed by Your Agentors; approved for a draft pull request by the person who ran open-pr.\nProposal: ${path.basename(plan.proposalDir)}\n`;
+  const message = `${plan.commitTitle}\n\nProposed by Your Agentors; approved for a draft pull request by the person who ran open-pr.\nProposal: ${path.basename(plan.proposalDir)}\n`;
   return withPatchCommit(
     plan.repoRoot,
     plan.baseCommit,
     plan.patch,
     message,
     async (built) => {
-      // A new branch only: no "+", no --force, and the ref is fully spelled out. With the token (decision D18).
+      // No "+", no --force, and the ref is fully spelled out. With the token (decision D18). A new branch, or, for a spec
+      // added to its plan's pull request (D21), one commit on top of that branch: git refuses it unless GitHub's branch is
+      // still exactly the commit it was built on, so nothing there is ever overwritten.
       const push = ["-C", built.dir, "push", plan.pushUrl, `${built.commit}:refs/heads/${plan.branch}`];
-      await (deps.github.git ? deps.github.git(runner, push) : runner("git", push));
+      try {
+        await (deps.github.git ? deps.github.git(runner, push) : runner("git", push));
+      } catch (error) {
+        if (!plan.addTo) throw error;
+        throw new OpenPrError(`${plan.branch} has changed on GitHub since this was built on it, so nothing was pushed: ${(error as Error).message} Run this spec again on top of it.`);
+      }
+      if (plan.addTo) return { branch: plan.branch, commit: built.commit, url: plan.addTo.url, added: true };
       let url: string;
       try {
         url = await deps.github.openDraft(plan.github, {

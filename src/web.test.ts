@@ -1027,7 +1027,8 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     if (/You are the planner/.test(request.system)) {
       calls.push("planner");
       await request.tools?.list.find((t) => t.name === "list_files")?.run({});
-      return { ...usage, text: JSON.stringify({ specs: [specOf(2), specOf(3, [1])], notes: "Two steps." }) };
+      // Spec 2 says it builds on nothing: the plan lines the specs up anyway (one branch per plan, D21).
+      return { ...usage, text: JSON.stringify({ specs: [specOf(2), specOf(3)], notes: "Two steps." }) };
     }
     if (/You are the implementer/.test(request.system)) {
       const n = /Goal: a is (\d)\./.exec(request.user)![1];
@@ -1132,6 +1133,27 @@ test("a request becomes a plan on the screen; approved specs run and each writes
     const pr = await call("GET", `/api/proposals/${encodeURIComponent(chained.results[1].proposalId)}/pr`);
     assert.equal(pr.status, 400);
     assert.match(JSON.parse(pr.text).error, /built on spec-1's proposal \(.+\), which is not a pull request yet\. Open that one first/);
+
+    // 5. One branch per plan (decision D21, 2026-12-03): spec 1 opens a draft pull request; spec 2, built on it, is added
+    // to that one as one more commit on its branch, with no pull request of its own, unless the person asks for its own.
+    const [first, next] = [chained.results[0].proposalId, chained.results[1].proposalId].map((id: string) => encodeURIComponent(id));
+    const opened = await waitForJob(JSON.parse((await call("POST", `/api/proposals/${first}/pr`, { origin, body: { confirm: "yes" } })).text).id);
+    assert.equal(opened.state, "done", opened.message);
+    const firstPr = JSON.parse((await call("GET", `/api/proposals/${first}`)).text).pullRequest;
+    const addPlan = JSON.parse((await call("GET", `/api/proposals/${next}/pr`)).text);
+    assert.deepEqual([addPlan.addTo?.spec, addPlan.addTo?.url, addPlan.branch, addPlan.canJoinStack], ["spec-1", firstPr.url, firstPr.branch, false]);
+    const ownPlan = JSON.parse((await call("GET", `/api/proposals/${next}/pr?own=1`)).text);
+    assert.equal(ownPlan.addTo, null, "its own pull request when asked");
+    assert.notEqual(ownPlan.branch, firstPr.branch);
+    const before = prOpened.length;
+    const added = await waitForJob(JSON.parse((await call("POST", `/api/proposals/${next}/pr`, { origin, body: { confirm: "yes" } })).text).id);
+    assert.equal(added.state, "done", added.message);
+    assert.equal(added.message, `Added to the plan's draft pull request: ${firstPr.url}`);
+    assert.equal(prOpened.length, before, "no new pull request");
+    const nextPr = JSON.parse((await call("GET", `/api/proposals/${next}`)).text).pullRequest;
+    assert.deepEqual([nextPr.url, nextPr.branch, nextPr.added], [firstPr.url, firstPr.branch, true]);
+    assert.equal(gitIn(bare, "rev-parse", `${firstPr.branch}^`).trim(), firstPr.commit, "one commit on top of spec 1's, on its branch");
+    assert.match(gitIn(bare, "show", `${firstPr.branch}:a.js`), /= 4;/);
   } finally {
     model = async () => {
       throw new Error("no model call in these tests");

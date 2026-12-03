@@ -112,7 +112,7 @@ test("only the listed files start other programs", () => {
       "src/proposal.ts":
         "runs git to build an implementer's proposal as a commit in its own scratch repository under the system temp folder; the target repository is only read",
       "src/open-pr.ts":
-        "after a person types yes, runs git push (a new devcrew/* branch, never forced, with DEVCREW_GITHUB_TOKEN sent as a header to github.com, decision D18); the draft pull request is opened over GitHub's API (decision D13), see the network rule; for a fix of a devcrew/* pull request (decision D9), into that pull request's branch; see the push and merge rules below",
+        "after a person types yes, runs git push (a new devcrew/* branch, or, for a plan's next spec, one more commit on that plan's own devcrew/* branch, only on top of exactly what it was built on, decision D21; never forced, with DEVCREW_GITHUB_TOKEN sent as a header to github.com, decision D18); the draft pull request is opened over GitHub's API (decision D13), see the network rule; for a fix of a devcrew/* pull request (decision D9), into that pull request's branch; see the push and merge rules below",
       "src/pr-branch.ts":
         "decision D9 (v3, item 4.3): runs git to fetch one devcrew/* branch from the target's GitHub origin into DevCrew's own bare copy under .cache/pr-branches/ (init, config, fetch, update-ref there, with DEVCREW_GITHUB_TOKEN as a header when it is set, decision D18, else the person's git sign-in); and decision D11 (2026-11-22): stacks a plan's proposals as commits in its own bare copy under .cache/stacks/ (init, worktree add and remove, apply, commit, update-ref there), so a spec can start from the proposals it builds on; the target repository is only read",
       "src/sandbox.ts":
@@ -250,9 +250,9 @@ test("only src/open-pr.ts pushes to a target or opens a pull request", () => {
     ],
     allowed: {
       "src/open-pr.ts":
-        "the one write to a target (CLAUDE.md, suggest-only): a new devcrew/* branch and a draft pull request, only after the person types yes; joined to the GitHub stack of the pull request it is built on only when the person ticked that too (2026-11-23)",
+        "the one write to a target (CLAUDE.md, suggest-only): a new devcrew/* branch and a draft pull request, or one more commit on its plan's own devcrew/* branch (decision D21), only after the person types yes; joined to the GitHub stack of the pull request it is built on only when the person ticked that too (2026-11-23)",
     },
-    instead: "Go through open-pr: it refuses anything not ready, any existing branch, and asks first.",
+    instead: "Go through open-pr: it refuses anything not ready, any existing branch but its plan's own, and asks first.",
   });
 });
 

@@ -2620,8 +2620,10 @@ function prBox(p) {
     const url = /^https:\/\/github\.com\//.test(p.pullRequest.url) ? p.pullRequest.url : null;
     const stack = p.pullRequest.stack;
     fill(box,
-      h("h2", { class: "subtitle" }, "Already a pull request"),
-      h("p", { class: "small muted" }, t("Opened {0} from branch {1}. Nothing was merged.", when(p.pullRequest.openedAt), p.pullRequest.branch)),
+      h("h2", { class: "subtitle" }, p.pullRequest.added ? "In the plan's pull request" : "Already a pull request"),
+      h("p", { class: "small muted" }, p.pullRequest.added
+        ? t("Added {0} as one more commit on {1}, the plan's branch. Nothing was merged.", when(p.pullRequest.openedAt), p.pullRequest.branch)
+        : t("Opened {0} from branch {1}. Nothing was merged.", when(p.pullRequest.openedAt), p.pullRequest.branch)),
       tree,
       stack && h("p", { class: "small muted" }, "number" in stack ? t("In GitHub stack {0}: GitHub moves it down after each merge.", stack.number) : t("Not joined to a GitHub stack: {0}", trServer(stack.notJoined))),
       url ? h("div", { class: "row" }, h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open it on GitHub")) : h("p", {}, p.pullRequest.url),
@@ -2650,7 +2652,7 @@ function prBox(p) {
     if (!under.pullRequest) {
       const name = under.spec.replace(/\.json$/, "");
       fill(box, h("h2", { class: "subtitle" }, "A draft pull request"), tree,
-        h("div", { class: "notice" }, t("This is built on {0}'s proposal, which is not a pull request yet. Open that one first: this one then goes into its branch and shows only its own change.", name)),
+        h("div", { class: "notice" }, t("This is built on {0}'s proposal, which is not a pull request yet. Open that one first: this one is then added to its pull request.", name)),
         h("div", { class: "row" }, h("a", { class: "btn", href: `#/proposal/${encodeURIComponent(under.proposalId)}` }, t("Open {0}'s proposal", name))));
       return box;
     }
@@ -2690,13 +2692,16 @@ function prBox(p) {
           h("p", { class: "small muted" }, one ? "Waits for your OK on the file outside the spec." : "Waits for your OK on the files outside the spec."))));
     return box;
   }
-  const open = h("button", { class: "btn primary", type: "button" }, "Open a draft pull request…");
-  open.addEventListener("click", async () => {
+  const builtOnPr = (p.stackedOn ?? []).length > 0;
+  const open = h("button", { class: "btn primary", type: "button" }, builtOnPr ? "Add it to the plan's pull request…" : "Open a draft pull request…");
+  // own: a spec built on another as its own pull request into that one's branch, instead of one more commit on the
+  // plan's one branch (decision D21, 2026-12-03).
+  const showPlan = async (own) => {
     open.disabled = true;
     fill(box, h("p", { class: "muted" }, "Checking GitHub…"));
     let plan;
     try {
-      plan = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`);
+      plan = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr${own ? "?own=1" : ""}`);
     } catch (error) {
       fill(box, failure(error), h("div", {}, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Try again")));
       return;
@@ -2708,16 +2713,37 @@ function prBox(p) {
     const joinBox = plan.canJoinStack ? h("input", { id: "pr-stack", type: "checkbox" }) : null;
     const parentName = plan.parent?.spec.replace(/\.json$/, "");
     typed.addEventListener("input", () => (go.disabled = typed.value !== "yes"));
+    if (plan.addTo) go.textContent = tr("Add the commit");
     go.addEventListener("click", async () => {
       go.disabled = true;
       try {
-        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`, { confirm: typed.value, joinStack: Boolean(joinBox?.checked) });
+        const job = await api(`/api/proposals/${encodeURIComponent(p.id)}/pr`, { confirm: typed.value, joinStack: Boolean(joinBox?.checked), own: Boolean(own) });
         location.hash = `#/job/${job.id}`;
       } catch (error) {
         fill(status, failure(error));
         go.disabled = typed.value !== "yes";
       }
     });
+    const ownLink = h("button", { class: "linkbtn", type: "button", onclick: () => showPlan(!own) }, own ? "Add it to the plan's pull request instead" : "Open its own pull request instead");
+    if (plan.addTo) {
+      const addToName = plan.addTo.spec.replace(/\.json$/, "");
+      const prLink = /^https:\/\/github\.com\//.test(plan.addTo.url) ? h("a", { href: plan.addTo.url, target: "_blank", rel: "noopener noreferrer" }, plan.addTo.url) : plan.addTo.url;
+      fill(box,
+        h("h2", { class: "subtitle" }, "Add it to the plan's pull request"),
+        h("div", { class: "rows" },
+          h("div", {}, h("span", { class: "muted" }, "Repository"), h("span", { class: "strong" }, plan.repository)),
+          h("div", {}, h("span", { class: "muted" }, "Adds to"), h("span", { class: "strong break" }, plan.branch)),
+          h("div", {}, h("span", { class: "muted" }, "Pull request"), h("span", { class: "strong break" }, prLink)),
+          h("div", {}, h("span", { class: "muted" }, "Built from"), h("span", { class: "strong break" }, t("{0} + this proposal's change, {1}", String(plan.baseCommit ?? "").slice(0, 7), plural((plan.files ?? []).length, "file")))),
+          h("div", {}, h("span", { class: "muted" }, "Commit"), h("span", { class: "strong break" }, plan.commitTitle))),
+        tree,
+        h("div", { class: "notice" }, t("One branch for the plan: this spec is added to {0}'s draft pull request as one more commit, on top of exactly what it was built on. Never forced: if the branch has changed on GitHub, nothing is pushed. No new pull request.", addToName)),
+        h("div", { class: "field" }, h("label", { for: "pr-yes" }, "Type yes to add the commit to the plan's pull request"), typed),
+        h("div", { class: "row" }, go, ownLink, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Cancel")),
+        status);
+      typed.focus();
+      return;
+    }
     fill(box,
       h("h2", { class: "subtitle" }, "A draft pull request"),
       h("div", { class: "rows" },
@@ -2737,10 +2763,11 @@ function prBox(p) {
       plan.baseMoved && h("div", { class: "notice" }, t("{0} has changed on GitHub since this proposal was made, so the pull request may show conflicts.", plan.baseBranch)),
       h("p", { class: "small muted" }, "DevCrew pushes a new branch with exactly this patch and opens a draft pull request, both with the GitHub token from Settings. It never merges: you review it, let CI run and merge it on GitHub."),
       h("div", { class: "field" }, h("label", { for: "pr-yes" }, "Type yes to push the branch and open the draft"), typed),
-      h("div", { class: "row" }, go, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Cancel")),
+      h("div", { class: "row" }, go, plan.parent && ownLink, h("button", { class: "linkbtn", type: "button", onclick: () => box.replaceWith(prBox(p)) }, "Cancel")),
       status);
     typed.focus();
-  });
+  };
+  open.addEventListener("click", () => showPlan(false));
   fill(box, h("div", { class: "row" }, open));
   return box;
 }

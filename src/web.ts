@@ -2272,7 +2272,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           job.plan = {
             project: name,
             base,
-            specs: draft.specs.map((p) => ({ number: p.number, after: p.after, spec: p.spec, removed: p.removed })),
+            // One branch per plan (decision D21, 2026-12-03): the specs are lined up, each built on the one before it, so
+            // each next spec is one more commit on the plan's branch and the first spec alone starts it.
+            specs: draft.specs.map((p) => ({ number: p.number, after: p.number > 1 ? [p.number - 1] : [], spec: p.spec, removed: p.removed })),
             shared: draft.shared,
             notes: draft.notes,
           };
@@ -2364,8 +2366,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
       method: "GET",
       pattern: /^\/api\/proposals\/([^/]+)\/pr$/,
       whose: "theirs",
-      run: async (match, _request, _url, who) => {
-        const plan = await prPlan(decodeURIComponent(match[1]!), who);
+      run: async (match, _request, url, who) => {
+        // ?own=1: a spec built on another as its own pull request, instead of one more commit on its plan's (D21).
+        const plan = await prPlan(decodeURIComponent(match[1]!), who, url.searchParams.get("own") === "1");
         return {
           repository: `${plan.github.owner}/${plan.github.repo}`,
           remoteUrl: plan.remoteUrl,
@@ -2381,7 +2384,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           baseMoved: plan.remoteBaseCommit !== plan.baseCommit,
           // Built on another spec's pull request (2026-11-23): it goes into that one's branch, and can join its stack.
           parent: plan.parent ?? null,
-          canJoinStack: plan.parent !== undefined && plan.stackPrs !== undefined,
+          canJoinStack: plan.parent !== undefined && plan.stackPrs !== undefined && plan.addTo === undefined,
+          // One branch per plan (D21): this spec goes onto the pull request of the one under it, as one more commit.
+          addTo: plan.addTo ?? null,
+          commitTitle: plan.commitTitle,
         };
       },
     },
@@ -2394,8 +2400,9 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const id = decodeURIComponent(match[1]!);
         const body = await readJson(request);
         if (body.confirm !== "yes") throw new HttpError(400, 'Type yes in the box to push the branch and open the draft pull request.');
-        const { plan, gh } = await prPlanWith(id, who);
-        return start(who, "pr", plan.github.repo, `Pushing ${plan.branch} and opening a draft pull request.`, async (job) => {
+        const { plan, gh } = await prPlanWith(id, who, body.own === true);
+        const doing = plan.addTo ? `Adding this spec to the pull request on ${plan.branch}.` : `Pushing ${plan.branch} and opening a draft pull request.`;
+        return start(who, "pr", plan.github.repo, doing, async (job) => {
           job.proposalId = id;
           job.branch = plan.branch;
           // The person has already typed yes; openPr's own question is answered with that.
@@ -2403,10 +2410,10 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
           const joinStack = body.joinStack === true && plan.parent !== undefined;
           const opened = await openPr(plan, { confirm: async () => true, run: deps.openPrRunner, github: gh.pullRequests, joinStack });
           if (!opened) throw new Error("Nothing was pushed.");
-          await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit, ...(opened.stack ? { stack: opened.stack } : {}) });
+          await recordPullRequest(plan.proposalDir, { url: opened.url, branch: opened.branch, commit: opened.commit, ...(opened.stack ? { stack: opened.stack } : {}), ...(opened.added ? { added: true } : {}) });
           job.prUrl = opened.url;
           const stacked = !opened.stack ? "" : "number" in opened.stack ? ` It is in GitHub stack ${opened.stack.number}.` : ` It was not joined to the GitHub stack: ${opened.stack.notJoined}`;
-          job.message = `The draft pull request is open: ${opened.url}${stacked}`;
+          job.message = opened.added ? `Added to the plan's draft pull request: ${opened.url}` : `The draft pull request is open: ${opened.url}${stacked}`;
         });
       },
     },
@@ -2491,21 +2498,27 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
 
   /** The open-pr plan for a proposal that exists in proposals/; refusals come back as OpenPrError. */
   /** The open-pr plan for one of who's proposals, made with who's own GitHub access, and that access for the push. */
-  async function prPlanWith(id: string, who: Who) {
+  async function prPlanWith(id: string, who: Who, own = false) {
     await ownProposal(id, who); // a plain folder name inside proposals/, one's own, or a 404
     const gh = await gitHubFor(who);
+    // The plan its spec is part of, when it has several (decision D21): one branch and one pull request for the plan.
+    await loaded;
+    const planJob = jobs.get(planOfProposal(id, who) ?? "");
+    const first = planJob?.plan?.specs[0]?.spec;
     const plan = await planOpenPr(path.join(path.resolve(proposalsDir), id), {
       run: deps.openPrRunner,
       github: gh.pullRequests,
       // A proposal built on another goes into its pull request branch, read into DevCrew's own copy (2026-11-23).
       fetchBranch: (root, branch) => fetchPrBranch(root, branch, gh.prBranches),
+      ...(planJob?.plan && first ? { plan: { request: first.ticket, specs: planJob.plan.specs.length } } : {}),
+      own,
     });
     return { plan, gh };
   }
 
   /** The open-pr plan for one of who's proposals; refusals come back as OpenPrError. */
-  async function prPlan(id: string, who: Who) {
-    return (await prPlanWith(id, who)).plan;
+  async function prPlan(id: string, who: Who, own = false) {
+    return (await prPlanWith(id, who, own)).plan;
   }
 
   return async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {

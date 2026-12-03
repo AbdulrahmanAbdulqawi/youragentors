@@ -48,6 +48,8 @@ export interface PullRequestRecord {
   openedAt: string;
   /** Joined to a GitHub stack when the person asked (2026-11-23): its number, or why it was not joined. */
   stack?: { number: number } | { notJoined: string };
+  /** Added to its plan's pull request as one more commit on the plan's branch (decision D21): `url` is that one's. */
+  added?: true;
 }
 
 /** A person's OK for the files a proposal changed outside its spec (decision D10). */
