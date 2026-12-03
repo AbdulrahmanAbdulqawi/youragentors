@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { BudgetError, monthSpendFrom, OWN_TESTS, planByTurn, planRun, SDK_OVERHEAD_TOKENS, TOOL_FRAMING_TOKENS, TurnLedger, worstCaseUsd } from "./budget.ts";
+import { BudgetError, monthSpendFrom, OWN_TESTS, planByTurn, planRun, SDK_OVERHEAD_TOKENS, spendThisMonth, TOOL_FRAMING_TOKENS, TurnLedger, worstCaseUsd } from "./budget.ts";
+import { connect, type Db, logRun, migrate } from "./db.ts";
 import { costOf, maxTokens, priceFor, utf8Bytes } from "./pricing.ts";
+import { recordStepTimes } from "./progress.ts";
 
 const opus = priceFor("claude-opus-5-5").price;
 // About what a real question sends: a 13.7 kB prompt, 9 kB per search result.
@@ -141,4 +144,51 @@ test("the month's spending is counted per kind of run, DevCrew's own test runs a
   ], "free runs (project reads) are left out; runs of no project are DevCrew's own tests");
   assert.deepEqual(spend.perDay.map((d) => d.day), ["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"]);
   assert.deepEqual(spend.perDay.map((d) => d.usd), [0, 0, 7, 0, 2, 3, 1.5]);
+});
+
+// Runs and step times by the project's id (step 2 of names unique per owner), against a real Postgres: a fresh
+// database is made for the test and dropped afterwards.
+const SERVER = "postgres://postgres:postgres@localhost:5432/postgres";
+
+/** Makes an empty, migrated database on the real Postgres, runs `body` on it, and drops it again. */
+const withDatabase = async (body: (db: Db) => Promise<void>) => {
+  const admin = connect(SERVER);
+  const name = `devcrew_budget_test_${randomBytes(6).toString("hex")}`;
+  try {
+    await admin.query(`CREATE DATABASE ${name}`);
+    const db = connect(SERVER.replace(/\/postgres$/, `/${name}`));
+    try {
+      await migrate(db);
+      await body(db);
+    } finally {
+      await db.end();
+    }
+  } finally {
+    await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).catch(() => undefined);
+    await admin.end();
+  }
+};
+const addProject = async (db: Db, name: string): Promise<string> =>
+  (await db.query("INSERT INTO repos (name, root, embedding_model, file_count, chunk_count) VALUES ($1, $2, 'm', 0, 0) RETURNING id", [name, `/repos/${name}`])).rows[0].id;
+
+test("new runs and step times carry their project's id, and the month's spending is counted by it", async () => {
+  await withDatabase(async (db) => {
+    const shop = await addProject(db, "shop");
+    await addProject(db, "api");
+    await logRun(db, { kind: "review", repo: "shop", durationMs: 1, costUsd: 0.5, ok: true });
+    await logRun(db, { kind: "ask", repo: "api", durationMs: 1, costUsd: 0.25, ok: true });
+    await logRun(db, { kind: "review", repo: undefined, durationMs: 1, costUsd: 0.1, ok: true });
+    await recordStepTimes(db, "review", "shop", [{ step: "read", label: "Read", startedAt: "2026-12-03T10:00:00Z", endedAt: "2026-12-03T10:00:02Z" }]);
+
+    const runs = (await db.query("SELECT repo, repo_id FROM runs ORDER BY id")).rows.map((r) => [r.repo, r.repo_id]);
+    assert.deepEqual(runs[0], ["shop", shop]);
+    assert.deepEqual(runs[2], [null, null], "a run of no project has no id");
+    assert.deepEqual((await db.query("SELECT repo, repo_id FROM step_times")).rows.map((r) => [r.repo, r.repo_id]), [["shop", shop]]);
+
+    const onlyShop = await spendThisMonth(db, "shop");
+    assert.deepEqual(onlyShop.byKind, [{ kind: "reviews", usd: 0.5, runs: 1 }]);
+    const every = await spendThisMonth(db, undefined);
+    assert.ok(Math.abs(every.totalUsd - 0.85) < 1e-9);
+    assert.deepEqual(every.byKind.find((k) => k.kind === OWN_TESTS), { kind: OWN_TESTS, usd: 0.1, runs: 1 });
+  });
 });

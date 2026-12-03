@@ -264,8 +264,9 @@ export interface RunRecord {
 
 export async function logRun(db: Db, run: RunRecord): Promise<void> {
   await db.query(
-    `INSERT INTO runs (kind, repo, duration_ms, input_tokens, output_tokens, cost_usd, ok, detail)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    // New runs carry their project's id beside its name (step 2 of names unique per owner).
+    `INSERT INTO runs (kind, repo, repo_id, duration_ms, input_tokens, output_tokens, cost_usd, ok, detail)
+     VALUES ($1, $2, (SELECT id FROM repos WHERE name = $2), $3, $4, $5, $6, $7, $8)`,
     [
       run.kind,
       run.repo ?? null,
@@ -285,7 +286,8 @@ export async function logRun(db: Db, run: RunRecord): Promise<void> {
  */
 export async function startRun(db: Db, run: Pick<RunRecord, "kind" | "repo" | "detail">): Promise<number> {
   const { rows } = await db.query(
-    `INSERT INTO runs (kind, repo, duration_ms, ok, detail) VALUES ($1, $2, 0, false, $3) RETURNING id`,
+    `INSERT INTO runs (kind, repo, repo_id, duration_ms, ok, detail)
+     VALUES ($1, $2, (SELECT id FROM repos WHERE name = $2), 0, false, $3) RETURNING id`,
     [run.kind, run.repo ?? null, JSON.stringify({ status: "running", ...run.detail })],
   );
   return Number(rows[0].id);

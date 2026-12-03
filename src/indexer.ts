@@ -77,10 +77,10 @@ export async function indexRepo(
 
   // What is already indexed, and whether it can be reused at all.
   const previous = await db.query(
-    "SELECT embedding_model, index_version FROM repos WHERE name = $1",
+    "SELECT id, embedding_model, index_version FROM repos WHERE name = $1",
     [name],
   );
-  const before = previous.rows[0] as { embedding_model: string; index_version: number | null } | undefined;
+  const before = previous.rows[0] as { id: string; embedding_model: string; index_version: number | null } | undefined;
   const fullReason = options.full
     ? "--full was given"
     : !before
@@ -94,8 +94,8 @@ export async function indexRepo(
   const known = new Map<string, string | null>();
   if (!fullReason) {
     const { rows } = await db.query(
-      "SELECT DISTINCT path, file_hash FROM chunks WHERE repo = $1",
-      [name],
+      "SELECT DISTINCT path, file_hash FROM chunks WHERE repo_id = $1",
+      [before!.id],
     );
     for (const row of rows) known.set(row.path, row.file_hash);
   }
@@ -167,25 +167,28 @@ export async function indexRepo(
   let chunks: number;
   try {
     await client.query("BEGIN");
-    await client.query(
+    // The project is found by its id from here on; its name is still unique (step 2 of names unique per owner).
+    const saved = await client.query(
       `INSERT INTO repos (name, root, commit_sha, embedding_model, index_version, file_count, chunk_count, indexed_at)
        VALUES ($1, $2, $3, $4, $5, 0, 0, now())
        ON CONFLICT (name) DO UPDATE SET
          root = EXCLUDED.root, commit_sha = EXCLUDED.commit_sha,
          embedding_model = EXCLUDED.embedding_model, index_version = EXCLUDED.index_version,
-         indexed_at = now()`,
+         indexed_at = now()
+       RETURNING id`,
       [name, repo.root, repo.commit ?? null, config.embedding.model, INDEX_VERSION],
     );
-    await client.query("UPDATE repos SET detected_tests = $2 WHERE name = $1", [
-      name,
+    const repoId = saved.rows[0].id as string;
+    await client.query("UPDATE repos SET detected_tests = $2 WHERE id = $1", [
+      repoId,
       JSON.stringify({ commit: repo.commit ?? null, ...tests }),
     ]);
-    await client.query("UPDATE repos SET conventions = $2 WHERE name = $1", [name, JSON.stringify(conventions)]);
+    await client.query("UPDATE repos SET conventions = $2 WHERE id = $1", [repoId, JSON.stringify(conventions)]);
     if (fullReason) {
-      await client.query("DELETE FROM chunks WHERE repo = $1", [name]);
+      await client.query("DELETE FROM chunks WHERE repo_id = $1", [repoId]);
     } else {
-      await client.query("DELETE FROM chunks WHERE repo = $1 AND path = ANY($2::text[])", [
-        name,
+      await client.query("DELETE FROM chunks WHERE repo_id = $1 AND path = ANY($2::text[])", [
+        repoId,
         [...changed, ...removed],
       ]);
     }
@@ -193,8 +196,8 @@ export async function indexRepo(
     for (let i = 0; i < rows.length; i += BATCH) {
       const batch = rows.slice(i, i + BATCH);
       await client.query(
-        `INSERT INTO chunks (repo, path, start_line, end_line, content, file_hash, embedding)
-         SELECT $1, t.path, t.start_line, t.end_line, t.content, t.file_hash, t.embedding::vector
+        `INSERT INTO chunks (repo, repo_id, path, start_line, end_line, content, file_hash, embedding)
+         SELECT $1, $8::bigint, t.path, t.start_line, t.end_line, t.content, t.file_hash, t.embedding::vector
          FROM unnest($2::text[], $3::int[], $4::int[], $5::text[], $6::text[], $7::text[])
            AS t(path, start_line, end_line, content, file_hash, embedding)`,
         [
@@ -205,15 +208,16 @@ export async function indexRepo(
           batch.map((r) => r.content),
           batch.map((r) => r.fileHash),
           batch.map((_, j) => toVector(vectors[i + j]!)),
+          repoId,
         ],
       );
     }
     const counts = await client.query(
       `UPDATE repos SET
-         file_count = (SELECT count(DISTINCT path) FROM chunks WHERE repo = $1),
-         chunk_count = (SELECT count(*) FROM chunks WHERE repo = $1)
-       WHERE name = $1 RETURNING file_count, chunk_count`,
-      [name],
+         file_count = (SELECT count(DISTINCT path) FROM chunks WHERE repo_id = $1),
+         chunk_count = (SELECT count(*) FROM chunks WHERE repo_id = $1)
+       WHERE id = $1 RETURNING file_count, chunk_count`,
+      [repoId],
     );
     files = counts.rows[0].file_count;
     chunks = counts.rows[0].chunk_count;

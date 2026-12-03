@@ -142,6 +142,9 @@ export async function recordStepTimes(db: Db, kind: string, project: string, ste
     if (!s.endedAt) continue;
     const ms = Date.parse(s.endedAt) - Date.parse(s.startedAt);
     if (!Number.isFinite(ms) || ms < 0) continue;
-    await db.query("INSERT INTO step_times (kind, repo, step, ms) VALUES ($1, $2, $3, $4)", [kind, project, s.step, ms]);
+    await db.query(
+      "INSERT INTO step_times (kind, repo, repo_id, step, ms) VALUES ($1, $2, (SELECT id FROM repos WHERE name = $2), $3, $4)",
+      [kind, project, s.step, ms],
+    );
   }
 }
