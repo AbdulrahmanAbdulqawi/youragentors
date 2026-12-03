@@ -896,6 +896,12 @@ details:not([open]) > .chapter-head .chapter-title { font-weight: 500; color: va
 .fail-msg { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
 /* A failed plan's page: what the planner wrote, above "Go back". */
 .wrote { margin-bottom: 16px; }
+/* What to do next on a not-ready proposal (2026-12-03): numbered steps, each with its button. */
+.pc-todo { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; margin-bottom: 16px; border-radius: 12px; border: 2px solid var(--soft-line); background: var(--soft); }
+.pc-todo .card-title { margin: 0; }
+.pc-todo-steps { margin: 0; padding-inline-start: 22px; display: flex; flex-direction: column; gap: 10px; }
+.pc-todo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.pc-todo-say { flex: 1 1 320px; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
 
 /* ---------------------------------------------------------------- icons and the bot (web/icons.js) */
 /* Fewer words, shown instead (asked for by Abdulrahman, 2026-11-22). How things move: every icon stamps in once when

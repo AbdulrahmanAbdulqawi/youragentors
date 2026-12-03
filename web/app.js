@@ -2580,7 +2580,16 @@ function choicesBox(p) {
     can && choice("suggest", "a", icon("crew-planner", { size: 40, motion: "off" }), "AI suggests the fix", t("a note you can edit · at most {0}", money(p.fix.adviceUsd))),
     can && choice("fix", "b", glyph("station-implement", 40), "Fix it", t("{0} · at most {1}", plural(p.fix.rounds, "more round"), money(p.fix.limitUsd))),
     choice("self", "c", icon("crew-you", { size: 40, motion: "off" }), "I'll do it myself", "free"));
-  return [wrap, !can && p.fix && h("p", { class: "small muted" }, t("DevCrew cannot fix it here: {0}", trServer(p.fix.why))), panel,
+  // What to do next (2026-12-03): plain steps worked out on the server from why it stopped (src/next-steps.ts), each
+  // with the button that does it, for a person who does not know which of the choices below fits.
+  const next = (p.next ?? []).length > 0 && h("section", { class: "pc-todo", "aria-label": "What to do next" },
+    h("h3", { class: "card-title" }, "What to do next"),
+    h("ol", { class: "pc-todo-steps" }, p.next.map((step) => h("li", {}, h("div", { class: "pc-todo-row" },
+      h("span", { class: "pc-todo-say", dir: "auto" }, trServer(step.say)),
+      step.action && (step.action.fix
+        ? can && h("button", { class: "btn primary", type: "button", onclick: () => choose("fix") }, glyph("station-implement", 16), "Fix it")
+        : h("a", { class: "btn", href: step.action.href }, trServer(step.action.label))))))));
+  return [next, wrap, !can && p.fix && h("p", { class: "small muted" }, t("DevCrew cannot fix it here: {0}", trServer(p.fix.why))), panel,
     (p.fixedBy ?? []).length > 0 && h("p", { class: "small" }, "Already fixed again: ",
       p.fixedBy.map((f, i) => [i > 0 && (LANG === "ar" ? "، " : ", "), h("a", { href: `#/proposal/${encodeURIComponent(f.id)}` }, `${when(f.startedAt)} (${LANG === "ar" ? tr(statusOf(f.status).label) : statusOf(f.status).label.toLowerCase()})`)]), ".")];
 }
