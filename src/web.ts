@@ -72,6 +72,7 @@ import { parseSpec, type Spec, SpecError } from "./spec.ts";
 import { prepareSpecWriter, writeSpecDraft } from "./spec-writer.ts";
 import { MAX_PLAN_SPECS, PlanReplyUnreadable, preparePlanner, writePlanDraft } from "./planner.ts";
 import { loadOverrides, saveOverrides } from "./setting-overrides.ts";
+import { nextSteps } from "./next-steps.ts";
 import { runPlanSpecs } from "./plan-run.ts";
 import { createGitHubReader, GitHubError, type GitHubReader } from "./github.ts";
 import { createGitHubSignIn, createTokenKeeper, SignInAgainError, SignInError } from "./github-sign-in.ts";
@@ -2121,14 +2122,33 @@ export function createApp(deps: WebDeps, allowedHosts: readonly string[], allowe
         const view = await ownProposal(id, who);
         // Whether "Fix it" can run, and the proposals made by fixing this one (2026-11-23).
         const offer = await fixOffer(view);
-        const fixedBy = (await ownProposals(who)).filter((p) => p.fixes === id).map((p) => ({ id: p.id, status: p.status, startedAt: p.startedAt }));
+        const mine = await ownProposals(who);
+        const fixedBy = mine.filter((p) => p.fixes === id).map((p) => ({ id: p.id, status: p.status, startedAt: p.startedAt }));
         await loaded;
         const fromPlan = planOfProposal(id, who);
+        // What to do next when it is not ready (2026-12-03): plain rules, no model, with the button that does each step.
+        const statusOf = new Map(mine.map((p) => [p.id, p.status]));
+        const month = who.kind === "person"
+          ? await money.monthOf(ownerKey(who)).then((m) => ({ leftUsd: m.capUsd - m.spentUsd, usd: m.capUsd }))
+          : { leftUsd: config.budget.maxUsdPerMonth - (await spentThisMonth(db)), usd: config.budget.maxUsdPerMonth };
+        const next = nextSteps(
+          { ...view, under: (view.builtOn ?? []).map((l) => ({ spec: l.spec, proposalId: l.proposalId, status: statusOf.get(l.proposalId) ?? "missing" })) },
+          {
+            owner: who.kind === "owner",
+            perChangeUsd: config.budget.maxUsdPerImplement,
+            implementerSteps: config.limits.toolCalls.implementer,
+            monthLeftUsd: month.leftUsd,
+            monthUsd: month.usd,
+            fixCan: offer.can,
+            ...(fromPlan ? { fromPlan } : {}),
+          },
+        );
         return {
           ...view,
           ...(fromPlan ? { fromPlan } : {}),
           fix: offer.can ? { can: true, rounds: EXTRA_ROUNDS, limitUsd: config.budget.maxUsdPerImplement, noteChars: FIX_NOTE_CHARS, adviceUsd: Math.min(config.budget.maxUsdPerRun, FIX_ADVICE_MAX_USD) } : { can: false, why: offer.why },
           fixedBy,
+          next,
         };
       },
     },

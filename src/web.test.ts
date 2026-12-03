@@ -1517,6 +1517,25 @@ test("a not-ready proposal says why, and Fix it carries its run on from the save
   }
 });
 
+test("a proposal that ran out of money comes with what to do next: raise the limit on Settings (2026-12-03)", async () => {
+  const id = "shop-b0b0b0b-2026-12-03T19-00-00-000Z";
+  mkdirSync(path.join(proposalsDir, id));
+  writeFileSync(path.join(proposalsDir, id, "result.json"), JSON.stringify({
+    status: "not ready", headline: "Not ready.", goal: "Use the id.", repoRoot: "/code/shop", base: "main", baseCommit: "b0b0b0b", costUsd: 1.01, durationMs: 1000,
+    reasons: ["stopped at the budget: the money for the implementer ran out before it could reply, so it wrote no handoff"],
+  }));
+  try {
+    const p = JSON.parse((await call("GET", `/api/proposals/${id}`)).text);
+    assert.match(p.next[0].say, /^It ran out of money: each change may spend \$3\.00, and the implementer gets half of it\. Raise “Limit per change”, to \$6\.00/);
+    assert.deepEqual(p.next[0].action, { label: "Open Settings", href: "#/settings" }, "the owner gets the way to Settings");
+    assert.equal(p.next.length, 1, "no Fix it step: this one's saved steps are not kept");
+    const ready = JSON.parse((await call("GET", `/api/proposals/${proposalId}`)).text);
+    assert.deepEqual(ready.next, [], "nothing to do next for a ready one");
+  } finally {
+    rmSync(path.join(proposalsDir, id), { recursive: true, force: true });
+  }
+});
+
 /** A teacher that answers each kind of call well (Mentor v1). The options come back shuffled, so tests find them by text. */
 const lessonTeacher: CallModel = async (request) => {
   const s = request.system;
