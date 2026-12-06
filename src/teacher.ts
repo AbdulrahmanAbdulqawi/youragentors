@@ -4,7 +4,7 @@
 //
 // What it is given (the spec, the run's activity lines, the diff, the review, the learner's answers) comes from the
 // practice project, from other models or from the learner: it is fenced as data in the user message, never put in the
-// system prompt. Every reply is checked in code before a learner can see it (README.md, "Mentor v1 design").
+// system prompt. Every reply is checked in code before a learner can see it (docs/design.md, "Mentor v1 design").
 
 import { randomBytes, randomInt } from "node:crypto";
 import { type CallModel, ModelError } from "./agent.ts";

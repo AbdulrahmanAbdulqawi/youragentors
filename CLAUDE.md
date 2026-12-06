@@ -1,6 +1,6 @@
 # DevCrew repo conventions
 
-DevCrew is the internal multi-agent system behind AaMa Development. Read [README.md](README.md) for what it is and [PROGRESS.md](PROGRESS.md) for what is built.
+DevCrew is the internal multi-agent system behind AaMa Development. Read [README.md](README.md) for what it is and how to run it locally, [docs/design.md](docs/design.md) for how each part is designed, and [PROGRESS.md](PROGRESS.md) for what is built.
 
 ## Name
 

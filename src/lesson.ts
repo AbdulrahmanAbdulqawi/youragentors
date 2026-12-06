@@ -6,7 +6,7 @@
 // - No answer before the guess: the implement run's steps are kept from the start, but `learnerView` shows none of
 //   them, and no correct option of any question, until the learner has answered what it guards.
 //
-// The states follow README.md, "Mentor v1 design": draft → planned → guessing → watching → your-turn → checking →
+// The states follow docs/design.md, "Mentor v1 design": draft → planned → guessing → watching → your-turn → checking →
 // done, with two stops, `stopped` (the lesson's money ran out, or it was cut short) and `not-ready` (the implement run
 // ended not ready).
 //
