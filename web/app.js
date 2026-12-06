@@ -900,6 +900,7 @@ async function jobView(id) {
     if (job.state === "done" && job.kind === "plan-run") return void (location.hash = `#/implement/runs/${job.id}`);
     if (job.state === "done" && job.kind === "implement" && job.proposalId) return void (location.hash = `#/proposal/${encodeURIComponent(job.proposalId)}`);
     if (job.state === "done" && job.kind === "refresh" && job.way?.toCheck > 0) return void waySuggested(job);
+    if (job.state === "done" && job.kind === "refresh") return void (location.hash = `#/projects/${encodeURIComponent(job.project)}`);
     if (job.state === "done") return void (location.hash = "#/projects");
     title.textContent = tr("That did not work.");
     ended("stopped", "Stopped.");
@@ -1537,7 +1538,9 @@ function removeProjectDialog(p, status) {
         await api(`/api/projects/${encodeURIComponent(p.name)}/remove`, { confirm: typed.value });
         dialog.close();
         dialog.remove();
-        route();
+        // Removed from its own page: back to the list, where it is gone.
+        if (location.hash === "#/projects") route();
+        else location.hash = "#/projects";
       } catch (problem) {
         fill(said, failure(problem));
         go.disabled = false;
@@ -1570,8 +1573,6 @@ async function projectsView() {
   const busy = status.job;
   // Someone else's job (G8): the screen is busy, without saying whose.
   const othersBusy = !busy && status.busy === true;
-  // A person's tests run here only when the owner trusts them (decision G-D3).
-  const noTests = status.testBoxes === false || (me.kind === "person" && !me.trusted);
 
   const run = async (call) => {
     try {
@@ -1596,43 +1597,13 @@ async function projectsView() {
       t("Files read: {0}", projects.map((p) => `${p.name} ${p.files.toLocaleString(LOCALE)}`).join(LANG === "ar" ? "، " : ", "))),
     h("div", { class: "chart-foot" }, "files read"));
 
-  const STAMP = { current: ["good", "Ready"], stale: ["warn", "Refresh"], missing: ["bad", "Missing"] };
-  const cards = projects.map((p) => {
-    const [tone, word] = STAMP[p.state] ?? STAMP.missing;
-    const said = p.state === "current" ? t("Up to date · refreshed {0}", when(p.refreshedAt))
-      : p.state === "stale" ? t("May be out of date · refreshed {0}", when(p.refreshedAt)) : "The folder cannot be found";
-    const suites = p.found?.suites.length ?? 0;
-    // One dot per review, like ticks in a ledger (at most 60; the number says the rest).
-    const dots = Math.min(p.reviews, 60);
-    return h("article", { class: "sheet project-sheet", "aria-label": p.name },
-      h("div", { class: "row between" }, h("h2", { class: "project-name" }, p.name), ledgerStamp(tone, word, said)),
-      h("hr", { class: "tear" }),
-      h("div", { class: "project-stats" },
-        h("div", {},
-          h("span", { class: "stat" }, h("strong", {}, String(p.reviews)), h("span", {}, p.reviews === 1 ? "review" : "reviews")),
-          dots > 0 && h("span", { class: "dots", "aria-hidden": "true" }, Array.from({ length: dots }, () => h("i", {})))),
-        h("div", {},
-          h("span", { class: "stat" }, h("strong", {}, String(suites)), h("span", {}, suites === 1 ? "test box" : "test boxes")))),
-      testsRow(p, noTests),
-      h("div", { class: "row project-actions" },
-        h("button", { class: `btn${p.state === "stale" ? " primary" : ""}`, type: "button", disabled: Boolean(busy) || othersBusy || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) },
-          icon("ui-refresh", { size: 14, tone: "current", stamp: false }), "Refresh"),
-        h("a", { class: "btn dashed", href: "#/review" }, icon("station-review", { size: 14, tone: "current", stamp: false }), "Review a change"),
-        // The project's way (W9): how it writes code, with the rules waiting for you as a gold count.
-        h("a", { class: `btn${p.rulesToCheck > 0 ? " way-waiting" : ""}`, href: `#/projects/${encodeURIComponent(p.name)}/way`, title: p.rulesToCheck > 0 ? t("{0} rules to check", p.rulesToCheck) : tr("How it writes code") },
-          icon("rule-suggest", { size: 14, tone: "current", stamp: false }), "How it writes code",
-          p.rulesToCheck > 0 && h("span", { class: "count-badge" }, String(p.rulesToCheck))),
-        h("button", { class: "btn danger-quiet", type: "button", disabled: Boolean(busy), onclick: () => removeProjectDialog(p, status) }, "Remove…")),
-      h("div", { class: "kicker" }, p.root));
-  });
+  // One small card per project, all the same size (2026-12-06, asked by Abdulrahman): its name, its stamp and its
+  // folder. The card opens the project's own page, where its numbers, tests and buttons are.
+  const cards = projects.map((p) =>
+    h("a", { class: "sheet project-sheet project-link", href: `#/projects/${encodeURIComponent(p.name)}` },
+      h("div", { class: "row between" }, h("h2", { class: "project-name" }, asIs(p.name)), projectStamp(p)),
+      h("div", { class: "kicker project-root", title: p.root }, asIs(p.root))));
 
-  // While boxes are building, the page draws itself again every 15 seconds so their bars move; not while the person
-  // is typing a folder in, which a redraw would wipe.
-  if (!noTests && projects.some(boxesBuilding)) {
-    setTimeout(() => {
-      if (location.hash === "#/projects" && !document.querySelector(".add-sheet:not([hidden])")) route();
-    }, 15000);
-  }
   return [h("section", { class: "page" },
     h("div", { class: "page-head" }, h("h1", { class: "page-title" }, "Projects"), add),
     rules([
@@ -1645,7 +1616,84 @@ async function projectsView() {
     error,
     sheet,
     chart,
-    cards.length > 0 ? h("div", { class: "sheet-grid" }, cards) : h("div", { class: "sheet" }, h("p", { class: "body" }, "No projects yet. Add one above.")))];
+    cards.length > 0 ? h("div", { class: "sheet-grid project-grid" }, cards) : h("div", { class: "sheet" }, h("p", { class: "body" }, "No projects yet. Add one above.")))];
+}
+
+const PROJECT_STAMP = { current: ["good", "Ready"], stale: ["warn", "Refresh"], missing: ["bad", "Missing"] };
+
+/** A project's stamp: Ready, Refresh or Missing, with when it was last read on hover. */
+function projectStamp(p) {
+  const [tone, word] = PROJECT_STAMP[p.state] ?? PROJECT_STAMP.missing;
+  const said = p.state === "current" ? t("Up to date · refreshed {0}", when(p.refreshedAt))
+    : p.state === "stale" ? t("May be out of date · refreshed {0}", when(p.refreshedAt)) : "The folder cannot be found";
+  return ledgerStamp(tone, word, said);
+}
+
+/**
+ * One project's own page (2026-12-06, asked by Abdulrahman): its stamp and folder, every button for it, its reviews
+ * and test boxes, and its tests. The Projects list keeps only the name, the stamp and the folder.
+ */
+async function projectView(name) {
+  const [projects, status, me] = await Promise.all([api("/api/projects"), api("/api/status"), whoAmI()]);
+  const p = projects.find((x) => x.name === name);
+  const crumb = h("p", { class: "kicker" }, h("a", { href: "#/projects" }, "Projects"), " / ", asIs(name));
+  if (!p) return [h("section", { class: "page" }, crumb, h("p", { class: "notice" }, t("No project named {0}.", name)))];
+
+  const error = h("div", {});
+  const busy = status.job;
+  // Someone else's job (G8): the screen is busy, without saying whose.
+  const othersBusy = !busy && status.busy === true;
+  // A person's tests run here only when the owner trusts them (decision G-D3).
+  const noTests = status.testBoxes === false || (me.kind === "person" && !me.trusted);
+  const run = async (call) => {
+    try {
+      const job = await call();
+      location.hash = `#/job/${job.id}`;
+    } catch (problem) {
+      fill(error, failure(problem));
+    }
+  };
+  const suites = p.found?.suites.length ?? 0;
+  // One dot per review, like ticks in a ledger (at most 60; the number says the rest).
+  const dots = Math.min(p.reviews, 60);
+
+  // While boxes are building, the page draws itself again every 15 seconds so their bars move; not while the person
+  // is typing a test setup in, which a redraw would wipe.
+  const here = location.hash;
+  if (!noTests && boxesBuilding(p)) {
+    setTimeout(() => {
+      if (location.hash === here && !document.querySelector(".project-page .tests input")) route();
+    }, 15000);
+  }
+
+  return [h("section", { class: "page project-page" },
+    crumb,
+    h("div", { class: "page-head" }, h("h1", { class: "page-title project-title" }, asIs(p.name)), projectStamp(p)),
+    h("p", { class: "kicker project-root", title: p.root }, asIs(p.root)),
+    busy && h("div", { class: "notice" }, h("a", { href: `#/job/${busy.id}` }, t("DevCrew is busy with {0}. See progress.", busy.project))),
+    othersBusy && h("div", { class: "notice" }, "Another job is running on this screen. Try again when it has finished."),
+    me.kind === "person" && !me.trusted && h("p", { class: "notice info" }, "Your projects’ tests are not run here: the owner of this screen has not turned test boxes on for you."),
+    error,
+    // Icons only (asked by Abdulrahman, 2026-12-06): each button's name shows on hover and is what a screen reader says.
+    h("div", { class: "row project-actions" },
+      h("button", { class: `btn icon-btn${p.state === "stale" ? " primary" : ""}`, type: "button", title: "Refresh", "aria-label": "Refresh", disabled: Boolean(busy) || othersBusy || p.state === "missing", onclick: () => run(() => api(`/api/projects/${encodeURIComponent(p.name)}/refresh`, {})) },
+        icon("ui-refresh", { size: 20, tone: "current", stamp: false })),
+      h("a", { class: "btn icon-btn dashed", href: "#/review", title: "Review a change", "aria-label": "Review a change" }, icon("station-review", { size: 20, tone: "current", stamp: false })),
+      // The project's way (W9): how it writes code, with the rules waiting for you as a gold count.
+      h("a", { class: `btn icon-btn${p.rulesToCheck > 0 ? " way-waiting" : ""}`, href: `#/projects/${encodeURIComponent(p.name)}/way`, title: p.rulesToCheck > 0 ? t("{0} rules to check", p.rulesToCheck) : tr("How it writes code"), "aria-label": p.rulesToCheck > 0 ? t("{0} rules to check", p.rulesToCheck) : tr("How it writes code") },
+        icon("rule-suggest", { size: 24, tone: "current", stamp: false }),
+        p.rulesToCheck > 0 && h("span", { class: "count-badge" }, String(p.rulesToCheck))),
+      h("button", { class: "btn icon-btn danger-quiet", type: "button", title: "Remove…", "aria-label": "Remove…", disabled: Boolean(busy), onclick: () => removeProjectDialog(p, status) },
+        icon("ui-remove", { size: 20, tone: "current", stamp: false }))),
+    h("section", { class: "sheet project-detail", "aria-label": p.name },
+      h("div", { class: "project-stats" },
+        h("div", {},
+          h("span", { class: "stat" }, h("strong", {}, String(p.reviews)), h("span", {}, p.reviews === 1 ? "review" : "reviews")),
+          dots > 0 && h("span", { class: "dots", "aria-hidden": "true" }, Array.from({ length: dots }, () => h("i", {})))),
+        h("div", {},
+          h("span", { class: "stat" }, h("strong", {}, String(suites)), h("span", {}, suites === 1 ? "test box" : "test boxes")))),
+      h("hr", { class: "tear" }),
+      testsRow(p, noTests)))];
 }
 
 // ---------------------------------------------------------------- the project's way (W9)
@@ -4512,6 +4560,7 @@ async function route() {
   let content;
   try {
     if (section === "projects" && id && sub === "way") content = await wayView(decodeURIComponent(id));
+    else if (section === "projects" && id) content = await projectView(decodeURIComponent(id));
     else if (section === "projects") content = await projectsView();
     else if (section === "ask") content = await askView();
     else if (section === "history") content = await historyView();

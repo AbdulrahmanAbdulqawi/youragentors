@@ -574,6 +574,7 @@ arabic({
   "Refresh after big changes: a refresh only re-reads the files that changed. It costs nothing.": "حدّث بعد التغييرات الكبيرة: التحديث يعيد قراءة الملفات المتغيّرة فقط. ولا يكلّف شيئًا.",
   "DevCrew is busy with {0}. See progress.": "الفريق مشغول بـ {0}. اعرض التقدّم.",
   "No projects yet. Add one above.": "لا مشاريع بعد. أضف واحدًا من الأعلى.",
+  "No project named {0}.": "لا يوجد مشروع باسم {0}.",
 });
 
 // ---------------------------------------------------------------- ask

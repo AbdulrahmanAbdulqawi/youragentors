@@ -92,6 +92,8 @@ const GLYPHS = {
   "ui-check": ["M12 34l13 13 27-28"],
   "ui-alert": ["M32 8l26 46H6z", "M32 26v12", "M32 46v0.5"],
   "ui-lock": ["M16 30h32v24H16z", "M22 30v-8a10 10 0 0 1 20 0v8"],
+  // A bin, for Remove on a project's page (2026-12-06).
+  "ui-remove": ["M10 17h44", "M25 17v-7h14v7", "M16 17l3 37h26l3-37", "M28 27v18M36 27v18"],
   // The project's way (W9): an arrow to whom a rule goes, and bars for a habit that was counted.
   "ui-arrow": ["M10 32h40", "M38 20l12 12-12 12"],
   "ui-bars": ["M14 52V38", "M26 52V24", "M38 52V32", "M50 52V14"],
