@@ -69,15 +69,17 @@ export async function retrieve(
   limit: number,
   keywordWeight: number = KEYWORD_WEIGHT,
 ): Promise<Hit[]> {
-  const known = await db.query("SELECT 1 FROM repos WHERE name = $1", [repo]);
+  // Chunks are found by the project's id; the name only finds the id (step 2 of names unique per owner).
+  const known = await db.query("SELECT id FROM repos WHERE name = $1", [repo]);
   if (known.rowCount === 0) {
     throw new Error(`Repository "${repo}" is not indexed. Run the index command first.`);
   }
+  const repoId = known.rows[0].id as string;
   const [vector] = await embed([question], "query");
   const { rows } = await db.query(
     `WITH by_vector AS (
        SELECT id, row_number() OVER (ORDER BY embedding <=> $2::vector) AS rank
-       FROM chunks WHERE repo = $1
+       FROM chunks WHERE repo_id = $1
        ORDER BY embedding <=> $2::vector LIMIT $5
      ),
      keyword AS (
@@ -89,7 +91,7 @@ export async function retrieve(
               (SELECT count(*) FROM unnest(string_to_array($3, ' | ')) AS term
                WHERE doc @@ to_tsquery('simple', term)) AS distinct_terms
        FROM (SELECT id, ${WORDS("path || ' ' || content")} AS doc
-             FROM chunks WHERE repo = $1) AS docs, keyword
+             FROM chunks WHERE repo_id = $1) AS docs, keyword
        WHERE doc @@ q
      ),
      by_keyword AS (
@@ -113,7 +115,7 @@ export async function retrieve(
      WHERE v.id IS NOT NULL OR k.id IS NOT NULL
      ORDER BY COALESCE(1.0 / (60 + v.rank), 0) + $6 * COALESCE(1.0 / (60 + k.rank), 0) DESC, c.id
      LIMIT $4`,
-    [repo, toVector(vector!), keywordQuery(question), limit, CANDIDATES, keywordWeight],
+    [repoId, toVector(vector!), keywordQuery(question), limit, CANDIDATES, keywordWeight],
   );
   return rows.map((row) => ({
     path: row.path,

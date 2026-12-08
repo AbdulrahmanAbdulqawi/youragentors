@@ -87,15 +87,18 @@ export function monthSpendFrom(rows: readonly SpendRow[], now: Date): MonthSpend
   };
 }
 
-/** This month's spending, and the last seven days', for every project or only the one named. */
+/**
+ * This month's spending, and the last seven days', for every project or only the one named. Runs are matched to
+ * projects by repo_id; the name only finds the project's id (step 2 of names unique per owner).
+ */
 export async function spendThisMonth(db: Db, project: string | undefined, now = new Date()): Promise<MonthSpend> {
   const { rows } = await db.query(
     `SELECT kind, to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-            (repo IS NOT NULL AND repo IN (SELECT name FROM repos)) AS yours,
+            (repo_id IS NOT NULL AND repo_id IN (SELECT id FROM repos)) AS yours,
             SUM(cost_usd) AS usd, COUNT(*) AS runs
        FROM runs
       WHERE started_at >= LEAST(date_trunc('month', $1::timestamptz AT TIME ZONE 'UTC'), date_trunc('day', $1::timestamptz AT TIME ZONE 'UTC') - interval '6 days') AT TIME ZONE 'UTC'
-        AND ($2::text IS NULL OR repo = $2)
+        AND ($2::text IS NULL OR repo_id = (SELECT id FROM repos WHERE name = $2))
       GROUP BY 1, 2, 3`,
     [now.toISOString(), project ?? null],
   );

@@ -210,6 +210,51 @@ export async function migrate(db: Db): Promise<void> {
       PRIMARY KEY (learner, skill, lesson_id)
     );
   `);
+
+  // Ids beside the names (step 1 of names unique per owner, 2026-12-02): each project gets a stable id and an owner
+  // (from project_owners, "owner" when it has none), and the rows that point at a project by name get its id too.
+  // Nothing reads these yet: names stay the identity and globally unique, and the foreign keys stay on repos(name).
+  // Every start fills only what is still missing, so a second start changes nothing, rows written since the last
+  // start are caught up, and a start cut off halfway leaves nothing behind (one transaction). Runs and step times
+  // of a project that no longer exists keep their name and a NULL repo_id.
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`
+      SELECT pg_advisory_xact_lock(hashtext('devcrew: repo ids'));
+
+      CREATE SEQUENCE IF NOT EXISTS repos_id_seq;
+      ALTER TABLE repos ADD COLUMN IF NOT EXISTS id bigint;
+      ALTER SEQUENCE repos_id_seq OWNED BY repos.id;
+      ALTER TABLE repos ALTER COLUMN id SET DEFAULT nextval('repos_id_seq');
+      UPDATE repos SET id = nextval('repos_id_seq') WHERE id IS NULL;
+      ALTER TABLE repos ALTER COLUMN id SET NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS repos_id_key ON repos (id);
+
+      ALTER TABLE repos ADD COLUMN IF NOT EXISTS owner text;
+      UPDATE repos SET owner = COALESCE((SELECT po.owner FROM project_owners po WHERE po.name = repos.name), 'owner')
+       WHERE owner IS NULL;
+
+      ALTER TABLE chunks ADD COLUMN IF NOT EXISTS repo_id bigint;
+      ALTER TABLE test_boxes ADD COLUMN IF NOT EXISTS repo_id bigint;
+      ALTER TABLE convention_decisions ADD COLUMN IF NOT EXISTS repo_id bigint;
+      ALTER TABLE runs ADD COLUMN IF NOT EXISTS repo_id bigint;
+      ALTER TABLE step_times ADD COLUMN IF NOT EXISTS repo_id bigint;
+
+      UPDATE chunks SET repo_id = repos.id FROM repos WHERE chunks.repo_id IS NULL AND chunks.repo = repos.name;
+      UPDATE test_boxes SET repo_id = repos.id FROM repos WHERE test_boxes.repo_id IS NULL AND test_boxes.repo = repos.name;
+      UPDATE convention_decisions SET repo_id = repos.id FROM repos
+       WHERE convention_decisions.repo_id IS NULL AND convention_decisions.repo = repos.name;
+      UPDATE runs SET repo_id = repos.id FROM repos WHERE runs.repo_id IS NULL AND runs.repo = repos.name;
+      UPDATE step_times SET repo_id = repos.id FROM repos WHERE step_times.repo_id IS NULL AND step_times.repo = repos.name;
+    `);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export interface RunRecord {
@@ -229,8 +274,9 @@ export interface RunRecord {
 
 export async function logRun(db: Db, run: RunRecord): Promise<void> {
   await db.query(
-    `INSERT INTO runs (kind, repo, duration_ms, input_tokens, output_tokens, cost_usd, ok, detail)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    // New runs carry their project's id beside its name (step 2 of names unique per owner).
+    `INSERT INTO runs (kind, repo, repo_id, duration_ms, input_tokens, output_tokens, cost_usd, ok, detail)
+     VALUES ($1, $2, (SELECT id FROM repos WHERE name = $2), $3, $4, $5, $6, $7, $8)`,
     [
       run.kind,
       run.repo ?? null,
@@ -250,7 +296,8 @@ export async function logRun(db: Db, run: RunRecord): Promise<void> {
  */
 export async function startRun(db: Db, run: Pick<RunRecord, "kind" | "repo" | "detail">): Promise<number> {
   const { rows } = await db.query(
-    `INSERT INTO runs (kind, repo, duration_ms, ok, detail) VALUES ($1, $2, 0, false, $3) RETURNING id`,
+    `INSERT INTO runs (kind, repo, repo_id, duration_ms, ok, detail)
+     VALUES ($1, $2, (SELECT id FROM repos WHERE name = $2), 0, false, $3) RETURNING id`,
     [run.kind, run.repo ?? null, JSON.stringify({ status: "running", ...run.detail })],
   );
   return Number(rows[0].id);
